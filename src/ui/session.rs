@@ -3,7 +3,6 @@ use super::autoscroll::{self, Autoscroll, Autoscrolls, autoscrolled};
 use super::changes::review;
 use super::composer::Composer;
 use super::controls::scroll_bar;
-use super::links::open_link;
 use super::list::counted_problems;
 use super::motion::Arrivals;
 use super::naming::Naming;
@@ -33,7 +32,7 @@ use crate::wsl;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{IndentInline, SelectToEnd, SelectToStart};
+use gpui_kit::component::input::{Backspace, Enter, IndentInline, SelectToEnd, SelectToStart};
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -49,9 +48,12 @@ mod back;
 mod board;
 mod cards;
 mod code;
+mod desk;
 mod diagram;
 mod entries;
+mod figures;
 mod finding;
+mod following;
 mod gallery;
 mod glance;
 mod heading;
@@ -59,6 +61,7 @@ mod link;
 mod names;
 mod place;
 mod sleep;
+mod start;
 mod talk;
 mod work;
 
@@ -122,6 +125,7 @@ pub struct SessionTab {
     pub terminal: Option<Entity<Terminal>>,
     reading: bool,
     awaits: Option<u64>,
+    is_turned: bool,
     seemed: Option<Activity>,
     conversation: Conversation,
     part: Option<Conversation>,
@@ -135,6 +139,7 @@ pub struct SessionTab {
     rested: Option<Instant>,
     gallery: Option<(Entity<Gallery>, Subscription)>,
     rows: Vec<Row>,
+    keys: Vec<String>,
     search: Option<Search>,
     read_ms: Option<u64>,
     read_to: Option<(PathBuf, u64)>,
@@ -142,7 +147,7 @@ pub struct SessionTab {
     list: ListState,
     autoscroll: Option<Autoscroll>,
     look: (f32, f32),
-    opened: HashSet<usize>,
+    opened: HashSet<String>,
     unfolded: Unfolded,
     answers: Answers,
     diagrams: Diagrams,
@@ -169,6 +174,7 @@ pub struct SessionTab {
     _ticking: Option<Task<()>>,
     _resting: Option<Task<()>>,
     _waking: Option<Task<()>>,
+    _coming_up: Option<(Instant, Task<()>)>,
 
     _composer: Subscription,
     _observation: Subscription,
@@ -242,6 +248,7 @@ impl SessionTab {
             terminal: None,
             reading: false,
             awaits: None,
+            is_turned: false,
             seemed: None,
             conversation: Conversation::default(),
             part: None,
@@ -255,6 +262,7 @@ impl SessionTab {
             rested: None,
             gallery: None,
             rows: Vec::new(),
+            keys: Vec::new(),
             search: None,
             read_ms: None,
             read_to: None,
@@ -284,6 +292,7 @@ impl SessionTab {
             _ticking: None,
             _resting: None,
             _waking: None,
+            _coming_up: None,
 
             _terminal: None,
         }
@@ -704,33 +713,50 @@ impl SessionTab {
     fn type_into_box(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Keystroke {
             modifiers,
+            key,
             key_char,
-            ..
         } = &event.keystroke;
-        let typed = key_char.as_ref().filter(|typed| {
-            !modifiers.control && !modifiers.alt && !modifiers.platform && !typed.trim().is_empty()
-        });
-        if let Some(typed) = typed
-            && self.reading
-            && self.gallery.is_none()
-            && self.helper_said().is_none()
-            && (self.takes_messages(cx) || self.can_go_on(cx))
-            && !window.has_focused_input(cx)
-        {
-            cx.stop_propagation();
-            self.composer.update(cx, |composer, cx| {
-                let text = composer.text(cx) + typed;
-                composer.write(&text, window, cx);
-                composer.focus(window, cx);
-            });
+        if !self.has_box(cx) || self.gallery.is_some() || window.has_focused_input(cx) {
+            return;
         }
+        let on_a_button = window.focused(cx).is_some_and(|focus| focus.tab_stop);
+        let is_plain = !modifiers.control && !modifiers.alt && !modifiers.platform;
+        let typed = key_char
+            .as_ref()
+            .filter(|typed| is_plain && !typed.trim().is_empty());
+        let action: Option<Box<dyn Action>> = match key.as_str() {
+            _ if on_a_button || modifiers.alt || modifiers.platform => None,
+            "backspace" if is_plain => Some(Box::new(Backspace)),
+            "enter" => Some(Box::new(Enter {
+                secondary: modifiers.control,
+                shift: modifiers.shift,
+            })),
+            _ => None,
+        };
+        if typed.is_none() && action.is_none() {
+            return;
+        }
+        cx.stop_propagation();
+        self.composer.update(cx, |composer, cx| {
+            composer.focus(window, cx);
+            match action {
+                Some(action) => window.dispatch_action(action, cx),
+                None => composer.type_in(typed.map_or("", String::as_str), window, cx),
+            }
+        });
+    }
+
+    fn follow_link(&self, link: &str, cx: &mut Context<Self>) {
+        let folder = self.cwd.as_deref();
+        self.hub
+            .update(cx, |hub, cx| hub.follow_link(link, folder, cx));
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if let Some((gallery, _)) = &self.gallery {
             return window.focus(&gallery.read(cx).focus.clone(), cx);
         }
-        if self.takes_messages(cx) {
+        if self.has_box(cx) {
             self.composer
                 .update(cx, |composer, cx| composer.focus(window, cx));
             return;
@@ -758,7 +784,8 @@ impl SessionTab {
             self.launch(window, cx);
         }
         if self.terminal.is_some() {
-            self.reading &= runs && self.hub.read(cx).settings.conversation_first;
+            self.reading &=
+                self.hub.read(cx).settings.conversation_first && (runs || self.job(cx).is_none());
             cx.emit(SessionEvent::Changed);
         }
         self.focus(window, cx);
@@ -832,6 +859,9 @@ impl SessionTab {
             bridge = self.offer_a_bridge(&mut launch, cx);
             told = self.listen_to_terminal(&mut launch, cx);
             self.let_playwright_in(&mut launch, cx);
+            if self.agent == Some(Agent::Codex) && self.job(cx).is_none() {
+                self.offer_tools(&mut launch, cx);
+            }
             let settings = self.hub.read(cx).settings.clone();
             Terminal::open(launch, &settings, cx)
                 .map_err(|error| format!("Couldn't start terminal: {error}"))
@@ -854,12 +884,13 @@ impl SessionTab {
                 self.terminal = Some(terminal);
                 self.heading = None;
                 self.problem = None;
-                if self.agent.is_some() && self.hub.read(cx).settings.conversation_first {
-                    self.awaits = Some(self.id.as_ref().map_or(0, |_| now_ms()));
-                    self.reading = false;
-                }
+                self.awaits = None;
                 if let Some(connection) = bridge {
                     self.connect(connection, false, window, cx);
+                }
+                if self.agent.is_some() && self.job(cx).is_none() {
+                    self.reading |= self.hub.read(cx).settings.conversation_first;
+                    self.come_up(cx);
                 }
                 self.note_run(window, cx);
                 self.offer(cx);
@@ -935,6 +966,7 @@ impl SessionTab {
                 self.work.is_stale = true;
                 self.disconnect(cx);
                 self.give_back(window, cx);
+                self.show_why_it_ended(window, cx);
                 self.hub.read(cx).indexer.refresh();
                 let clean = self
                     .terminal
@@ -945,9 +977,7 @@ impl SessionTab {
                 }
             }
             TerminalEvent::Held => self.wake(cx),
-            TerminalEvent::OpenUrl(url) => {
-                self.hub.open(open_link(url, self.cwd.as_deref()), cx);
-            }
+            TerminalEvent::OpenUrl(url) => self.follow_link(url, cx),
         }
         cx.notify();
     }
@@ -989,13 +1019,7 @@ impl SessionTab {
         self.learn_from_terminal(cx);
         if self.awaits.is_some_and(|since| self.has_begun(since, cx)) {
             self.awaits = None;
-            self.reading = true;
-            self.be_in_front(cx);
-            let in_terminal =
-                |terminal: &Entity<Terminal>| terminal.focus_handle(cx).is_focused(window);
-            if self.terminal.as_ref().is_some_and(in_terminal) {
-                self.focus(window, cx);
-            }
+            self.show_by_itself(true, window, cx);
         }
 
         if self.shown {
@@ -1166,19 +1190,25 @@ impl SessionTab {
         self.read_to = None;
         self.answers = Answers::default();
         self._reading = None;
+        self.opened.clear();
+        self.unfolded = Unfolded::default();
         self.show_anew();
     }
 
     fn show_anew(&mut self) {
         self.gallery = None;
-        self.opened.clear();
+        self.rows.clear();
+        self.list.reset(0);
+        self.show_again();
+    }
+
+    fn show_again(&mut self) {
         self.unfolded.clear();
         (self.seen, self.reached) = (None, None);
         self.arrived.clear();
         self.unfolding.clear();
-        self.rows.clear();
-        self.list.reset(0);
         self.arrange();
+        self.measure_from(0);
     }
 
     fn adopt(&mut self, cx: &mut Context<Self>) {
@@ -1273,11 +1303,15 @@ impl SessionTab {
                 let is_new = transcript.from_the_start;
                 self.read_to = Some((path, transcript.read_to));
                 self.conversation.take(transcript);
+                self.follow_new_names();
                 self.work.is_stale = true;
                 self.settle_turn();
                 if is_new {
+                    if self.conversation.truncated {
+                        self.forget_unnamed();
+                    }
                     self.work.logs.clear();
-                    self.show_anew();
+                    self.show_again();
                 } else {
                     self.arrange();
                     self.measure_from(turn);
@@ -1321,27 +1355,15 @@ impl SessionTab {
         cx.notify();
     }
 
-    pub fn turns(&self, cx: &App) -> bool {
-        self.is_open_here() && (self.id.is_some() || self.waits_for_first_words(cx))
-    }
-
-    fn waits_for_first_words(&self, cx: &App) -> bool {
-        let terminal = self.terminal.as_ref();
-        self.is_linked()
-            || self
-                .agent
-                .filter(|agent| *agent != Agent::Claude && self.program.is_none())
-                .zip(terminal)
-                .is_some_and(|(agent, terminal)| {
-                    self.reading || terminal.read(cx).seems(agent) == Some(Activity::Idle)
-                })
+    pub fn turns(&self) -> bool {
+        self.is_open_here() && (self.id.is_some() || self.agent.is_some())
     }
 
     pub fn turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.turns(cx) {
+        if !self.turns() {
             return;
         }
-        self.awaits = None;
+        (self.awaits, self.is_turned) = (None, true);
         self.leave_helper();
         if self.has_taken_over() {
             return self.go_back(cx);
@@ -1480,7 +1502,7 @@ impl SessionTab {
                     .map(|read| read.xsmall().label("Read the plan")),
             )
             .children(self.board_button(cx))
-            .when(self.turns(cx), |this| {
+            .when(self.turns(), |this| {
                 this.child(
                     tool(
                         "session-view",
@@ -2302,10 +2324,10 @@ pub(super) mod tests {
             tool("Edit"),
         ];
         let folded = |said: &[Entry], opened: &[usize]| {
-            rows(said, &opened.iter().copied().collect::<HashSet<_>>(), false)
+            rows(said, &opened.iter().copied().collect::<HashSet<_>>())
         };
         let steps = [Row::Entry(0), Row::Steps(1, 5)];
-        assert_eq!(folded(&said, &[]), [&steps[..], &[Row::Entry(1)]].concat());
+        assert_eq!(folded(&said, &[]), steps);
         assert_eq!(used(&said[1..]), "Read ×2, Edit");
 
         said.push(Entry::Reply("It opens again".to_owned()));
@@ -2314,7 +2336,7 @@ pub(super) mod tests {
         assert_eq!(folded(&said, &[1]), [&steps[..], &all].concat());
 
         said.push(tool("Bash"));
-        assert_eq!(folded(&said, &[]).last(), Some(&Row::Entry(6)));
+        assert_eq!(folded(&said, &[]).last(), Some(&Row::Steps(6, 7)));
     }
 
     #[gpui_kit::test]

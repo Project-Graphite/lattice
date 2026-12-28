@@ -81,7 +81,7 @@ pub(super) fn said(
     Ok(take_pwstr(text))
 }
 
-fn call(
+pub(super) fn call(
     view: &ICoreWebView2,
     session: &str,
     method: &str,
@@ -114,7 +114,7 @@ fn call(
     }
 }
 
-fn hear(
+pub(super) fn hear(
     view: &ICoreWebView2,
     event: &str,
     mut heard: impl FnMut(&str, String) + 'static,
@@ -315,20 +315,43 @@ fn request(
 }
 
 pub fn run(view: &WebView, script: &str, answers: Mailbox<Answered>) -> Result<(), String> {
-    let asked = json!({ "expression": script, "returnByValue": true, "userGesture": true });
+    let asked = json!({ "expression": script, "returnByValue": true, "userGesture": true, "awaitPromise": true });
     request(view, "Runtime.evaluate", &asked, answers, |found| {
-        match found["exceptionDetails"]["exception"]["description"].as_str() {
+        let problem = &found["exceptionDetails"];
+        match problem["exception"]["description"].as_str() {
             Some(problem) => Err(problem.to_owned()),
+            None if !problem.is_null() => Err(problem["exception"]["value"].to_string()),
             None => Ok(found["result"]["value"].to_string()),
         }
     })
 }
 
-pub fn shoot(view: &WebView, answers: Mailbox<Answered>) -> Result<(), String> {
-    let asked = json!({ "format": "jpeg", "quality": 80 });
+pub fn shoot(
+    view: &WebView,
+    part: Option<[f64; 4]>,
+    answers: Mailbox<Answered>,
+) -> Result<(), String> {
+    let mut asked = json!({ "format": "jpeg", "quality": 80 });
+    if let Some([x, y, width, height]) = part {
+        asked["captureBeyondViewport"] = true.into();
+        asked["clip"] = json!({ "x": x, "y": y, "width": width, "height": height, "scale": 1 });
+    }
     request(view, "Page.captureScreenshot", &asked, answers, |found| {
         Ok(found["data"].to_string())
     })
+}
+
+pub fn perform(
+    view: &WebView,
+    mut calls: Vec<(&'static str, Value)>,
+    answers: Mailbox<Answered>,
+) -> Result<(), String> {
+    let last = calls.pop();
+    for (method, params) in calls {
+        ask(&view.webview(), method, &params, |_| ());
+    }
+    let (method, params) = last.ok_or("Nothing to do")?;
+    request(view, method, &params, answers, |_| Ok("null".to_owned()))
 }
 
 pub fn target(view: &WebView, answers: Mailbox<Answered>) -> Result<(), String> {

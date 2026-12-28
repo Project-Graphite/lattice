@@ -12,6 +12,7 @@ use crate::groups::{Group, Groups, Mark, Member, summary};
 use crate::live::{Activity, InBeacon};
 use crate::scopes::{Sight, homes, lead};
 use crate::settings::Shared;
+use crate::system::CHOOSE_FOLDER;
 use crate::theme::{corner, ink};
 use crate::vscode_groups::{self, Found};
 use beacon_core::prompts::PromptPath;
@@ -965,7 +966,7 @@ impl GroupsPanel {
                 .when(starts, |menu| {
                     menu.item(menu_item(
                         &panel,
-                        "Choose another folder…",
+                        CHOOSE_FOLDER,
                         IconName::FolderOpen,
                         move |this, _, cx| this.move_to_folder(id, at, cx),
                     ))

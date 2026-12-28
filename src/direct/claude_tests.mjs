@@ -318,7 +318,7 @@ await until(() => plans.length === 2)
 assert.deepEqual(plans, [undefined, 'Oil it first'])
 
 await until(() => tools.some(({ name }) => name === 'use_page'))
-assert.deepEqual(tools.filter(({ isReadOnly }) => !isReadOnly).map(({ name }) => name), ['use_terminal', 'use_page'])
+assert.deepEqual(tools.filter(({ isReadOnly }) => !isReadOnly).map(({ name }) => name), ['use_terminal', 'use_page', 'page_script'])
 const sees = (what, input) => fire('tool.run', { tool: `mcp__lattice__${what}`, ...input }, async () => ({}))
 assert.deepEqual(await sees('use_page', { do: 'click', at: 4 }), { result: 'use_page click' })
 const pictured = await sees('read_page', { picture: true })
@@ -336,6 +336,20 @@ assert.deepEqual(await types('npm run dev', declines), declines)
 for (const what of ['run', 'type']) assert.equal((await types('git push', allows, what)).reason, 'Not that one')
 shells = ['Read']
 assert.equal((await types('npm run dev', allows)).decision, 'deny')
+
+const closes = (what, verdict) =>
+  fire('tool.check', { tool: `mcp__lattice__${what}`, input: { do: 'close', page: 4, terminal: 4 }, tool_use_id: 'c' }, async () => verdict)
+for (const what of ['use_page', 'use_terminal']) {
+  assert.deepEqual(await closes(what, passes), allows)
+  assert.deepEqual(await closes(what, declines), declines)
+  assert.deepEqual(await closes(what, { ...passes, rule: what }), { ...passes, rule: what })
+}
+
+const scripts = (verdict) =>
+  fire('tool.check', { tool: 'mcp__lattice__page_script', input: { script: '1 + 1' }, tool_use_id: 'p' }, async () => verdict)
+assert.equal((await scripts(allows)).decision, 'ask')
+assert.deepEqual(await scripts(declines), declines)
+assert.deepEqual(await scripts({ ...allows, rule: 'mcp__lattice__page_script' }), { ...allows, rule: 'mcp__lattice__page_script' })
 
 await fire('classic.Stop', { background_tasks: [{ id: 'b1' }], session_crons: [{}] }, async () => {})
 await until(() => heard.some((said) => said.k === 'left' && said.count === 2 && said.running === 1))
@@ -357,6 +371,9 @@ assert.deepEqual({ ...boards[0], number: 0 }, { number: 0, what: 'board', sessio
 assert.ok((await draw({ agentId: 'h1' })).deny)
 assert.ok((await draw({ action: 'read' })).deny)
 assert.equal(boards.length, 2)
+const changes = [{ card: 'Plums', state: 'done' }]
+await fire('tool.run', { tool: named, tool_use_id: 'b2', action: 'change', changes }, async () => ({}))
+assert.deepEqual(boards[2].changes, changes)
 const row = (props) => fire('ui.render', { component: 'ToolUse', props: { input: harvest, ...props } }, async (e) => Object.keys(e.props.input))
 assert.deepEqual(await row({ tool: named }), ['action', 'title'])
 for (const props of [{ tool: named, isExpanded: true }, { tool: 'Read' }]) assert.equal((await row(props)).length, 3)

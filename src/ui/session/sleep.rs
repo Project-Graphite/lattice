@@ -192,7 +192,7 @@ impl SessionTab {
         true
     }
 
-    fn comes_up(&self, cx: &App) -> Option<(Entity<Terminal>, bool)> {
+    pub(super) fn comes_up(&self, cx: &App) -> Option<(Entity<Terminal>, bool)> {
         let (terminal, agent) = self.terminal.clone().zip(self.agent)?;
         let now = terminal.read(cx);
         let is_up = now.has_prompt() && now.question(agent, false).is_none();
@@ -254,7 +254,7 @@ impl SessionTab {
     }
 }
 
-fn in_its_window<R>(
+pub(super) fn in_its_window<R>(
     this: &WeakEntity<SessionTab>,
     cx: &mut AsyncApp,
     act: impl FnOnce(&mut SessionTab, &mut Window, &mut Context<SessionTab>) -> R,
@@ -289,7 +289,7 @@ pub(super) mod tests {
         crate::files::install_program(&bin.join("claude"), "#!/bin/sh\necho '>'\nexec cat\n");
     }
 
-    fn show_a_prompt(cx: &mut VisualTestContext, terminal: &Entity<Terminal>, draft: &str) {
+    pub fn show_a_prompt(cx: &mut VisualTestContext, terminal: &Entity<Terminal>, draft: &str) {
         terminal.update(cx, |terminal, cx| {
             let screen = format!("\x1b[?2004h\x1b[2J\x1b[H\u{203a} {draft}");
             terminal.feed(screen.as_bytes(), cx);
@@ -467,6 +467,49 @@ pub(super) mod tests {
         });
         woken.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, tab, terminal, woken, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_sleeping_conversation_wakes_to_the_first_key_and_not_to_the_focus(
+        cx: &mut TestAppContext,
+    ) {
+        let mut told = Told::new("first-key-asleep", cx);
+        install_an_agent(&mut told);
+        let hub = told.hub.clone();
+        let tab = told.cx.update(|window, cx| {
+            hub.update(cx, |hub, cx| hub.put_to_sleep("gate", cx));
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.show(true, window, cx);
+                tab.focus(window, cx);
+                assert!(tab.composer.read(cx).is_focused(window, cx));
+            });
+        });
+        told.cx.run_until_parked();
+        let wakes = |told: &mut Told| {
+            tab.read_with(told.cx, |tab, cx| {
+                (tab.is_asleep(cx), tab._waking.is_some())
+            })
+        };
+        assert_eq!(wakes(&mut told), (true, false));
+        told.cx.update(|window, cx| {
+            let focus = tab.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        told.cx.simulate_keystrokes("p");
+        tab.read_with(told.cx, |tab, cx| {
+            assert_eq!(tab.composer.read(cx).text(cx), "p");
+        });
+        assert!(wakes(&mut told).1);
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.terminal.is_some()));
+        let terminal = tab.read_with(told.cx, |tab, _| tab.terminal.clone().unwrap());
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        told.cx.run_until_parked();
+        drop((terminal, tab, hub));
         told.end();
     }
 }

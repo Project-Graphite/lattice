@@ -210,12 +210,14 @@ pub fn unc(distro: &str, inside: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+pub fn on_a_drive(rest: &str) -> Option<PathBuf> {
+    let (drive, rest) = rest.split_once('/').unwrap_or((rest, ""));
+    let is_drive = drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_alphabetic());
+    is_drive.then(|| format!(r"{drive}:\{}", rest.replace('/', r"\")).into())
+}
+
 pub fn outside(distro: &str, inside: &str) -> PathBuf {
-    let on_windows = inside.strip_prefix("/mnt/").and_then(|rest| {
-        let (drive, rest) = rest.split_once('/').unwrap_or((rest, ""));
-        let is_drive = drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_alphabetic());
-        is_drive.then(|| format!(r"{drive}:\{}", rest.replace('/', r"\")).into())
-    });
+    let on_windows = inside.strip_prefix("/mnt/").and_then(on_a_drive);
     on_windows.unwrap_or_else(|| unc(distro, inside))
 }
 

@@ -7,6 +7,7 @@ use crate::agents::proposal;
 use crate::agents::steps::{self, Ending, Outcome, Step};
 use crate::base64;
 use crate::lsp::text::uri;
+use crate::tools;
 use beacon_core::PermissionKind;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -44,6 +45,7 @@ struct Request {
 pub struct Antigravity {
     id: String,
     folder: String,
+    servers: Vec<Value>,
     known: Status,
     status: Status,
     offers: Offers,
@@ -262,6 +264,11 @@ impl Antigravity {
         }
     }
 
+    pub fn with(mut self, servers: Vec<Value>) -> Self {
+        self.servers = servers;
+        self
+    }
+
     fn is_unchecked(&self) -> bool {
         self.known.mode.as_deref() == Some(UNCHECKED)
     }
@@ -272,7 +279,7 @@ impl Antigravity {
         } else {
             let call = out.ask(
                 "session/resume",
-                json!({"sessionId": self.id, "cwd": self.folder, "mcpServers": []}),
+                json!({"sessionId": self.id, "cwd": self.folder, "mcpServers": self.servers}),
             );
             self.waits = Some((call, Waits::Resume));
         }
@@ -777,6 +784,7 @@ impl Antigravity {
                     Some((text("optionId")?, text("name")?))
                 })
                 .collect(),
+            why: tools::why(&tool).map(str::to_owned),
             ..Asked::new(&request.key(), kind, &tool, input)
         }));
         self.requests.push(request);

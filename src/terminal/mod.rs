@@ -158,6 +158,7 @@ pub struct Terminal {
     line_spacing: f32,
     _events: Option<Task<()>>,
     pub typed: bool,
+    pub by_hand: bool,
     pub sent: bool,
     drafted: bool,
     held: Option<held::Held>,
@@ -377,6 +378,7 @@ impl Terminal {
             line_spacing: settings.terminal_line_spacing,
             _events: None,
             typed: false,
+            by_hand: false,
             sent: false,
             drafted: false,
             held: None,
@@ -514,6 +516,7 @@ impl Terminal {
         drop(term);
         self.chosen = None;
         self.typed = true;
+        self.by_hand = true;
         self.write(bytes);
         cx.notify();
     }
@@ -904,15 +907,18 @@ impl Terminal {
             return;
         }
         let looked = names.clone();
-        let looking = cx.background_spawn(async move { looked.file() });
+        let looking = cx.background_spawn(async move {
+            let (start, end, path, position) = looked.file()?;
+            let target = if !links::is_out_of_reach(&path) && path.is_file() {
+                Target::File(path, position)
+            } else {
+                Target::Url(path.display().to_string())
+            };
+            Some((start, end, target))
+        });
         let telling = cx.spawn(async move |this, cx| {
             let found = looking.await;
-            this.update(cx, |this, cx| {
-                let link = found
-                    .map(|(start, end, path, position)| (start, end, Target::File(path, position)));
-                this.hover(link, cx);
-            })
-            .ok();
+            this.update(cx, |this, cx| this.hover(found, cx)).ok();
         });
         self.looked_at = Some((names, telling));
     }
@@ -1504,6 +1510,25 @@ pub mod tests {
             assert_eq!(file(0, None), None);
             assert_eq!(file(0, Some(&folder)).unwrap().3, Some((1, 1)));
             assert_eq!(file(3, Some(&folder)), None);
+        });
+        terminal.update(cx, |terminal, cx| {
+            let printed = format!(
+                "\x1b[2J\x1b[Hsee src/main.rs/../ or\r\n \"{}\" ok\r\n\\\\orchard\\share\\gate ok",
+                folder.display()
+            );
+            terminal.feed(printed.as_bytes(), cx);
+        });
+        terminal.read_with(cx, |terminal, _| {
+            let term = terminal.term.lock();
+            let place = |line: i32| {
+                let point = GridPoint::new(Line(line), Column(8));
+                let found = links::names_at(&term, point, Some(&folder))?.file()?;
+                Some(found.2)
+            };
+            assert_eq!(place(0), Some(folder.join("src")));
+            assert_eq!(place(1), Some(folder.clone()));
+            let elsewhere = cfg!(windows).then(|| PathBuf::from(r"\\orchard\share\gate"));
+            assert_eq!(place(2), elsewhere);
         });
         std::fs::remove_dir_all(folder).unwrap();
     }

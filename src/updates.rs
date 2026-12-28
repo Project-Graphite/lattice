@@ -1,7 +1,8 @@
 use crate::mods::{self, Run};
 use crate::settings;
 use crate::versions::{self, Install};
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ const LATEST: &str = match option_env!("LATTICE_RELEASES") {
     Some(address) => address,
     None => "https://api.github.com/repos/Project-Graphite/lattice/releases/latest",
 };
+const PAGE: usize = 10;
 const PIECE: usize = 64 * 1024;
 const LONGEST_SETUP: Duration = Duration::from_secs(10 * 60);
 
@@ -23,6 +25,26 @@ pub struct Release {
     pub size: u64,
     pub setup: String,
     pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Notes {
+    pub version: String,
+    pub published: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Changelog {
+    pub versions: Vec<Notes>,
+    pub is_whole: bool,
+}
+
+#[derive(Deserialize)]
+struct Written {
+    tag_name: String,
+    published_at: String,
+    body: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +79,10 @@ fn number(version: &str) -> Option<[u64; 3]> {
         .ok()
 }
 
+pub fn is_newer(version: &str) -> bool {
+    number(version) > number(RUNNING)
+}
+
 pub fn agent(patience: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(patience))
@@ -69,7 +95,7 @@ pub fn newer() -> Result<Option<Release>, String> {
     newer_at(LATEST, RUNNING)
 }
 
-fn newer_at(address: &str, running: &str) -> Result<Option<Release>, String> {
+fn ask<T: DeserializeOwned>(address: &str) -> Result<Option<T>, String> {
     let mut answer = agent(Duration::from_secs(20))
         .get(address)
         .header("Accept", "application/vnd.github+json")
@@ -80,10 +106,17 @@ fn newer_at(address: &str, running: &str) -> Result<Option<Release>, String> {
         404 => return Ok(None),
         code => return Err(format!("GitHub returned error {code}")),
     }
-    let latest: Published = answer
+    answer
         .body_mut()
         .read_json()
-        .map_err(|error| format!("Couldn't read GitHub's release information: {error}"))?;
+        .map(Some)
+        .map_err(|error| format!("Couldn't read GitHub's release information: {error}"))
+}
+
+fn newer_at(address: &str, running: &str) -> Result<Option<Release>, String> {
+    let Some(latest) = ask::<Published>(address)? else {
+        return Ok(None);
+    };
     let version = latest.tag_name.trim_start_matches('v').to_owned();
     if number(&version)
         .ok_or_else(|| format!("{} is not a version", latest.tag_name))?
@@ -109,6 +142,49 @@ fn newer_at(address: &str, running: &str) -> Result<Option<Release>, String> {
         setup: setup.browser_download_url,
         sha256,
     }))
+}
+
+pub fn changelog(known: Changelog, older: bool) -> Result<Changelog, String> {
+    changelog_at(LATEST.trim_end_matches("/latest"), known, older)
+}
+
+fn changelog_at(address: &str, mut known: Changelog, older: bool) -> Result<Changelog, String> {
+    let page = if older {
+        known.versions.len() / PAGE + 1
+    } else {
+        1
+    };
+    let found = ask::<Vec<Written>>(&format!("{address}?per_page={PAGE}&page={page}"))?
+        .ok_or("GitHub has no releases")?;
+    let is_last = found.len() < PAGE;
+    let found = found
+        .into_iter()
+        .map(|release| Notes {
+            version: release.tag_name.trim_start_matches('v').to_owned(),
+            published: release.published_at,
+            text: release
+                .body
+                .unwrap_or_default()
+                .lines()
+                .take_while(|line| line.trim_end() != "## Update")
+                .collect::<Vec<_>>()
+                .join("\n"),
+        })
+        .collect::<Vec<_>>();
+    let before = known.versions.len();
+    known
+        .versions
+        .retain(|old| found.iter().all(|new| new.version != old.version));
+    if older {
+        known.versions.extend(found);
+    } else {
+        if known.versions.len() == before {
+            known = Changelog::default();
+        }
+        known.versions.splice(0..0, found);
+    }
+    known.is_whole |= is_last;
+    Ok(known)
 }
 
 fn download(release: &Release, folder: &Path, received: &AtomicU64) -> Result<PathBuf, String> {
@@ -274,6 +350,78 @@ mod tests {
         assert_eq!(newer_at(&serve(404, Vec::new()), "0.1.0"), Ok(None));
         assert!(newer_at(&serve(500, Vec::new()), "0.1.0").is_err());
         assert!(newer_at(&serve(200, b"<html>".to_vec()), "0.1.0").is_err());
+    }
+
+    fn releases(count: usize) -> String {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", server.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                let asked = lines.next().unwrap().unwrap();
+                while lines.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+                let page = asked.split("?per_page=10&page=").nth(1).unwrap();
+                let page = page.split(' ').next().unwrap().parse::<usize>().unwrap();
+                let body = (0..count)
+                    .rev()
+                    .skip((page - 1) * 10)
+                    .take(10)
+                    .map(|at| {
+                        json!({
+                            "tag_name": format!("v1.{at}.0"),
+                            "published_at": "2026-12-28T03:39:19Z",
+                            "body": format!("Number {at}\r\n\r\n## New\r\n\r\n- A gate\r\n\r\n## Update\r\n\r\nOpen it."),
+                        })
+                    })
+                    .collect::<Value>()
+                    .to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        address
+    }
+
+    #[test]
+    fn the_changelog_grows_a_page_at_a_time_and_has_every_version_once() {
+        let numbers = |known: &Changelog| {
+            known
+                .versions
+                .iter()
+                .map(|notes| number(&notes.version).unwrap()[1] as usize)
+                .collect::<Vec<_>>()
+        };
+        let down = |from: usize, to: usize| (to..=from).rev().collect::<Vec<_>>();
+        let before = releases(23);
+        let known = changelog_at(&before, Changelog::default(), false).unwrap();
+        assert_eq!(numbers(&known), down(22, 13));
+        assert_eq!(
+            known.versions[0].text.trim_end(),
+            "Number 22\n\n## New\n\n- A gate"
+        );
+        assert!(!known.is_whole);
+        let after = releases(25);
+        let known = changelog_at(&after, known, false).unwrap();
+        assert_eq!(numbers(&known), down(24, 13));
+        let known = changelog_at(&after, known, true).unwrap();
+        assert_eq!(numbers(&known), down(24, 5));
+        assert!(!known.is_whole);
+        let known = changelog_at(&after, known, true).unwrap();
+        assert_eq!(numbers(&known), down(24, 0));
+        assert!(known.is_whole);
+        let known = changelog_at(&after, known, false).unwrap();
+        assert!(known.is_whole && numbers(&known) == down(24, 0));
+        let known = changelog_at(&releases(60), known, false).unwrap();
+        assert_eq!(numbers(&known), down(59, 50));
+        assert!(!known.is_whole);
+        for status in [403, 404, 500] {
+            assert!(changelog_at(&serve(status, Vec::new()), known.clone(), false).is_err());
+        }
     }
 
     #[test]

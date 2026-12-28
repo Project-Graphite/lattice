@@ -82,7 +82,7 @@ impl Workspace {
         self.visited.clear();
     }
 
-    fn room(&self, pane: u64, side: Side, cx: &App) -> bool {
+    pub(super) fn room(&self, pane: u64, side: Side, cx: &App) -> bool {
         pane != BOTTOM
             && self.hub.read(cx).on("panes")
             && (self.area.w == 0.
@@ -100,14 +100,14 @@ impl Workspace {
                     }))
     }
 
-    fn add_pane(&mut self, beside: u64, side: Side) -> u64 {
+    pub(super) fn add_pane(&mut self, beside: u64, side: Side) -> u64 {
         let id = fresh();
         self.panes
             .split(&|pane: &Pane| pane.id == beside, side, Pane::new(id));
         id
     }
 
-    fn move_tab_to(&mut self, id: u64, pane: u64, at: Option<usize>) {
+    pub(super) fn move_tab_to(&mut self, id: u64, pane: u64, at: Option<usize>) {
         if self.holder(id) == Some(pane) {
             if let Some(at) = at {
                 let tabs = &mut self.pane_mut(pane).tabs;

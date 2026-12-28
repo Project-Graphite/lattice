@@ -20,27 +20,40 @@ themselves stay in the agents' own files.
 ## Conversations
 
 Conversation view also connects directly to the agent. For Claude Code, Lattice loads a small session plugin that streams
-output as it is written and sends your responses back over a local connection restricted to your user account. Claude Code
-can also use it to:
+output as it is written and sends your responses back over a local connection restricted to your user account.
+
+Codex and Antigravity connect through `codex app-server` and `agy acp` in conversation view. All three run the agent
+binaries already installed on your PC using your existing sign-ins. Turn off **Live conversations** under
+**Settings > Agents** to disconnect conversation view from the agents, which also takes away the tools below.
+
+## What agents can do in Lattice
+
+Every agent gets the same tools. Claude Code has them through the session plugin. Codex and Antigravity have them through
+an MCP server that Lattice adds to the sessions it starts, without changing their settings files. Codex has it in its
+terminal and in conversation view, Antigravity only in conversation view. With them, an agent can:
 
 - read recent terminal commands, open tabs and listed problems
-- read and interact with your open web tabs, using your existing sign-ins
 - run a command in a terminal tab (such as a dev server) where you can watch output, type input and stop it
-- draw and update a visual board for that session
+- open a file beside the conversation at a line, or show what changed in it
+- read and interact with your open web tabs, using your existing sign-ins: find words, wait for them, click, type and
+  scroll. On Windows it also drags and takes a picture of the screen, one thing, the whole page or the page at the size
+  of a phone
+- read the errors, warnings and failed requests of a web tab since the agent first used it, on Windows
+- run JavaScript in a page of this computer, such as `http://localhost:3000`. Other addresses are refused
+- draw and update a visual board for that session. A card on it can follow a terminal the agent opened or the checks of a
+  pull request, and Lattice then keeps its mark current
+- close the web tabs and terminals it opened itself, until you click or type in one, pin it or use its address bar. Your
+  own tabs stay open
 
-Access is limited to the session's workspace and never includes private tabs. The same permission rules apply as for its
-other tools, except the board, which cannot change anything outside Lattice. While Claude Code is using a web tab, its
-icon appears on the tab and a stop button appears in the address bar.
+Access is limited to the session's workspace and never includes private tabs. Each agent asks for permission by its own
+rules. Claude Code never asks about the board, which cannot change anything outside Lattice, or before it closes what it
+opened. It always asks before it runs JavaScript in a page unless you made a rule that allows it. While an agent is using a web tab, its icon appears on
+the tab and a stop button appears in the address bar.
 
 On Windows, pages opened by [Playwright's MCP server](https://github.com/microsoft/playwright-mcp) open in Lattice when
 Claude Code uses it. They share a **Playwright** layout (which closes with the last page) and an isolated profile without
-your sign-ins. Standalone test runs that launch their own browser, such as `npx playwright test`, continue to open that
+your sign-ins. When Claude Code closes Playwright's browser, all pages of that session close. Standalone test runs that launch their own browser, such as `npx playwright test`, continue to open that
 browser. Set `playwright_in_tabs` to `false` in the [settings file](settings.md) to disable this.
-
-Codex and Antigravity connect through `codex app-server` and `agy acp` in conversation view (the visual board and
-workspace tools above are for Claude Code). All three run the agent binaries already installed on your PC using your
-existing sign-ins. Turn off **Live conversations** under **Settings > Agents** to disconnect conversation view from the
-agents.
 
 ## Requests and alerts
 

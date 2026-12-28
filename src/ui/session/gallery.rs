@@ -33,17 +33,20 @@ pub struct Gallery {
 
 impl EventEmitter<DismissEvent> for Gallery {}
 
-fn pictures(entries: &[Entry]) -> Vec<Picture> {
-    let pictures = entries.iter().flat_map(|entry| match entry {
-        Entry::Picture(picture) => std::slice::from_ref(picture),
-        Entry::Step(step) => step
-            .outcome
-            .as_ref()
-            .map(|outcome| &outcome.pictures[..])
-            .unwrap_or_default(),
-        _ => &[],
+fn among_its_kind(entries: &[Entry], picture: &Picture) -> Option<(Vec<Picture>, usize)> {
+    let sent = entries.iter().filter_map(|entry| match entry {
+        Entry::Picture(picture) => Some(picture),
+        _ => None,
     });
-    pictures.cloned().collect()
+    let seen = entries.iter().filter_map(|entry| match entry {
+        Entry::Step(step) => Some(&step.outcome.as_ref()?.pictures),
+        _ => None,
+    });
+    let kinds: [Vec<Picture>; 2] = [sent.cloned().collect(), seen.flatten().cloned().collect()];
+    kinds.into_iter().find_map(|pictures| {
+        let at = pictures.iter().position(|one| Arc::ptr_eq(one, picture))?;
+        Some((pictures, at))
+    })
 }
 
 impl SessionTab {
@@ -53,8 +56,7 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pictures = pictures(&self.said().entries);
-        let Some(at) = pictures.iter().position(|one| Arc::ptr_eq(one, picture)) else {
+        let Some((pictures, at)) = among_its_kind(&self.said().entries, picture) else {
             return;
         };
         self.open_large(pictures, at, Arc::new(image_of(picture)), window, cx);
@@ -251,6 +253,7 @@ impl Render for Gallery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::steps::{Outcome, Step};
     use crate::ui::session::glance::Glance;
     use crate::ui::session::link::tests::Wire;
     use crate::ui::session::tests::Told;
@@ -291,6 +294,53 @@ mod tests {
         let written = |tab: &SessionTab, cx: &App| tab.composer.read(cx).text(cx);
         assert_eq!(tab.read_with(told.cx, written), "");
         drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_picture_opens_among_its_own_kind(cx: &mut TestAppContext) {
+        let mut told = Told::new("gallery-kinds", cx);
+        let wire = Wire::new(&mut told, None);
+        let [yours, first, second, yours_too, third] =
+            [1, 2, 3, 4, 5].map(|end| Picture::new(vec![0x89, b'P', b'N', b'G', end]));
+        let looked = |pictures: &[&Picture]| {
+            Entry::Step(Box::new(Step {
+                outcome: Some(Outcome {
+                    pictures: pictures.iter().copied().cloned().collect(),
+                    ..Outcome::default()
+                }),
+                ..Step::default()
+            }))
+        };
+        wire.tab.update(told.cx, |tab, _| {
+            tab.conversation.entries.extend([
+                Entry::Picture(yours.clone()),
+                looked(&[&first, &second]),
+                Entry::Picture(yours_too.clone()),
+                looked(&[&third]),
+            ]);
+        });
+        for (opened, at, kind) in [
+            (&yours_too, 1, vec![&yours, &yours_too]),
+            (&second, 1, vec![&first, &second, &third]),
+        ] {
+            told.cx.update(|window, cx| {
+                wire.tab
+                    .update(cx, |tab, cx| tab.enlarge(opened, window, cx));
+            });
+            let mut shown = |keys: &str| {
+                told.cx.simulate_keystrokes(keys);
+                wire.tab.read_with(told.cx, |tab, cx| {
+                    let gallery = tab.gallery.as_ref().unwrap().0.read(cx);
+                    assert_eq!(gallery.pictures.iter().collect::<Vec<_>>(), kind);
+                    gallery.at
+                })
+            };
+            assert_eq!(shown(""), at);
+            assert_eq!(shown("right"), (at + 1) % kind.len());
+            assert_eq!(shown("left left"), at - 1);
+        }
+        drop(wire);
         told.end();
     }
 

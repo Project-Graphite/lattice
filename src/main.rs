@@ -44,6 +44,8 @@ mod local_history;
 mod log_text;
 mod lsp;
 mod mailbox;
+#[cfg(windows)]
+mod mixer;
 mod mods;
 mod office;
 mod panes;
@@ -73,6 +75,7 @@ mod strata;
 mod system;
 mod terminal;
 mod theme;
+mod tools;
 #[cfg_attr(target_os = "linux", path = "linux/tray.rs")]
 mod tray;
 mod ui;
@@ -273,6 +276,16 @@ fn main() {
             },
         );
     }
+    if first == Some(tools::serve::ARG) {
+        let address = args.get(1).map(|arg| arg.to_string_lossy());
+        std::process::exit(match tools::serve::serve(&address.unwrap_or_default()) {
+            Ok(()) => 0,
+            Err(problem) => {
+                eprintln!("{problem}");
+                1
+            }
+        });
+    }
     if first == Some("--disconnect-agents") {
         let left = beacon_core::home_dir()
             .ok_or_else(|| format!("{} did not say where your user folder is", system::NAME))
@@ -374,6 +387,8 @@ fn main() {
             ui::bind_keys(cx);
             cx.set_app_identity(IDENTITY, TITLE);
             cards::start(cx);
+            #[cfg(windows)]
+            mixer::begin(settings.pages_in_sonar);
             let options = ui::window_options(state.window.as_ref(), !background, cx);
             let hub = cx.new(|cx| Hub::new(paths, settings, state, background, plain, cx));
             hub.update(cx, |hub, cx| hub.follow_shared_mods(cx));

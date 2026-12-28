@@ -151,7 +151,7 @@ impl SessionTab {
     }
 
     pub(super) fn takes_messages(&self, cx: &App) -> bool {
-        self.agent.is_some() && self.is_running(cx) && (self.reading || self.awaits.is_some())
+        self.agent.is_some() && self.is_running(cx) && self.reading
     }
 
     pub(super) fn can_go_on(&self, cx: &App) -> bool {
@@ -197,7 +197,6 @@ impl SessionTab {
     }
 
     fn tell(&mut self, message: Message, now: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let is_command = message.text.starts_with('/');
         let is_owned = self.has_taken_over();
         if !self.direct.picked.is_empty() && !message.takes_over && !is_owned {
             self.direct.picked.clear();
@@ -228,20 +227,25 @@ impl SessionTab {
                 self.clear_box(window, cx);
                 self.direct.failed = self.direct.failed.take().filter(|_| waits);
                 self.list.set_follow_mode(FollowMode::Tail);
-                let opens_terminal = is_command
-                    && !waits
-                    && !is_owned
-                    && !message.takes_over
-                    && self.reading
-                    && self.answers_in_terminal(&message.text);
-                if opens_terminal {
-                    self.turn(window, cx);
-                    self.awaits = Some(now_ms());
+                if !waits && !is_owned && !message.takes_over {
+                    self.show_what_opens(&message.text, window, cx);
                 }
             }
             Err(problem) => self.hub.fail(problem, cx),
         }
         cx.notify();
+    }
+
+    pub(super) fn show_what_opens(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.starts_with('/') && self.reading && self.answers_in_terminal(text) {
+            self.turn(window, cx);
+            self.awaits = Some(now_ms());
+        }
     }
 
     fn answers_in_terminal(&self, text: &str) -> bool {
@@ -351,7 +355,9 @@ impl SessionTab {
             return self.go_on(message, window, cx);
         }
         if self.takes_messages(cx) {
-            if self.look_before(message.takes_over, window, cx) {
+            if self.is_coming_up() && !message.takes_over {
+                self.say_once_up(message, window, cx);
+            } else if self.look_before(message.takes_over, window, cx) {
                 self.tell(message, now && self.can_send_now(cx), window, cx);
             }
             return;
@@ -407,8 +413,12 @@ impl SessionTab {
         self.reading
     }
 
+    pub(super) fn has_box(&self, cx: &App) -> bool {
+        self.reading && self.situation(cx).is_some()
+    }
+
     pub fn has_box_at(&self, at: Point<Pixels>, cx: &App) -> bool {
-        self.reading && self.situation(cx).is_some() && self.composer.read(cx).is_at(at)
+        self.has_box(cx) && self.composer.read(cx).is_at(at)
     }
 
     pub fn can_add(&self, cx: &App) -> bool {
@@ -780,6 +790,17 @@ impl SessionTab {
         rows.extend(self.around(cx));
         rows.extend(self.notice(cx));
         rows.extend(self.back_rows(cx));
+        if self.is_slow_to_start() {
+            let agent = self.agent.map_or("The agent", Agent::name);
+            let words = format!("{agent} is still starting");
+            rows.push(
+                self.bar("slow", IconName::Clock, ink.muted, words).child(
+                    Button::new("show-start")
+                        .label("Show the terminal")
+                        .on_click(cx.listener(|this, _, window, cx| this.turn(window, cx))),
+                ),
+            );
+        }
         if self.direct.is_returning {
             let words = "The terminal opens when this turn ends".to_owned();
             rows.push(
@@ -898,6 +919,9 @@ impl SessionTab {
             || self.asks_in_terminal(cx)
         {
             return (None, "Waits for your answer".to_owned());
+        }
+        if self.is_coming_up() {
+            return (Some(ink.muted), "Starting".to_owned());
         }
         if self.is_working {
             let words = if activity == Some(Activity::Stalled) {

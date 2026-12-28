@@ -1,6 +1,6 @@
 # Lattice privacy policy
 
-Last updated: 27 December 2026
+Last updated: 28 December 2026
 
 This policy covers Lattice for Windows and Linux, published by Project Graphite at
 <https://github.com/Project-Graphite/lattice>.
@@ -16,9 +16,10 @@ Lattice connects to the internet only as described below.
 | Where | When | What is sent |
 |---|---|---|
 | GitHub | Lattice checks for updates shortly after startup and every 12 hours. Turn off automatic checks in **Settings > About**. | GitHub sees your IP address when Lattice requests the latest release information. The request includes no name, ID or usage data. |
+| GitHub | When you open **Settings > About** or choose **What's new** | A request for the release notes |
 | GitHub | When you choose **Update** | A request for the setup file or the Linux archive |
 | GitHub | When you ask an agent to change Lattice itself | A request for the source code |
-| GitHub, through the GitHub CLI | Only when `gh` is installed and signed in. Checks run at most once a minute while the Git panel shows a GitHub repository and when you select a pull request action. | `gh` requests the repository's pull requests and sends what you enter when creating one. It uses its existing sign-in credentials without sharing them with Lattice. |
+| GitHub, through the GitHub CLI | Only when `gh` is installed and signed in. Checks run at most once a minute while the Git panel shows a GitHub repository, about once a minute while a card on a session's board follows a pull request, and when you select a pull request action. | `gh` requests the repository's pull requests and sends what you enter when creating one. It uses its existing sign-in credentials without sharing them with Lattice. |
 | Anthropic or OpenAI, through Claude Code or Codex | Only when you select the button to generate a commit message or pull request | For commits, the agent receives staged changes. If nothing is staged, it receives all changes, including new file contents. For pull requests, it receives the branch changes. Other inputs include changed file names, recent commit messages, the repository's pull request template and your text. Lattice starts the agent with its existing sign-in and never sees the credentials. |
 | Anthropic, OpenAI or Google | Only when you press **Run installer** to install Claude Code, Codex or Antigravity | Lattice shows the provider's install command before you run it. The command downloads the agent from `claude.ai`, `chatgpt.com` or `antigravity.google`. The provider controls what else the command sends. |
 | Your repository's remote, through Git | When you select **Fetch**, **Pull** or **Push**. Background requests require you to enable them in the Git panel. | Git sends commits you push and requests new commits. It uses its existing credentials without sharing them with Lattice. |
@@ -43,9 +44,11 @@ The mod stays inactive until you allow it.
 Claude Code, Codex, Antigravity, Git, language servers and programs you start in a terminal follow
 their own policies on what they send and to whom. Lattice adds nothing to what they send.
 
-In a live conversation, Claude Code can use Lattice to read terminals, open tabs, problems and web
-pages in its workspace and run commands in terminal tabs. Claude Code's permission rules apply.
-What it reads becomes part of the conversation sent to its model. Private tabs are excluded.
+While **Live conversations** is on, Claude Code, Codex and Antigravity can use Lattice to read
+terminals, open tabs, problems and web pages in their workspace. On Windows this includes pictures of
+a page, its errors and its failed requests. They can also use pages, run JavaScript in pages of this
+computer and run commands in terminal tabs. Each agent's own permission rules apply. What an agent
+reads becomes part of the conversation sent to its model. Private tabs are excluded.
 
 Pages Claude Code opens with Playwright use a separate profile from your web tabs.
 If you resume a session with another agent, that agent reads the conversation so far.
@@ -60,6 +63,8 @@ If you resume a session with another agent, that agent reads the conversation so
   from them. It checks every 3 seconds while Lattice is in the foreground and an agent is working,
   and when you open the round table. Turn off **Round table** in **Customise** to stop these checks.
 - The folders you open.
+- On Windows, Lattice looks at which programs play sound, so the volume mixer can show its own sound and
+  that of its pages and agents as Lattice. It never records sound or changes its volume.
 - Lattice checks Claude Code and Codex extension names in VS Code and editors based on it.
   This lets it use a bundled agent if you haven't installed the agent separately.
 - Lattice asks each agent for its sign-in status on first launch and while **Set up your agents** is open.
@@ -77,7 +82,7 @@ If you resume a session with another agent, that agent reads the conversation so
 
 | Where | What |
 |---|---|
-| `%LOCALAPPDATA%\Lattice` | Settings, workspaces and their sessions, windows, open tabs, groups, mods and unsaved text. Session boards stay until the agent removes them or you delete the session. Lattice indexes sessions and their text and keeps the last 50 alerts with session titles and the start of each request. |
+| `%LOCALAPPDATA%\Lattice` | Settings, workspaces and their sessions, windows, open tabs, groups, mods and unsaved text. Session boards stay until the agent removes them or you delete the session. Lattice indexes sessions and their text and keeps the last 50 alerts with session titles and the start of each request. It also keeps the release notes it loaded, so you can read them offline. |
 | `%LOCALAPPDATA%\Lattice` | For 7 days each, Lattice keeps images pasted into messages, copies of conversations resumed with another agent, messages saved to files because they exceed command length limits and instructions for agents you ask to change Lattice. |
 | `%LOCALAPPDATA%\Lattice` | The model and mode of open Antigravity terminals, plus a copy of any settings file used to start them (7 days). Copies of Codex and Antigravity session databases in WSL. |
 | `%LOCALAPPDATA%\Lattice` | Cookies and history for web tabs and pages opened by Playwright, plus copies of enabled browser extensions and the data they save. |

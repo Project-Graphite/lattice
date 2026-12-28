@@ -5,14 +5,14 @@ use super::desk::{Desk, DeskEvent};
 use super::drag::Dragged;
 use super::groups::add_menu;
 use super::kinds::file_icon;
-use super::parts::{HubExt, Pressed, afterwards, chevron, entry, spawn_then, spawn_then_in};
+use super::parts::{HubExt, Pressed, afterwards, chevron, entry, spawn_then, spawn_then_in, tip};
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::files::ops::{self, Done};
 use crate::files::{self, Item, clipboard};
 use crate::groups::Member;
-use crate::system::{BIN, REVEAL};
+use crate::system::{BIN, CHOOSE_FOLDER, REVEAL};
 use crate::theme::ink;
-use crate::watch;
+use crate::{watch, wsl};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
@@ -32,14 +32,17 @@ const ROW: Pixels = px(26.);
 const PAGE: isize = 12;
 const TYPING: Duration = Duration::from_secs(1);
 const BETWEEN_REFRESHES: Duration = Duration::from_secs(1);
+const BETWEEN_LOOKS: Duration = Duration::from_secs(2);
 const BETWEEN_MARKS: Duration = Duration::from_secs(4);
 const UNFOLDED_KEPT: usize = 400;
+const CLOSE_VISIT: &str = "Close folder";
 
 struct Line {
     item: Item,
     depth: usize,
     root: bool,
     note: Option<String>,
+    is_apart: bool,
 }
 
 struct Naming {
@@ -56,6 +59,7 @@ pub struct Explorer {
     focus: FocusHandle,
     roots: Vec<PathBuf>,
     hubs: Vec<PathBuf>,
+    visit: Option<PathBuf>,
     open: HashSet<PathBuf>,
     listed: HashMap<PathBuf, Result<Vec<Item>, String>>,
     lines: Vec<Line>,
@@ -74,12 +78,14 @@ pub struct Explorer {
     watching: Option<Vec<Task<()>>>,
     marks_again: bool,
     _marking: Option<Task<()>>,
+    _visiting: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
 }
 
 pub enum ExplorerEvent {
     Menu(Point<Pixels>, Entity<PopupMenu>),
     Find(String),
+    Keep(PathBuf),
 }
 
 impl EventEmitter<ExplorerEvent> for Explorer {}
@@ -118,6 +124,12 @@ fn folder_of(item: &Item) -> Option<PathBuf> {
     }
 }
 
+fn stamp(folder: &Path) -> (Option<u64>, Option<SystemTime>) {
+    let generation = wsl::generation(folder);
+    let written = || folder.metadata().and_then(|about| about.modified()).ok();
+    (generation, generation.is_none().then(written).flatten())
+}
+
 impl Explorer {
     pub fn new(desk: Entity<Desk>, cx: &mut Context<Self>) -> Self {
         let hub = desk.read(cx).hub.clone();
@@ -140,6 +152,7 @@ impl Explorer {
             focus: cx.focus_handle(),
             roots: Vec::new(),
             hubs: Vec::new(),
+            visit: None,
             listed: HashMap::new(),
             lines: Vec::new(),
             scroll: UniformListScrollHandle::new(),
@@ -157,6 +170,7 @@ impl Explorer {
             watching: None,
             marks_again: false,
             _marking: None,
+            _visiting: None,
         };
         this.show_roots(cx);
         this
@@ -175,22 +189,25 @@ impl Explorer {
             }
         }
         self.open.extend(self.roots.iter().cloned());
+        self.visit = self.visit.take().filter(|visit| !self.is_own(visit));
         self.marks = Marks::default();
-        if self.watching.take().is_some() {
-            self.set_watching(true, cx);
-        }
+        self.watch_anew(cx);
         self.refresh(cx);
+    }
+
+    fn tops(&self) -> impl Iterator<Item = &PathBuf> {
+        self.visit.iter().chain(&self.roots).chain(&self.hubs)
+    }
+
+    fn is_own(&self, path: &Path) -> bool {
+        let mut own = self.roots.iter().chain(&self.hubs);
+        own.any(|root| path.starts_with(root))
     }
 
     fn unfolded(&self) -> Vec<PathBuf> {
         self.open
             .iter()
-            .filter(|folder| {
-                self.roots
-                    .iter()
-                    .chain(&self.hubs)
-                    .any(|root| folder.starts_with(root))
-            })
+            .filter(|folder| self.tops().any(|top| folder.starts_with(top)))
             .cloned()
             .collect()
     }
@@ -203,11 +220,12 @@ impl Explorer {
                 self.open.remove(folder);
             }
         }
-        self.hub.update(cx, |hub, cx| {
+        let hub = self.hub.clone();
+        hub.update(cx, |hub, cx| {
             let kept = &mut hub.state.unfolded;
             let changed = folders
                 .into_iter()
-                .filter(|folder| kept.contains(folder) != open)
+                .filter(|folder| kept.contains(folder) != open && (!open || self.is_own(folder)))
                 .collect::<Vec<_>>();
             if changed.is_empty() {
                 return;
@@ -231,6 +249,8 @@ impl Explorer {
             return;
         }
         self.watching = watching.then(|| {
+            let visit = self.visit.iter().map(|_| self.watch_visit(cx));
+            let visit = visit.collect::<Vec<_>>();
             self.roots
                 .iter()
                 .map(|root| {
@@ -245,8 +265,48 @@ impl Explorer {
                         }
                     })
                 })
+                .chain(visit)
                 .collect()
         });
+    }
+
+    fn watch_anew(&mut self, cx: &mut Context<Self>) {
+        if self.watching.take().is_some() {
+            self.set_watching(true, cx);
+        }
+    }
+
+    fn visited(&self) -> Vec<PathBuf> {
+        let mut folders = self.unfolded();
+        folders.retain(|folder| {
+            let mut visit = self.visit.iter();
+            visit.any(|visit| folder.starts_with(visit)) && !self.is_own(folder)
+        });
+        folders
+    }
+
+    fn watch_visit(&self, cx: &Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let mut seen = HashMap::new();
+            while let Ok(folders) = this.read_with(cx, |this, _| this.visited()) {
+                let looking = cx.background_spawn(async move {
+                    let stamps = folders.into_iter().map(|folder| {
+                        let stamp = stamp(&folder);
+                        (folder, stamp)
+                    });
+                    stamps.collect::<HashMap<_, _>>()
+                });
+                let now = looking.await;
+                let has_changed = now
+                    .iter()
+                    .any(|(folder, stamp)| seen.get(folder).is_some_and(|known| known != stamp));
+                if has_changed {
+                    this.update(cx, |this, cx| this.refresh(cx)).ok();
+                }
+                seen = now;
+                cx.background_executor().timer(BETWEEN_LOOKS).await;
+            }
+        })
     }
 
     fn read(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -265,8 +325,18 @@ impl Explorer {
                 .filter(|(folder, items)| items.is_err() && !this.roots.contains(folder))
                 .map(|(folder, _)| folder.clone())
                 .collect();
+            let mut missing = found.iter().filter_map(|(folder, items)| {
+                let error = items.as_ref().err()?;
+                (Some(folder) == this.visit.as_ref()).then(|| error.clone())
+            });
+            let missing = missing.next();
             this.set_open(gone, false, cx);
             this.listed.extend(found);
+            if let Some((error, visit)) = missing.zip(this.visit.clone()) {
+                let name = files::name(&visit);
+                this.hub.fail(format!("Cannot open {name}: {error}"), cx);
+                this.leave(cx);
+            }
             this.arrange(cx);
         })
         .detach();
@@ -283,7 +353,8 @@ impl Explorer {
             self.marks_again = true;
             return;
         }
-        let folders = self.unfolded();
+        let mut folders = self.unfolded();
+        folders.retain(|folder| self.is_own(folder));
         let reading = cx.background_spawn(async move { Marks::read(&folders) });
         self._marking = Some(cx.spawn(async move |this, cx| {
             let marks = reading.await;
@@ -305,12 +376,18 @@ impl Explorer {
 
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let mut lines = Vec::new();
-        for (root, note) in self
-            .hubs
-            .iter()
-            .map(|hub| (hub, hub.parent().map(files::name)))
+        let own = [&self.hubs[..], &self.roots].concat();
+        let visit = self.visit.iter();
+        for (root, note) in visit
+            .map(|visit| (visit, Some("Outside the workspace".to_owned())))
+            .chain(
+                self.hubs
+                    .iter()
+                    .map(|hub| (hub, hub.parent().map(files::name))),
+            )
             .chain(self.roots.iter().map(|folder| (folder, None)))
         {
+            let is_visit = Some(root) == self.visit.as_ref();
             lines.push(Line {
                 item: Item {
                     path: root.clone(),
@@ -321,8 +398,9 @@ impl Explorer {
                 depth: 0,
                 root: true,
                 note,
+                is_apart: self.visit.is_some() && own.first() == Some(root),
             });
-            self.add(root, 1, &mut lines);
+            self.add(root, 1, if is_visit { &own } else { &[] }, &mut lines);
         }
         self.lines = lines;
         if let Some(at) = self.reveal.as_ref().and_then(|path| self.line_of(path)) {
@@ -332,7 +410,7 @@ impl Explorer {
         cx.notify();
     }
 
-    fn add(&self, folder: &Path, depth: usize, lines: &mut Vec<Line>) {
+    fn add(&self, folder: &Path, depth: usize, elsewhere: &[PathBuf], lines: &mut Vec<Line>) {
         if !self.open.contains(folder) {
             return;
         }
@@ -350,6 +428,7 @@ impl Explorer {
                 depth,
                 root: false,
                 note: None,
+                is_apart: false,
             });
         }
         for item in self
@@ -358,6 +437,7 @@ impl Explorer {
             .into_iter()
             .flatten()
             .flatten()
+            .filter(|item| !elsewhere.contains(&item.path))
             .filter(|item| {
                 !self
                     .hubs
@@ -370,9 +450,10 @@ impl Explorer {
                 depth,
                 root: false,
                 note: None,
+                is_apart: false,
             });
             if item.folder {
-                self.add(&item.path, depth + 1, lines);
+                self.add(&item.path, depth + 1, elsewhere, lines);
             }
         }
     }
@@ -384,12 +465,84 @@ impl Explorer {
         self.show(path, cx);
     }
 
+    pub fn go_to(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self._visiting = None;
+        if self.is_own(path) {
+            return self.show(path, cx);
+        }
+        let path = path.to_owned();
+        let looking = async move {
+            let folder = if path.is_file() {
+                path.parent()
+            } else {
+                path.is_dir().then_some(path.as_path())
+            };
+            let folder = folder.map(Path::to_owned);
+            (path, folder)
+        };
+        self._visiting = Some(spawn_then(cx, looking, |this, (path, folder), cx| {
+            let Some(folder) = folder else {
+                let gone = format!("{} does not exist", path.display());
+                return this.hub.fail(gone, cx);
+            };
+            let is_inside = this
+                .visit
+                .as_ref()
+                .is_some_and(|visit| path.starts_with(visit) && path != *visit);
+            if is_inside {
+                this.show(&path, cx);
+            } else {
+                this.visit(folder, &path, cx);
+            }
+        }));
+    }
+
+    fn visit(&mut self, folder: PathBuf, path: &Path, cx: &mut Context<Self>) {
+        self.visit = Some(folder.clone());
+        self.open.insert(folder);
+        self.watch_anew(cx);
+        self.show(path, cx);
+        self.refresh(cx);
+    }
+
+    #[cfg(test)]
+    pub fn listing(&self) -> Vec<String> {
+        let lines = self.lines.iter();
+        let shown = lines.map(|line| match Some(&line.item.path) == self.visit.as_ref() {
+            true => format!("*{}", line.item.name),
+            false => " ".repeat(line.depth) + &line.item.name,
+        });
+        shown.collect()
+    }
+
+    pub fn go_up(&mut self, cx: &mut Context<Self>) {
+        let above = self.visit.as_ref().and_then(|visit| visit.parent());
+        if let Some(above) = above.map(Path::to_owned) {
+            self.visit(above.clone(), &above, cx);
+        }
+    }
+
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.visit = None;
+        self._visiting = None;
+        self.picked = std::mem::take(&mut self.picked)
+            .into_iter()
+            .filter(|path| self.is_own(path))
+            .collect();
+        self.selected = self.selected.take().filter(|path| self.is_own(path));
+        self.anchor = self.selected.clone();
+        self.naming = self
+            .naming
+            .take()
+            .filter(|naming| self.is_own(&naming.folder));
+        self.watch_anew(cx);
+        self.arrange(cx);
+    }
+
     pub fn show(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.pick(path.to_owned());
         let Some(top) = self
-            .roots
-            .iter()
-            .chain(&self.hubs)
+            .tops()
             .filter(|root| path.starts_with(root))
             .max_by_key(|root| root.as_os_str().len())
         else {
@@ -486,7 +639,7 @@ impl Explorer {
     pub fn here(&self) -> Option<PathBuf> {
         match self.cursor() {
             Some(at) => folder_of(&self.lines[at].item),
-            None => self.roots.first().cloned(),
+            None => self.roots.first().or(self.visit.as_ref()).cloned(),
         }
     }
 
@@ -678,7 +831,7 @@ impl Explorer {
     }
 
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = [&self.roots[..], &self.hubs].concat();
+        let shown = self.tops().cloned().collect::<Vec<_>>();
         let Some((done, when)) = self.done.take_if(|(done, _)| done.is_inside(&shown)) else {
             return;
         };
@@ -892,6 +1045,7 @@ impl Explorer {
     fn relative(&self, path: &Path) -> String {
         self.roots
             .iter()
+            .chain(&self.visit)
             .find_map(|root| path.strip_prefix(root).ok())
             .unwrap_or(path)
             .display()
@@ -913,7 +1067,7 @@ impl Explorer {
     }
 
     fn find_in(&mut self, cx: &mut Context<Self>) {
-        if let Some(folder) = self.here() {
+        if let Some(folder) = self.here().filter(|folder| self.is_own(folder)) {
             let inside = self.relative(&folder).replace('\\', "/");
             let include = if self.roots.contains(&folder) {
                 String::new()
@@ -926,7 +1080,8 @@ impl Explorer {
 
     fn collapse(&mut self, cx: &mut Context<Self>) {
         self.set_open(self.unfolded(), false, cx);
-        self.open.extend(self.roots.iter().cloned());
+        self.open
+            .extend(self.roots.iter().chain(&self.visit).cloned());
         self.arrange(cx);
     }
 
@@ -1073,6 +1228,8 @@ impl Explorer {
         let targets = self.targets();
         let member = member(item);
         let versioned = self.hub.read(cx).on("git") && !folder;
+        let is_own = self.is_own(&path);
+        let visited = self.visit.clone().filter(|visit| *visit == path);
         let pair = <[_; 2]>::try_from(targets.clone())
             .ok()
             .filter(|pair| pair.iter().all(|path| path.is_file()));
@@ -1090,6 +1247,23 @@ impl Explorer {
             let menu = menu
                 .min_w(px(220.))
                 .max_h(window.viewport_size().height * 0.8)
+                .when_some(visited, |menu, visit| {
+                    menu.when(visit.parent().is_some(), |menu| {
+                        menu.item(entry(&this, "Go up", IconName::ArrowUp, |this, _, cx| {
+                            this.go_up(cx)
+                        }))
+                    })
+                    .item(entry(
+                        &this,
+                        "Add to workspace",
+                        IconName::FolderPlus,
+                        move |_, _, cx| cx.emit(ExplorerEvent::Keep(visit.clone())),
+                    ))
+                    .item(entry(&this, CLOSE_VISIT, IconName::Close, |this, _, cx| {
+                        this.leave(cx)
+                    }))
+                    .separator()
+                })
                 .item(open(
                     "Ask an agent",
                     IconName::BotMessageSquare,
@@ -1135,12 +1309,14 @@ impl Explorer {
                         IconName::AppWindow,
                         Open::Workspace(place),
                     ))
-                    .item(entry(
-                        &this,
-                        "Find in folder",
-                        IconName::Search,
-                        |this, _, cx| this.find_in(cx),
-                    ))
+                    .when(is_own, |menu| {
+                        menu.item(entry(
+                            &this,
+                            "Find in folder",
+                            IconName::Search,
+                            |this, _, cx| this.find_in(cx),
+                        ))
+                    })
                 })
                 .separator()
                 .when_some(pair, |menu, [left, right]| {
@@ -1260,6 +1436,9 @@ impl Explorer {
             .gap_1p5()
             .cursor_pointer()
             .text_size(px(13.))
+            .when(line.is_apart, |this| {
+                this.border_t_1().border_color(ink.outline_strong)
+            })
             .when(line.item.quiet, |this| this.text_color(ink.faint))
             .when(self.cut.contains(&line.item.path), |this| this.opacity(0.5))
             .child(
@@ -1300,7 +1479,11 @@ impl Explorer {
         let held = item.path.clone();
         let menued = item.clone();
         let explorer = cx.entity();
-        row.child(
+        let is_visit = Some(&item.path) == self.visit.as_ref();
+        row.when(is_visit, |row| {
+            row.tooltip(tip(item.path.display().to_string()))
+        })
+        .child(
             div()
                 .min_w_0()
                 .truncate()
@@ -1323,6 +1506,14 @@ impl Explorer {
                 .text_size(px(11.))
                 .text_color(color)
                 .child(letter)
+        }))
+        .children(is_visit.then(|| {
+            tool("leave-visit", IconName::Close, CLOSE_VISIT).on_click(cx.listener(
+                |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.leave(cx);
+                },
+            ))
         }))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             let keep = event.click_count() > 1;
@@ -1364,7 +1555,7 @@ impl Explorer {
 impl Render for Explorer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let failed = match &self.roots[..] {
-            [folder] => self
+            [folder] if self.visit.is_none() => self
                 .listed
                 .get(folder)
                 .and_then(|listed| listed.as_ref().err().cloned()),
@@ -1430,56 +1621,56 @@ impl Render for Explorer {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     )
                     .child(
-                        tool(
-                            "choose-folder",
-                            IconName::FolderOpen,
-                            "Choose another folder",
-                        )
-                        .on_click(cx.listener(|_, _, window, cx| {
-                            window.dispatch_action(Box::new(super::workspace::ChooseFolder), cx);
-                        })),
+                        tool("choose-folder", IconName::FolderOpen, CHOOSE_FOLDER).on_click(
+                            cx.listener(|_, _, window, cx| {
+                                window
+                                    .dispatch_action(Box::new(super::workspace::ChooseFolder), cx);
+                            }),
+                        ),
                     ),
                 cx,
             ))
-            .map(|this| match (self.roots.first(), failed) {
-                (None, _) => this.child(empty(
-                    IconName::FolderOpen,
-                    "No folder yet",
-                    "Choose a folder to see its files.",
-                    None,
-                    cx,
-                )),
-                (_, Some(error)) => this.child(div().p_3().child(heading(error, cx))),
-                (Some(root), None) => {
-                    let (dropped, copied) = (root.clone(), root.clone());
-                    this.child(
-                        v_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .on_prepaint({
-                                let list_at = self.list_at.clone();
-                                move |bounds, _, _| list_at.set(bounds.origin)
-                            })
-                            .child(
-                                uniform_list(
-                                    "files",
-                                    self.lines.len(),
-                                    cx.processor(|this, range: Range<usize>, _, cx| {
-                                        range.map(|index| this.line(index, cx)).collect()
-                                    }),
-                                )
-                                .track_scroll(&self.scroll)
+            .map(
+                |this| match (self.roots.first().or(self.visit.as_ref()), failed) {
+                    (None, _) => this.child(empty(
+                        IconName::FolderOpen,
+                        "No folder yet",
+                        "Choose a folder to see its files.",
+                        None,
+                        cx,
+                    )),
+                    (_, Some(error)) => this.child(div().p_3().child(heading(error, cx))),
+                    (Some(root), None) => {
+                        let (dropped, copied) = (root.clone(), root.clone());
+                        this.child(
+                            v_flex()
                                 .flex_1()
-                                .pb_2(),
-                            )
-                            .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
-                                this.dropped(dragged, dropped.clone(), window, cx);
-                            }))
-                            .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
-                                this.copy_in(paths.paths().to_vec(), copied.clone(), cx);
-                            })),
-                    )
-                }
-            })
+                                .min_h_0()
+                                .on_prepaint({
+                                    let list_at = self.list_at.clone();
+                                    move |bounds, _, _| list_at.set(bounds.origin)
+                                })
+                                .child(
+                                    uniform_list(
+                                        "files",
+                                        self.lines.len(),
+                                        cx.processor(|this, range: Range<usize>, _, cx| {
+                                            range.map(|index| this.line(index, cx)).collect()
+                                        }),
+                                    )
+                                    .track_scroll(&self.scroll)
+                                    .flex_1()
+                                    .pb_2(),
+                                )
+                                .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
+                                    this.dropped(dragged, dropped.clone(), window, cx);
+                                }))
+                                .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                                    this.copy_in(paths.paths().to_vec(), copied.clone(), cx);
+                                })),
+                        )
+                    }
+                },
+            )
     }
 }

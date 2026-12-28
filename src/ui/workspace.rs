@@ -497,7 +497,9 @@ fn subject_of(open: &Open) -> (Subject, Sort) {
         Open::Usage => (Subject::Usage, Sort::Usage),
         Open::Table => (Subject::Table, Sort::Table),
         Open::SharedPage(key) => (Subject::SharedPage(key.clone()), Sort::SharedPage),
-        Open::Preferences | Open::Setup { .. } => (Subject::Settings, Sort::Settings),
+        Open::Preferences | Open::Setup { .. } | Open::Changelog(_) => {
+            (Subject::Settings, Sort::Settings)
+        }
         Open::Customise => (Subject::Customise, Sort::Settings),
         Open::Diff { root, file, staged } => diff(
             root,
@@ -1228,6 +1230,15 @@ impl Workspace {
                 window,
                 |this, _, event, window, cx| match event {
                     ExplorerEvent::Menu(at, menu) => this.show_menu(*at, menu.clone(), window, cx),
+                    ExplorerEvent::Keep(folder) => {
+                        let current = this.desk.read(cx).folder.clone();
+                        let space = &mut this.spaces[this.shown];
+                        if space.folders.is_empty() {
+                            space.folders.extend(current);
+                        }
+                        let id = space.id;
+                        this.add_to_space(id, folder.clone(), cx);
+                    }
                     ExplorerEvent::Find(include) => {
                         this.show_panel(Panel::Search, window, cx);
                         this.search.update(cx, |search, cx| {
@@ -1493,7 +1504,7 @@ impl Workspace {
                 let view = cx.new(|cx| SharedPage::new(hub, key, cx));
                 (View::SharedPage(view), None)
             }
-            Open::Preferences | Open::Setup { .. } => {
+            Open::Preferences | Open::Setup { .. } | Open::Changelog(_) => {
                 let notes = self.notes.clone();
                 let view = cx.new(|cx| Preferences::new(hub, notes, window, cx));
                 (View::Preferences(view), None)
@@ -1751,7 +1762,7 @@ impl Workspace {
             Open::Place(path) => {
                 self.show_panel(Panel::Files, window, cx);
                 self.explorer
-                    .update(cx, |explorer, cx| explorer.show(&path, cx));
+                    .update(cx, |explorer, cx| explorer.go_to(&path, cx));
                 None
             }
             Open::Handed(Handed { path, position, .. }) => {
@@ -1922,6 +1933,9 @@ impl Workspace {
             ) => {
                 let wanted = (place, kind, session);
                 view.update(cx, |view, cx| view.set_up(wanted, window, cx));
+            }
+            (View::Preferences(view), Open::Changelog(version)) => {
+                view.update(cx, |view, cx| view.show_changelog(version, window, cx));
             }
             (View::Session(view), Open::Aside(_)) => view.update(cx, |_, cx| {
                 cx.defer_in(window, |view, window, cx| view.begin_aside(window, cx));
@@ -2550,11 +2564,11 @@ impl Workspace {
             }
             return;
         };
-        let focused = self.focused == pane;
+        let was_active = self.focused == pane && self.active() == Some(id);
         if !self.discard(id, pane, window, cx) {
             return;
         }
-        if focused {
+        if was_active {
             self.activate(self.active(), window, cx);
         } else {
             self.settle(window, cx);
@@ -3202,7 +3216,7 @@ impl Workspace {
                 view.terminal
                     .iter()
                     .flat_map(|terminal| terminal.read(cx).palette_commands())
-                    .chain(view.turns(cx).then_some(turn))
+                    .chain(view.turns().then_some(turn))
                     .chain(can_copy.then_some(copy))
                     .chain(view.can_ask_aside(cx).then_some(aside))
                     .collect()

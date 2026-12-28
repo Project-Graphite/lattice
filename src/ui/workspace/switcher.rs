@@ -6,6 +6,7 @@ use super::{DeedOn, Dragged, GoToWorkspace, NewWorkspace, Workspace};
 use crate::custom::WORKSPACES;
 use crate::scopes::{self, Scope, lead};
 use crate::settings::{Accent, TopStrip};
+use crate::system::ADD_FOLDER;
 use crate::theme::{corner, ink, marked};
 use crate::ui::drag::chip;
 use crate::ui::parts::{Pressed, cross, menu_item, one_line};
@@ -372,11 +373,7 @@ impl Workspace {
             let mut menu = menu
                 .min_w(px(210.))
                 .item(item("Rename", IconName::SquarePen, Self::rename_space))
-                .item(item(
-                    "Add a folder…",
-                    IconName::FolderPlus,
-                    Self::add_folder,
-                ));
+                .item(item(ADD_FOLDER, IconName::FolderPlus, Self::add_folder));
             if folders.len() > 1 {
                 for folder in folders {
                     let label = format!("Remove {}", crate::files::name(&folder));

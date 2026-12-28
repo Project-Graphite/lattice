@@ -119,6 +119,22 @@ impl Workspace {
         Ok(page)
     }
 
+    pub fn take_back(
+        &mut self,
+        session: &WeakEntity<SessionTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lent = self
+            .lent(cx)
+            .filter(|(.., driven)| driven.session == *session)
+            .map(|(id, ..)| id)
+            .collect::<Vec<_>>();
+        for id in lent {
+            self.drop_tab(id, window, cx);
+        }
+    }
+
     pub(super) fn leave_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let left = self
             .lent(cx)
@@ -178,6 +194,40 @@ mod tests {
         });
         window.run_until_parked();
         workspace.read_with(&window, |this, _| assert_eq!(this.spaces.len(), 1));
+        drop((workspace, session, other));
+        shut(&mut window);
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn only_the_pages_of_the_session_that_is_done_go(cx: &mut TestAppContext) {
+        let rig = Rig::new("returning", cx);
+        let state = State {
+            panes: pane(vec![rig.file("one/a.md")], 0),
+            folder: Some(rig.at("one")),
+            ..State::default()
+        };
+        let (workspace, mut window) = rig.open(state, cx);
+        let (_, session) = run(&workspace, &rig.at("one"), &mut window);
+        let (_, other) = run(&workspace, &rig.at("one"), &mut window);
+        let before = workspace.update_in(&mut window, |this, window, cx| {
+            for session in [&session, &session, &other] {
+                this.open_lent(session, None, window, cx).unwrap();
+            }
+            this.take_back(&session.downgrade(), window, cx);
+            this.tabs.len()
+        });
+        window.run_until_parked();
+        workspace.update_in(&mut window, |this, window, cx| {
+            assert_eq!((this.spaces.len(), this.tabs_of(1).len()), (2, 1));
+            let left = this.lent(cx).map(|(.., driven)| driven.session.clone());
+            assert_eq!(left.collect::<Vec<_>>(), [other.downgrade()]);
+            this.take_back(&other.downgrade(), window, cx);
+        });
+        window.run_until_parked();
+        workspace.read_with(&window, |this, _| {
+            assert_eq!((this.spaces.len(), this.tabs.len()), (1, before - 1));
+        });
         drop((workspace, session, other));
         shut(&mut window);
         rig.remove();

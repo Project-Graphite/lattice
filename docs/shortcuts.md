@@ -25,7 +25,7 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+Shift+\` | Split down |
 | `Ctrl+Alt+Left`, `Right`, `Up`, `Down` | Move between panes |
 | `Ctrl+Alt+L` | Switch layouts, start a new one or go to another workspace |
-| `Ctrl+Alt+N` | Open a workspace. `Ctrl+Enter` on a folder in search does the same |
+| `Ctrl+Alt+N` | Open a workspace, or choose any folder on this PC. `Ctrl+Enter` on a folder in search does the same |
 | `Ctrl+Alt+PageDown`, `Ctrl+Alt+PageUp`, `Ctrl+Alt+1` to `Ctrl+Alt+9` | Move between workspaces |
 | `Ctrl+Alt+W` | Close the layout, or the workspace with its layouts |
 | `Ctrl+Alt+Shift+N` | Open a workspace in a new window |

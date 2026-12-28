@@ -78,6 +78,9 @@ Lattice rolls back to the previous version.
 
 Under **Settings > About**, you can choose **Check for updates** or turn off **Check automatically**.
 
+**What's new** in the banner opens the changelog in **Settings > About**, with the release notes of each version. Once
+loaded, you can read them offline.
+
 ## Remove
 
 On Windows, uninstall Lattice in **Settings > Apps**. This also disconnects your agents, unless the Beacon app is

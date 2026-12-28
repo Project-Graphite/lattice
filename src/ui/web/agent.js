@@ -114,10 +114,53 @@
     field.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
+  function watched() {
+    if (!known.watches) {
+      known.changed = performance.now()
+      known.watches = new MutationObserver(() => (known.changed = performance.now()))
+      known.watches.observe(document, { subtree: true, childList: true, characterData: true, attributes: true })
+    }
+    return performance.now() - known.changed
+  }
+
+  function framed(thing) {
+    const { left, top, width, height } = thing.getBoundingClientRect()
+    const at = { left, top, width, height }
+    for (let frame = thing.ownerDocument.defaultView.frameElement; frame; frame = frame.ownerDocument.defaultView.frameElement) {
+      const around = frame.getBoundingClientRect()
+      at.left += around.left + frame.clientLeft
+      at.top += around.top + frame.clientTop
+    }
+    return at
+  }
+
+  function point(thing) {
+    const inside = thing.getBoundingClientRect()
+    let hit = thing.ownerDocument.elementFromPoint(inside.left + inside.width / 2, inside.top + inside.height / 2)
+    while (hit?.shadowRoot && hit !== thing) {
+      const deeper = hit.shadowRoot.elementFromPoint(inside.left + inside.width / 2, inside.top + inside.height / 2)
+      if (!deeper || deeper === hit) break
+      hit = deeper
+    }
+    const { left, top, width, height } = framed(thing)
+    const isReachable = width > 0 && height > 0 && !!hit && (thing.contains(hit) || thing.getRootNode().host === hit || [...(thing.labels ?? [])].some((label) => label.contains(hit)))
+    return { x: left + width / 2, y: top + height / 2, isReachable }
+  }
+
+  function size(thing) {
+    if (!thing) return { part: [0, 0, document.documentElement.scrollWidth, document.documentElement.scrollHeight] }
+    const { left, top, width, height } = framed(thing)
+    return { part: [left + scrollX, top + scrollY, width, height] }
+  }
+
   function press(key, thing) {
     const page = thing?.ownerDocument ?? document
     const on = page.activeElement ?? page.body
-    const event = (kind) => new KeyboardEvent(kind, { key, code: key === ' ' ? 'Space' : key, bubbles: true, cancelable: true, composed: true })
+    const held = key.split(/(?<=.)\+/)
+    key = held.pop()
+    const holds = (name) => held.some((one) => one.toLowerCase() === name)
+    const added = { ctrlKey: holds('control'), altKey: holds('alt'), shiftKey: holds('shift'), metaKey: holds('meta') }
+    const event = (kind) => new KeyboardEvent(kind, { ...added, key, code: key === ' ' ? 'Space' : key, bubbles: true, cancelable: true, composed: true })
     const goes = on.dispatchEvent(event('keydown'))
     if (goes && key === 'Enter') {
       if (on.matches('input') && on.form) on.form.requestSubmit()
@@ -138,6 +181,24 @@
       thing.dispatchEvent(new MouseEvent('mouseup', at))
       thing.click()
     },
+    hover(thing) {
+      thing.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, composed: true }))
+      for (const kind of ['mouseover', 'mouseenter', 'mousemove']) thing.dispatchEvent(new MouseEvent(kind, { bubbles: kind !== 'mouseenter', composed: true }))
+    },
+    focus: (thing) => thing?.focus({ preventScroll: true }),
+    point,
+    pair(thing) {
+      const target = known.things.get(asked.to)?.deref()
+      if (!thing || !target?.isConnected) return 'Say in at what to drag and in to where, with their numbers on the page'
+      const middle = (one) => {
+        const { left, top, width, height } = framed(one)
+        return [left + width / 2, top + height / 2]
+      }
+      const ends = [thing, target].map(middle)
+      const fits = ends.every(([x, y]) => x > 0 && y > 0 && x < innerWidth && y < innerHeight)
+      return fits ? { ends } : 'Both must fit on the screen at once to drag one to the other'
+    },
+    size,
     type(thing) {
       const text = asked.text ?? ''
       if (thing.tagName === 'SELECT') {
@@ -177,15 +238,19 @@
     },
   }
 
+  const quiet = watched()
+  if (asked.do === 'quiet') return { quiet }
   if (asked.do) {
     const thing = known.things.get(asked.at)?.deref()
     const isGone = !thing?.isConnected
-    if (isGone && (asked.at || ['click', 'type'].includes(asked.do))) return { problem: `Nothing on the page has the number ${asked.at ?? ''} now. Read the page again` }
+    if (isGone && (asked.at || ['click', 'type', 'hover', 'point'].includes(asked.do))) return { problem: `Nothing on the page has the number ${asked.at ?? ''} now. Read the page again` }
     if (thing?.disabled) return { problem: `Number ${asked.at} is switched off on the page` }
-    thing?.scrollIntoView({ block: 'center' })
+    if (thing?.tagName === 'SELECT' && asked.do === 'point') return { problem: `Number ${asked.at} is a list. Use type with the name of the option` }
+    thing?.scrollIntoView({ block: 'center', behavior: 'instant' })
     if (thing && asked.do === 'press') thing.focus({ preventScroll: true })
-    const problem = acts[asked.do](thing)
-    return typeof problem === 'string' ? { problem } : {}
+    const done = acts[asked.do](thing)
+    if (typeof done === 'string') return { problem: done }
+    return done ?? {}
   }
   return { title: document.title, url: location.href, ...read() }
 }

@@ -1,6 +1,8 @@
 use crate::extensions::Kept;
 use crate::mailbox::Mailbox;
+use serde_json::Value;
 use std::io;
+use std::time::Instant;
 use wry::{Theme, WebView, WebViewBuilder};
 
 pub const OFFICE: &str = "office://localhost/";
@@ -8,6 +10,7 @@ pub const TAKES_PICTURES: bool = false;
 pub const DOCKS_TOOLS: bool = false;
 pub const TAKES_EXTENSIONS: bool = false;
 pub const TAKES_PLAYWRIGHT: bool = false;
+pub const TAKES_INPUT: bool = false;
 
 pub struct Tools;
 
@@ -86,7 +89,45 @@ pub fn run(
         .map_err(|error| error.to_string())
 }
 
-pub fn shoot(_: &WebView, _: Mailbox<Result<String, String>>) -> Result<(), String> {
+pub struct Watch;
+
+impl Watch {
+    pub fn start(_: &WebView) -> Result<Self, String> {
+        Err("Lattice cannot read the log of a page on Linux".to_owned())
+    }
+
+    pub fn go_on(&self, _: &WebView) {}
+
+    pub fn is_busy(&self, _: Instant) -> bool {
+        false
+    }
+
+    pub fn dragged(&self) -> Option<Value> {
+        None
+    }
+
+    pub fn told(&self, _: bool) -> String {
+        String::new()
+    }
+}
+
+pub fn perform(
+    _: &WebView,
+    _: Vec<(&'static str, Value)>,
+    _: Mailbox<Result<String, String>>,
+) -> Result<(), String> {
+    Err("Lattice cannot do this in a page on Linux".to_owned())
+}
+
+pub fn zoom(_: &WebView) -> f64 {
+    1.
+}
+
+pub fn shoot(
+    _: &WebView,
+    _: Option<[f64; 4]>,
+    _: Mailbox<Result<String, String>>,
+) -> Result<(), String> {
     Err("Page screenshots unavailable on Linux".to_owned())
 }
 

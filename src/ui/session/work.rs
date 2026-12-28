@@ -83,6 +83,14 @@ impl SessionTab {
         self.work.helpers.iter().find(|helper| helper.id == *id)
     }
 
+    pub(super) fn place_read(&self) -> String {
+        match (&self.work.open, &self.part) {
+            (Some(open), _) => open.id.clone(),
+            (_, Some(part)) => format!("{:?}", part.place(0)),
+            _ => String::new(),
+        }
+    }
+
     pub(super) fn is_going_on(&self) -> bool {
         match &self.work.open {
             Some(_) => self

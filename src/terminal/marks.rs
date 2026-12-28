@@ -1,4 +1,5 @@
 use super::{LINES_READ, Terminal, TerminalEvent, tail};
+use crate::board::Standing;
 use crate::theme::ink;
 use crate::ui::asker::{About, LINES_SENT};
 use crate::ui::list::counted_problems;
@@ -53,6 +54,16 @@ impl Terminal {
 
     pub fn last_ended(&self) -> Option<u32> {
         self.tags.last()
+    }
+
+    pub fn stands(&self) -> Option<Standing> {
+        let latest = self.tags.latest(&self.term.lock())?;
+        Some(match self.tags.ended(latest) {
+            Some(ended) if ended.code == 0 => Standing::Done,
+            Some(_) => Standing::Stuck,
+            None if self.exit_code.is_some() => Standing::Stuck,
+            None => Standing::Doing,
+        })
     }
 
     pub fn can_run(&self) -> bool {

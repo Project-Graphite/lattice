@@ -207,6 +207,10 @@ impl Conversation {
         (done.count() as u32, self.todos.len() as u32)
     }
 
+    pub fn renamed(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.numbers.iter()
+    }
+
     pub fn steps(&self) -> impl Iterator<Item = &Step> {
         self.entries.iter().filter_map(|entry| match entry {
             Entry::Step(step) => Some(&**step),
@@ -369,6 +373,10 @@ impl Conversation {
                 waiting.push(live);
                 continue;
             }
+            let piece = match piece {
+                Entry::Note(text) if live.state == State::Open => Entry::Reply(text),
+                piece => piece,
+            };
             let is_cut = live.state == State::Open && matches!(piece, Entry::Reply(_));
             self.keep(piece, NOT_SAVED);
             if is_cut {
@@ -506,7 +514,10 @@ impl Conversation {
                 match self.step(&step.id) {
                     Some(known) => known.learn(step),
                     None if is_gone => {}
-                    None => self.push(step.id.clone(), Entry::Step(Box::new(step)), State::Over),
+                    None => {
+                        self.go_on_to_work();
+                        self.push(step.id.clone(), Entry::Step(Box::new(step)), State::Over);
+                    }
                 }
                 self.note_steps();
             }
@@ -518,6 +529,18 @@ impl Conversation {
             }
             Event::Over(ending) => self.over(ending),
             _ => {}
+        }
+    }
+
+    fn go_on_to_work(&mut self) {
+        let is_open = self
+            .live
+            .last()
+            .is_some_and(|live| live.state == State::Open);
+        if let Some(entry) = self.entries.last_mut().filter(|_| is_open)
+            && let Entry::Reply(text) = entry
+        {
+            *entry = Entry::Note(std::mem::take(text));
         }
     }
 
@@ -558,15 +581,19 @@ impl Conversation {
         let Some((entry, live)) = self.piece(&at) else {
             return;
         };
-        live.state = State::Over;
+        let was_open = std::mem::replace(&mut live.state, State::Over) == State::Open;
         if let Some(text) = text {
             match entry {
                 Entry::Reply(known) | Entry::Note(known) | Entry::Thought(known) => *known = text,
                 _ => {}
             }
         }
-        if on_the_way && let Entry::Reply(text) = entry {
-            *entry = Entry::Note(std::mem::take(text));
+        match entry {
+            Entry::Reply(text) if on_the_way => *entry = Entry::Note(std::mem::take(text)),
+            Entry::Note(text) if was_open && !on_the_way => {
+                *entry = Entry::Reply(std::mem::take(text));
+            }
+            _ => {}
         }
     }
 
@@ -695,6 +722,23 @@ mod tests {
         assert_eq!(talk.entries.len(), 6);
         talk.take(read(vec![reply("Done")], false));
         assert_eq!((talk.entries.len(), talk.is_live()), (6, false));
+    }
+
+    #[test]
+    fn text_that_a_step_follows_is_a_note_before_its_message_ends() {
+        let mut talk = Conversation::default();
+        talk.hear(text("a", "Looking"));
+        assert_eq!(talk.entries, [reply("Looking")]);
+        talk.hear(Event::Step(step("s1")));
+        assert_eq!(talk.entries[0], Entry::Note("Looking".to_owned()));
+        talk.hear(text("b", "Done"));
+        talk.hear(wrote("b", false));
+        talk.hear(Event::Step(step("s2")));
+        assert_eq!(talk.entries[2], reply("Done"));
+        talk.hear(text("c", "Cut short"));
+        talk.hear(Event::Step(step("s3")));
+        talk.hear(wrote("c", false));
+        assert_eq!(talk.entries[4], reply("Cut short"));
     }
 
     #[test]

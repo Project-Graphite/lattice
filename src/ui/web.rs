@@ -1,6 +1,7 @@
 mod agent;
 mod bars;
 mod extensions;
+mod input;
 mod pages;
 mod tools;
 
@@ -325,7 +326,11 @@ impl WebTab {
             Said::CloseExtension => self.close_extension(cx),
             Said::Extended(off, result) => self.extended(off, result, cx),
             Said::Key(_) if !self.shown => return,
+            Said::Key(key) if key == "focus" && self.guests.acts => return,
             Said::Key(key) => {
+                if !self.guests.acts {
+                    self.take_over();
+                }
                 if key == "address" {
                     self.release(cx);
                     self.ask(window, cx);
@@ -376,6 +381,7 @@ impl WebTab {
 
     pub fn go(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         let was_open = self.view.is_some();
+        self.take_over();
         self.leave_for(url, window, cx);
         if was_open {
             self.with_view(cx, |view| view.focus());
@@ -590,6 +596,7 @@ impl Render for WebTab {
                     .gap_1()
                     .border_b_1()
                     .border_color(ink.outline)
+                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.take_over()))
                     .child(
                         tool("web-back", IconName::ArrowLeft, "Back").on_click(
                             cx.listener(|this, _, _, cx| this.with_view(cx, WebView::back)),

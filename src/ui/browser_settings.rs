@@ -1,6 +1,7 @@
 use super::browser_links::{Target, labelled, pictured, targets};
 use super::controls::{ticks, toggle};
 use super::parts::{HubExt, Pressed};
+use super::preferences::SettingsExt;
 use super::web_state::{Browsing, browsing};
 use super::{Hub, Setting, segments, setting, settings_section};
 use crate::browsers::{self, LinksIn};
@@ -161,5 +162,14 @@ impl BrowserSettings {
                     .child(ticks(profiles)),
             )
             .children(extensions)
+            .children(cfg!(windows).then(|| {
+                self.hub
+                    .switch(
+                        "Show page sound as Lattice in Sonar",
+                        |now| &mut now.pages_in_sonar,
+                        cx,
+                    )
+                    .about("Page sound is then less isolated from the rest of the browser. Restart Lattice to apply a change.")
+            }))
     }
 }

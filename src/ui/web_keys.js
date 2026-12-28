@@ -11,7 +11,8 @@
   addEventListener(
     "keydown",
     (event) => {
-      if (!event.isTrusted || !event.ctrlKey || event.metaKey) return;
+      const isFromAgent = event.location === KeyboardEvent.DOM_KEY_LOCATION_LEFT;
+      if (!event.isTrusted || !event.ctrlKey || event.metaKey || isFromAgent) return;
       const key = event.key.toLowerCase();
       if (location.origin === PAGE_KEEPS && !event.shiftKey && "kbjl".includes(key)) return;
       let name;

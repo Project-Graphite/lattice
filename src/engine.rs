@@ -1,10 +1,12 @@
 mod extensions;
 mod tools;
+mod watch;
 
 pub use extensions::extend;
-pub use tools::{Tools, on_inspect, on_tools_key, run, shoot, target};
+pub use tools::{Tools, on_inspect, on_tools_key, perform, run, shoot, target};
+pub use watch::Watch;
 
-use crate::pictures;
+use crate::{mixer, pictures};
 use std::io;
 use wry::{
     MemoryUsageLevel, Theme, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
@@ -15,9 +17,12 @@ pub const TAKES_PICTURES: bool = true;
 pub const DOCKS_TOOLS: bool = true;
 pub const TAKES_EXTENSIONS: bool = true;
 pub const TAKES_PLAYWRIGHT: bool = true;
+pub const TAKES_INPUT: bool = true;
 const DRIVEN: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --remote-debugging-port=0";
 
-pub fn begin() {}
+pub fn begin() {
+    mixer::name_pages();
+}
 
 pub fn extensible(builder: WebViewBuilder) -> WebViewBuilder {
     builder.with_browser_extensions_enabled(true)
@@ -43,6 +48,14 @@ pub fn rest(view: &WebView, resting: bool) -> wry::Result<()> {
 
 pub fn wake(view: &WebView, awake: bool) -> Result<(), String> {
     unsafe { view.controller().SetIsVisible(awake) }.map_err(|error| error.to_string())
+}
+
+pub fn zoom(view: &WebView) -> f64 {
+    let mut zoom = 1.;
+    match unsafe { view.controller().ZoomFactor(&mut zoom) } {
+        Ok(()) => zoom,
+        Err(_) => 1.,
+    }
 }
 
 pub fn stop(view: &WebView) -> Result<(), String> {

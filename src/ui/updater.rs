@@ -229,7 +229,7 @@ pub fn bar(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
         return None;
     }
     let release = update.release.as_ref()?;
-    let page = release.page.clone();
+    let version = release.version.clone();
     let failed = matches!(update.step, Step::Failed(_));
     Some(
         h_flex()
@@ -283,7 +283,7 @@ pub fn bar(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
                 this.child(button("whats-new", "What's new").ghost().on_click(act(
                     hub,
                     move |hub, cx| {
-                        hub.open(Open::Web(page.clone()), cx);
+                        hub.open(Open::Changelog(version.clone()), cx);
                     },
                 )))
             })

@@ -8,6 +8,7 @@ mod beacon_settings;
 mod browser_links;
 mod browser_settings;
 pub mod cast;
+mod changelog;
 mod changes;
 mod companions;
 mod composer;
@@ -190,6 +191,7 @@ pub enum Open {
         kind: Kind,
         session: Option<String>,
     },
+    Changelog(String),
     Customise,
     Folder,
     Page(String),

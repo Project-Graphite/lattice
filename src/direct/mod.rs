@@ -120,6 +120,20 @@ pub enum Surrounding {
     Problems(Option<String>),
     Page(PageAsk),
     Terminal(TerminalAsk),
+    Show {
+        file: String,
+        line: Option<u32>,
+        changes: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Look {
+    #[default]
+    View,
+    Page,
+    Thing,
+    Phone,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -136,6 +150,13 @@ pub struct PageAsk {
     pub page: Option<u64>,
     pub part: usize,
     pub picture: bool,
+    pub look: Look,
+    pub at: Option<u64>,
+    pub to: Option<u64>,
+    pub find: Option<String>,
+    pub wait_for: Option<String>,
+    pub log: Option<bool>,
+    pub script: Option<String>,
     pub act: Option<PageAct>,
 }
 

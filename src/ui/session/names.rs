@@ -19,7 +19,17 @@ fn is_a_name(word: &str) -> bool {
         && !word.contains("://")
         && !word.starts_with("file:")
         && !word.contains(['<', '>', '|', '?', '*', '"', '%'])
-        && !word.chars().take(2).all(|letter| "/\\".contains(letter))
+        && (!word.chars().take(2).all(|letter| "/\\".contains(letter)) || is_awake(word))
+}
+
+fn is_awake(name: &str) -> bool {
+    let place = Path::new(name);
+    wsl::split(place).is_some() && !wsl::asleep(place)
+}
+
+fn is_far(name: &str, folder: &Path) -> bool {
+    let place = Path::new(name);
+    place.is_absolute() && wsl::split(place).is_none() && !wsl::is_near(place, folder)
 }
 
 fn place_of(name: &str, folder: &Path) -> Option<String> {
@@ -40,7 +50,7 @@ fn place_of(name: &str, folder: &Path) -> Option<String> {
 }
 
 fn link(shown: &str, name: &str, folder: &Path, known: &mut Known) -> String {
-    let place = is_a_name(name).then(|| {
+    let place = (is_a_name(name) && !is_far(name, folder)).then(|| {
         let place = known.entry(name.to_owned());
         place.or_insert_with(|| place_of(name, folder)).clone()
     });
@@ -88,6 +98,15 @@ fn link_there(text: &str) -> Option<usize> {
     Some(words + place?)
 }
 
+fn to_a_place(link: &str) -> Option<String> {
+    let words = closed(link, '[', ']')?;
+    let place = link[words..].strip_prefix('(')?.strip_suffix(')')?.trim();
+    let is_place = Path::new(place).is_absolute() || place.starts_with(['~', '/', '\\']);
+    let is_broken = place.contains([' ', '\\']) && !place.contains(['<', '>', '"']);
+    ((is_place || place.starts_with("file:")) && is_broken)
+        .then(|| format!("{}(<{}>)", &link[..words], place.replace('\\', "/")))
+}
+
 fn in_line(mut line: &str, folder: &Path, known: &mut Known, drawn: &mut String) {
     while let Some(first) = line.chars().next() {
         let taken = match first {
@@ -101,7 +120,16 @@ fn in_line(mut line: &str, folder: &Path, known: &mut Known, drawn: &mut String)
                 Some((_, end)) => end,
                 None => line.len(),
             },
-            '[' => link_there(line).unwrap_or(1),
+            '[' => {
+                let end = link_there(line).unwrap_or(1);
+                let is_picture = drawn.ends_with('!');
+                if let Some(link) = to_a_place(&line[..end]).filter(|_| !is_picture) {
+                    drawn.push_str(&link);
+                    line = &line[end..];
+                    continue;
+                }
+                end
+            }
             '<' => line.find('>').map_or(1, |end| end + 1),
             letter if letter.is_whitespace() || ENDS_A_WORD.contains(&letter) => letter.len_utf8(),
             _ => {
@@ -109,6 +137,9 @@ fn in_line(mut line: &str, folder: &Path, known: &mut Known, drawn: &mut String)
                 let word = &line[..line.find(end).unwrap_or(line.len())];
                 let name = word.trim_start_matches(['(', '\'', '_', '~']);
                 let before = word.len() - name.len();
+                let is_in_home = name.starts_with(['/', '\\']) && word[..before].ends_with('~');
+                let before = before - usize::from(is_in_home);
+                let name = &word[before..];
                 let name = name.trim_end_matches(|letter: char| ".,;:!?)'_~".contains(letter));
                 drawn.push_str(&word[..before]);
                 drawn.push_str(&link(name, name, folder, known));
@@ -266,6 +297,57 @@ mod tests {
         ] {
             assert_eq!(linked(same), None, "{same}");
         }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_link_to_a_folder_is_read_however_it_is_written() {
+        let folder = std::env::temp_dir();
+        for (text, wanted) in [
+            (r"[a](C:\My work\.agents)", "[a](<C:/My work/.agents>)"),
+            (r"See [a](~\.claude\).", "See [a](<~/.claude/>)."),
+            ("[a](file:///C:/My work)", "[a](<file:///C:/My work>)"),
+            (r"[a](\\orchard\share)", "[a](<//orchard/share>)"),
+        ] {
+            assert_eq!(linked(text, &folder).as_deref(), Some(wanted), "{text}");
+        }
+        for same in [
+            "[a](C:/work)",
+            r"![a](C:\My work\gate.png)",
+            r"![a](\\orchard\share\gate.png)",
+            "[a](https://orchard.test/a b)",
+        ] {
+            assert_eq!(linked(same, &folder), None, "{same}");
+        }
+    }
+
+    #[test]
+    fn a_folder_outside_the_session_becomes_a_link_when_it_is_there() {
+        let folder =
+            std::env::temp_dir().join(format!("lattice-folder-names-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let home = crate::system::home().unwrap();
+        let mut inside = crate::files::entries(&home).map(|entry| entry.path());
+        let is_plain = |name: String| name.bytes().all(|one| one.is_ascii_alphanumeric());
+        let known = inside.find(|path| path.is_dir() && is_plain(crate::files::name(path)));
+        let known = format!("~/{}", crate::files::name(&known.unwrap()));
+        let far = home.display().to_string();
+        let far_place = far.replace('\\', "/");
+        for (text, wanted) in [
+            (
+                format!("In {known}/."),
+                format!("In [{known}/](<{known}/>)."),
+            ),
+            (format!("`{known}`"), format!("[`{known}`](<{known}>)")),
+            (
+                format!("Not ~~{known}~~"),
+                format!("Not ~~[{known}](<{known}>)~~"),
+            ),
+            (format!("`{far}`"), format!("[`{far}`](<{far_place}>)")),
+        ] {
+            assert_eq!(linked(&text, &folder), Some(wanted), "{text}");
+        }
+        assert_eq!(linked("~/orchard-that-is-gone", &folder), None);
         fs::remove_dir_all(folder).unwrap();
     }
 
