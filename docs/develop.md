@@ -19,7 +19,9 @@ it its own Beacon engine.
 |---|---|
 | `src/agents/` | Reads each agent's sessions, conversations, usage, limits, models and permission modes, and starts them |
 | `src/direct/`, `src/socket.rs`, `assets/claude/` | Live conversation connections: Claude Code's plugin and socket, Codex and Antigravity protocols, session copying and side questions |
-| `src/board.rs`, `src/ui/session/board.rs` | Visual board beside a conversation: data model, storage and rendering |
+| `assets/tools.json`, `src/tools.rs`, `src/tools/`, `src/ui/session/desk.rs` | The tools every agent gets, described once: Claude Code's plugin and the MCP server for Codex and Antigravity both read them |
+| `src/ui/web/agent.rs`, `src/ui/web/input.rs`, `src/engine/watch.rs` | How an agent reads and uses a web tab: page text, mouse and keyboard input, and the page's log |
+| `src/board.rs`, `src/ui/session/board.rs`, `src/ui/session/following.rs`, `src/ui/session/figures.rs` | Visual board beside a conversation: data model, storage, cards that follow a terminal or pull request, and rendering |
 | `src/setup/` | Reads and updates each agent's configuration through the agent's CLI |
 | `src/terminal/` | Terminal emulation: ConPTY, screen buffer, input, links, command markers, prompt selection and question detection |
 | `src/ui/`, `src/ui/parts.rs` | Main window, panels, tabs and shared UI components |
@@ -50,6 +52,7 @@ it its own Beacon engine.
 | `src/strata.rs`, `src/git.rs` | Strata and Git clients |
 | `src/browsers.rs` | Installed browser discovery, profiles, bookmarks and history |
 | `src/extensions.rs` | Installed browser extension discovery and copies used in web tabs |
+| `src/mixer.rs`, `src/mixer/starts.rs` | Names the sound of Lattice, its pages and its agents in the Windows volume mixer and in SteelSeries Sonar |
 | `src/build_output.rs` | Parses errors and warnings from compilers, linters and test runners |
 | `src/log_text.rs`, `src/pictures.rs` | Strips ANSI escape codes from output, captures page screenshots and extracts app icons |
 | `assets/` | App icon, themes and third-party licence texts |

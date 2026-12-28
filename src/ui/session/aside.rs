@@ -88,7 +88,7 @@ impl Aside {
 impl SessionTab {
     pub fn can_ask_aside(&self, cx: &App) -> bool {
         let id = self.id.as_ref();
-        id.is_some_and(|id| self.hub.read(cx).can_ask_aside(id)) && (self.reading || self.turns(cx))
+        id.is_some_and(|id| self.hub.read(cx).can_ask_aside(id)) && (self.reading || self.turns())
     }
 
     pub fn begin_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {

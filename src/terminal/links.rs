@@ -1,4 +1,5 @@
 use super::tags::is_tag;
+use crate::{files, wsl};
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
@@ -28,14 +29,23 @@ pub struct Names {
 
 pub type FileLink = (Point, Point, PathBuf, Option<(u32, u32)>);
 
+pub fn is_out_of_reach(path: &Path) -> bool {
+    path.is_absolute() && (!wsl::is_on_this_pc(path) || wsl::asleep(path))
+}
+
 impl Names {
     pub fn file(&self) -> Option<FileLink> {
         self.names.iter().find_map(|name| {
-            let path = self
-                .folders
-                .iter()
-                .map(|folder| folder.join(&name.path))
-                .find(|path| path.is_absolute() && path.is_file())?;
+            let written = PathBuf::from(&name.path);
+            let path = if is_out_of_reach(&written) {
+                written
+            } else {
+                let is_word = name.path.contains(char::is_alphanumeric);
+                self.folders
+                    .iter()
+                    .flat_map(|folder| files::places(&name.path, Some(folder)))
+                    .find(|path| path.is_file() || is_word && path.is_dir())?
+            };
             Some((
                 self.cells[name.start],
                 self.cells[name.end],

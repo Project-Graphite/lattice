@@ -5,7 +5,7 @@ mod disk;
 pub mod ops;
 mod write;
 
-use crate::wsl;
+use crate::{system, wsl};
 use serde::de::DeserializeOwned;
 use std::fs::{self, DirEntry};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
@@ -166,6 +166,37 @@ pub fn resolved(path: &Path) -> PathBuf {
         }
     }
     resolved
+}
+
+pub fn places(name: &str, folder: Option<&Path>) -> Vec<PathBuf> {
+    let in_home = name.strip_prefix('~').and_then(|rest| {
+        let home = match folder.and_then(wsl::split) {
+            Some((distro, _)) => wsl::home_of(&distro)?.1,
+            None => system::home()?,
+        };
+        let is_inside = rest.is_empty() || rest.starts_with(['/', '\\']);
+        is_inside.then(|| home.join(rest.trim_start_matches(['/', '\\'])))
+    });
+    let rest = name.strip_prefix("/mnt/").or(name.strip_prefix('/'));
+    let on_a_drive = rest.filter(|_| cfg!(windows)).and_then(wsl::on_a_drive);
+    let beside = folder.map_or_else(|| PathBuf::from(name), |folder| folder.join(name));
+    [Some(beside), in_home, on_a_drive]
+        .into_iter()
+        .flatten()
+        .filter(|path| !name.is_empty() && path.is_absolute())
+        .map(|path| resolved(&path))
+        .collect()
+}
+
+pub fn as_on_disk(path: PathBuf) -> PathBuf {
+    let real = fs::canonicalize(&path).unwrap_or_default();
+    let real = real.to_string_lossy();
+    let real = real.strip_prefix(r"\\?\").unwrap_or(&real);
+    if real.to_lowercase() == path.to_string_lossy().to_lowercase() {
+        PathBuf::from(real)
+    } else {
+        path
+    }
 }
 
 pub fn name(path: &Path) -> String {

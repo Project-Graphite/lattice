@@ -10,6 +10,7 @@ use crate::agents::{Agent, Origin};
 use crate::files;
 use crate::finder::{self, Cache, Matcher};
 use crate::settings::Shared;
+use crate::system::CHOOSE_FOLDER;
 use crate::theme::{corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -24,6 +25,7 @@ const ROW: f32 = 36.;
 const HEADING: f32 = 30.;
 const TALLEST: f32 = 430.;
 const AROUND: f32 = 190.;
+const PINNED: f32 = ROW + 2. * EDGE;
 const EDGE: f32 = 6.;
 const EACH: usize = 6;
 const ALONE: usize = 40;
@@ -134,6 +136,7 @@ pub struct Palette {
     mode: Mode,
     input: Entity<InputState>,
     choices: Vec<Choice>,
+    pinned: Option<Choice>,
     open_files: Vec<PathBuf>,
     current: Option<PathBuf>,
     behind: Option<FocusHandle>,
@@ -208,6 +211,7 @@ impl Palette {
             mode,
             input,
             choices,
+            pinned: None,
             open_files,
             current,
             behind,
@@ -309,10 +313,10 @@ impl Palette {
                 },
             }));
         if matches!(self.mode, Mode::Folders | Mode::Open) {
-            self.choices.push(Choice {
+            self.pinned = Some(Choice {
                 kind: Kind::Folder,
                 glyph: Glyph::Named(IconName::FolderPlus),
-                text: "Choose another folder…".to_owned(),
+                text: CHOOSE_FOLDER.to_owned(),
                 detail: String::new(),
                 when: String::new(),
                 act: if opening {
@@ -459,51 +463,67 @@ impl Palette {
             }
         }
         self.height = y + EDGE;
-        self.selected = self.selected.min(self.shown.len().saturating_sub(1));
+        self.selected = self.selected.min(self.count().saturating_sub(1));
         cx.notify();
     }
 
+    fn count(&self) -> usize {
+        self.shown.len() + usize::from(self.pinned.is_some())
+    }
+
+    fn choice(&self, at: usize) -> Option<&Choice> {
+        match self.shown.get(at) {
+            Some((index, _)) => self.choices.get(*index),
+            None => self.pinned.as_ref().filter(|_| at == self.shown.len()),
+        }
+    }
+
     fn picked(&self) -> Option<&Choice> {
-        let (index, _) = self.shown.get(self.selected)?;
-        self.choices.get(*index)
+        self.choice(self.selected)
     }
 
     fn choose(&mut self, at: usize, cx: &mut Context<Self>) {
-        if let Some((index, _)) = self.shown.get(at) {
-            let choice = &self.choices[*index];
+        if let Some(choice) = self.choice(at).cloned() {
             if choice.kind == Kind::Action {
                 let name = choice.text.clone();
                 self.hub.update(cx, |hub, cx| hub.used_command(name, cx));
             }
-            cx.emit(PaletteEvent::Chosen(self.choices[*index].act.clone()));
+            cx.emit(PaletteEvent::Chosen(choice.act));
         }
     }
 
     fn room(&self, window: &Window) -> f32 {
+        let pinned = self.pinned.as_ref().map_or(0., |_| PINNED);
         self.height
             .min(TALLEST)
-            .min(f32::from(window.viewport_size().height) - AROUND)
+            .min(f32::from(window.viewport_size().height) - AROUND - pinned)
     }
 
     fn step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
-        if self.shown.is_empty() {
+        if self.count() == 0 {
             return;
         }
-        self.selected =
-            (self.selected as isize + by).rem_euclid(self.shown.len() as isize) as usize;
-        let y = self.shown[self.selected].1;
+        self.selected = (self.selected as isize + by).rem_euclid(self.count() as isize) as usize;
+        cx.notify();
+        let Some(&(_, y)) = self.shown.get(self.selected) else {
+            return;
+        };
         let above = if self.selected == 0 { y } else { HEADING };
         let hidden = -f32::from(self.scroll.offset().y);
         let room = self.room(window);
         let next = hidden.clamp((y + ROW + EDGE - room).max(0.), (y - above).max(0.));
         self.scroll.set_offset(point(px(0.), px(-next)));
-        cx.notify();
     }
 
-    fn row(&self, at: usize, query: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn row(
+        &self,
+        at: usize,
+        choice: &Choice,
+        query: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let ink = ink(cx);
-        let (index, y) = self.shown[at];
-        let choice = &self.choices[index];
         let keys = match &choice.act {
             Act::Dispatch(action) => self
                 .behind
@@ -528,10 +548,6 @@ impl Palette {
         };
         h_flex()
             .id(at)
-            .absolute()
-            .top(px(y))
-            .left(px(8.))
-            .right(px(8.))
             .h(px(ROW))
             .px_2()
             .gap_2p5()
@@ -565,7 +581,6 @@ impl Palette {
                     this.choose(at, cx);
                 }),
             )
-            .into_any_element()
     }
 }
 
@@ -735,10 +750,32 @@ impl Render for Palette {
         let ink = ink(cx);
         let typed = self.input.read(cx).value().to_lowercase();
         let query = finder::split_position(&typed).0;
-        let picked = self.shown.get(self.selected).copied();
-        let rows = (0..self.shown.len())
-            .map(|at| self.row(at, query, window, cx))
+        let rows = self
+            .shown
+            .iter()
+            .enumerate()
+            .map(|(at, &(index, y))| {
+                self.row(at, &self.choices[index], query, window, cx)
+                    .absolute()
+                    .top(px(y))
+                    .left(px(8.))
+                    .right(px(8.))
+            })
             .collect::<Vec<_>>();
+        let last = self.shown.len();
+        let is_pinned = self.selected == last;
+        let pinned = self.pinned.as_ref().map(|choice| {
+            div()
+                .px(px(8.))
+                .py(px(EDGE))
+                .border_t_1()
+                .border_color(ink.outline)
+                .child(
+                    self.row(last, choice, "", window, cx)
+                        .rounded(corner(7.))
+                        .when(is_pinned, |this| this.bg(ink.overlay)),
+                )
+        });
         v_flex()
             .w(px(640.))
             .bg(cx.theme().popover)
@@ -772,21 +809,17 @@ impl Render for Palette {
                     ),
             )
             .map(|this| {
-                let Some((index, y)) = picked else {
-                    return this.child(
-                        quiet(
-                            13.,
-                            if self.ranking.is_some() {
-                                "Reading files…"
-                            } else {
-                                "Nothing matches"
-                            },
-                            cx,
-                        )
-                        .p_4(),
-                    );
-                };
-                let (_, enter, _) = self.choices[index].kind.about();
+                if self.shown.is_empty() {
+                    let words = if self.ranking.is_some() {
+                        "Reading files…"
+                    } else if typed.is_empty() && self.pinned.is_some() {
+                        "No folders yet"
+                    } else {
+                        "Nothing matches"
+                    };
+                    return this.child(quiet(13., words, cx).p_4());
+                }
+                let picked = self.shown.get(self.selected).map(|(_, y)| *y);
                 let room = self.room(window);
                 let more = self.height + f32::from(self.scroll.offset().y) - room > EDGE;
                 let behind = cx.theme().popover;
@@ -803,7 +836,7 @@ impl Render for Palette {
                                     div()
                                         .relative()
                                         .h(px(self.height))
-                                        .child(
+                                        .children(picked.map(|y| {
                                             div()
                                                 .absolute()
                                                 .left(px(8.))
@@ -811,8 +844,8 @@ impl Render for Palette {
                                                 .top(glide("picked", y, true, window, cx))
                                                 .h(px(ROW))
                                                 .rounded(corner(7.))
-                                                .bg(ink.overlay),
-                                        )
+                                                .bg(ink.overlay)
+                                        }))
                                         .children(self.headings.iter().map(|(kind, y)| {
                                             super::heading(kind.about().0, cx)
                                                 .absolute()
@@ -838,34 +871,132 @@ impl Render for Palette {
                             )
                         }),
                 )
-                .child(
-                    h_flex()
-                        .h(px(32.))
-                        .px_4()
-                        .justify_between()
-                        .border_t_1()
-                        .border_color(ink.outline)
-                        .text_size(px(11.5))
-                        .text_color(ink.muted)
-                        .child(match &self.choices[index].act {
-                            Act::Folder(_) => {
-                                format!("Enter {enter}    Ctrl+Enter opens it as a workspace")
-                            }
-                            Act::Open(Open::Workspace(_)) => {
-                                "Enter opens it as a workspace".to_owned()
-                            }
-                            _ => format!("Enter {enter}"),
-                        })
-                        .child("Esc closes"),
-                )
             })
+            .children(pinned)
+            .children(self.picked().map(|choice| {
+                let (_, enter, _) = choice.kind.about();
+                h_flex()
+                    .h(px(32.))
+                    .px_4()
+                    .justify_between()
+                    .border_t_1()
+                    .border_color(ink.outline)
+                    .text_size(px(11.5))
+                    .text_color(ink.muted)
+                    .child(match &choice.act {
+                        _ if is_pinned => "Enter opens the folder window".to_owned(),
+                        Act::Folder(_) => {
+                            format!("Enter {enter}    Ctrl+Enter opens it as a workspace")
+                        }
+                        Act::Open(Open::Workspace(_)) => "Enter opens it as a workspace".to_owned(),
+                        _ => format!("Enter {enter}"),
+                    })
+                    .child("Esc closes")
+            }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::session::tests::Told;
+    use crate::ui::workspace::ChooseWorkspaceFolder;
+    use gpui_kit::TestAppContext;
+    use std::cell::Cell;
     use std::prelude::v1::test;
+    use std::rc::Rc;
+
+    fn with_folders(told: &mut Told, mode: Mode) -> (Entity<Palette>, Rc<Cell<usize>>) {
+        let hub = told.hub.clone();
+        hub.update(told.cx, |hub, _| {
+            let home = hub.paths.home.clone();
+            let folders = (0..60).map(|at| home.join(format!("orchard-{at}")));
+            hub.settings.folders = folders.collect();
+        });
+        let asked = Rc::new(Cell::new(0));
+        let palette = told.cx.update(|window, cx| {
+            let desk = cx.new(|_| Desk::new(hub));
+            let palette =
+                cx.new(|cx| Palette::new(desk, mode, Vec::new(), Vec::new(), None, window, cx));
+            let asked = asked.clone();
+            cx.subscribe(&palette, move |_, event, _| {
+                let asks = match event {
+                    PaletteEvent::Chosen(Act::ChooseFolder) => mode == Mode::Folders,
+                    PaletteEvent::Chosen(Act::Dispatch(action)) => {
+                        mode == Mode::Open && action.partial_eq(&ChooseWorkspaceFolder)
+                    }
+                    _ => false,
+                };
+                asked.set(asked.get() + usize::from(asks));
+            })
+            .detach();
+            palette
+        });
+        told.show(&palette);
+        (palette, asked)
+    }
+
+    fn is_on_the_pinned_row(told: &mut Told, palette: &Entity<Palette>) -> bool {
+        palette.read_with(told.cx, |palette, _| {
+            palette.selected == palette.shown.len() && palette.picked().is_some()
+        })
+    }
+
+    fn click_the_pinned_row(told: &mut Told, palette: &Entity<Palette>) {
+        let at = (0..100)
+            .map(|step| point(px(200.), px(step as f32 * 8.)))
+            .find(|&at| {
+                palette.update(told.cx, |palette, _| palette.selected = usize::MAX);
+                told.cx.simulate_mouse_move(at, None, Modifiers::none());
+                is_on_the_pinned_row(told, palette)
+            });
+        told.cx
+            .simulate_click(at.expect("the row is in view"), Modifiers::none());
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_of_the_pc_can_be_chosen_below_any_number_of_folders(cx: &mut TestAppContext) {
+        let mut told = Told::new("pinned-folder", cx);
+        for mode in [Mode::Folders, Mode::Open] {
+            let (palette, asked) = with_folders(&mut told, mode);
+            palette.read_with(told.cx, |palette, _| {
+                assert_eq!((palette.shown.len(), palette.selected), (ALONE, 0));
+            });
+            click_the_pinned_row(&mut told, &palette);
+            assert_eq!(asked.get(), 1);
+            palette.update(told.cx, |palette, _| palette.selected = 0);
+            told.cx.simulate_keystrokes("up");
+            assert!(is_on_the_pinned_row(&mut told, &palette));
+            told.cx.simulate_keystrokes("down");
+            assert!(!is_on_the_pinned_row(&mut told, &palette));
+            for _ in 0..ALONE {
+                told.cx.simulate_keystrokes("down");
+            }
+            assert!(is_on_the_pinned_row(&mut told, &palette));
+            told.cx.simulate_keystrokes("enter");
+            assert_eq!(asked.get(), 2);
+        }
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_of_the_pc_can_be_chosen_when_nothing_matches(cx: &mut TestAppContext) {
+        let mut told = Told::new("pinned-unmatched", cx);
+        for mode in [Mode::Folders, Mode::Open] {
+            let (palette, asked) = with_folders(&mut told, mode);
+            told.cx.simulate_input("zqxj");
+            palette.read_with(told.cx, |palette, cx| {
+                assert_eq!(palette.input.read(cx).value(), "zqxj");
+                assert!(palette.shown.is_empty());
+            });
+            assert!(is_on_the_pinned_row(&mut told, &palette));
+            told.cx.simulate_keystrokes("down enter");
+            assert_eq!(asked.get(), 1);
+            click_the_pinned_row(&mut told, &palette);
+            assert_eq!(asked.get(), 2);
+        }
+        told.end();
+    }
 
     #[test]
     fn whole_words_beat_scattered_letters_and_the_folder_counts_less() {

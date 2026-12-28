@@ -19,7 +19,8 @@ impl Known {
                 "Notification position"
                 | "Minimum display time"
                 | "Over full-screen games and videos"
-                | "Extensions",
+                | "Extensions"
+                | "Show page sound as Lattice in Sonar",
             ) if !cfg!(windows) => {
                 return false;
             }
@@ -169,7 +170,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         Page::Agents,
         "Conversations",
         &[
-            "Show conversations first: session view chat reading instead of terminal",
+            "New sessions open in: default view terminal conversation first chat start show",
             "Live conversations: live view connect stream words approve requests direct connection",
             "Tell the agent which file is open: selection lines editor context beside send along",
             "Ctrl+Enter sends a message: enter key new line return shift submit keyboard",
@@ -271,6 +272,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Home page: address start web browser tabs",
             "Suggest addresses from: bookmarks history profile privacy",
             "Extensions: add-ons plugins ad blocker edge chrome web tabs",
+            "Show page sound as Lattice in Sonar: steelseries audio volume mixer name music video",
         ],
     ),
     (
@@ -289,6 +291,11 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Check automatically: automatic updates check github",
             "Licence: license third-party notices privacy source code open",
         ],
+    ),
+    (
+        Page::About,
+        "Changelog",
+        &["Release notes: changelog what's new versions history changes fixed older"],
     ),
     (
         Page::Customise,

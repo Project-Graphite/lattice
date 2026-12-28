@@ -47,6 +47,8 @@ use windows_sys::w;
 pub const NAME: &str = "Windows";
 pub const BIN: &str = "recycle bin";
 pub const REVEAL: &str = "Show in Explorer";
+pub const CHOOSE_FOLDER: &str = "Choose a folder on this PC…";
+pub const ADD_FOLDER: &str = "Add a folder from this PC…";
 pub const AT_SIGN_IN: &str = "At sign-in";
 pub const LIKE_IT: &str = "System";
 pub const USUAL_BROWSER: &str = "Windows default";

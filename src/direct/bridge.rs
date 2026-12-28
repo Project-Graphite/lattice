@@ -1,10 +1,11 @@
-use super::claude::{Told, asked, fill, reply, surrounding};
+use super::claude::{Told, asked, fill, reply};
 use super::{Answer, Command, Connection, Event, Until, text};
 use crate::base64;
 use crate::files;
 use crate::mailbox::{Mailbox, locked};
 use crate::socket::{self, Listener, Stream};
 use crate::system;
+use crate::tools::surrounding;
 use beacon_core::PermissionKind;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -466,6 +467,33 @@ fn post(address: &str, said: &str) -> io::Result<String> {
     let lattice = socket::connect(address)?;
     send(&lattice, "POST / HTTP/1.1", said)?;
     body(&lattice)
+}
+
+pub struct Caller {
+    address: String,
+    key: String,
+}
+
+impl Caller {
+    pub fn new(address: &str) -> io::Result<Self> {
+        let mut random = [0; 32];
+        system::random(&mut random)?;
+        Ok(Self {
+            address: address.to_owned(),
+            key: base64::encode(&random),
+        })
+    }
+
+    pub fn say(&self, said: &Value) -> io::Result<Value> {
+        let said = said.to_string();
+        let sent = json!({"proof": proof(&self.key, &[&said]), "said": said, "key": self.key});
+        let answer = serde_json::from_str::<Value>(&post(&self.address, &sent.to_string())?)?;
+        let told = text(&answer["said"]);
+        if answer["proof"] != proof(&self.key, &[&said, &told]) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(serde_json::from_str(&told)?)
+    }
 }
 
 pub fn help(address: &str, is_once: bool) -> io::Result<()> {

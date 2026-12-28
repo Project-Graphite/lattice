@@ -1,5 +1,4 @@
-use super::links::open_link;
-use super::parts::{HubExt, button, confirm, plural, small_button};
+use super::parts::{button, confirm, plural, small_button};
 use super::remarks::{At, Remark, Remarking, Remarks, card, write};
 use super::requests::RequestCard;
 use super::session::SessionTab;
@@ -287,7 +286,8 @@ impl PlanTab {
                                     .image_source(|link| linked(link, None))
                                     .selectable(true)
                                     .on_link_click(move |link, _, _, cx| {
-                                        hub.open(open_link(link, folder.as_deref()), cx);
+                                        let folder = folder.as_deref();
+                                        hub.update(cx, |hub, cx| hub.follow_link(link, folder, cx));
                                     }),
                             ),
                     ),

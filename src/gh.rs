@@ -229,6 +229,13 @@ fn board(program: &Path, root: &Path, branch: Option<&str>) -> Read {
     }))
 }
 
+pub fn checks(program: &Path, root: &Path, number: u64) -> Option<Vec<Check>> {
+    let number = number.to_string();
+    let args = ["pr", "view", &number, "--json", "statusCheckRollup"];
+    let read = asked(program, root, &args)?.ok()?;
+    Some(text::each(&read["statusCheckRollup"]).map(check).collect())
+}
+
 type Kept = HashMap<(PathBuf, Option<String>), (Instant, Read)>;
 
 pub fn remembered(program: &Path, root: &Path, branch: Option<&str>, fresh: bool) -> Read {

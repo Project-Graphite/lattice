@@ -579,8 +579,8 @@ impl Workspace {
         choices.push(Choice::new(
             Section::Other,
             IconName::FolderOpen,
-            "Another folder",
-            "Open it as a workspace, or reopen a closed one",
+            "Open a workspace…",
+            "A folder or a closed workspace",
             Act::Dispatch(Box::new(NewWorkspace)),
         ));
         choices.push(Choice::new(

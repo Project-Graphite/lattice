@@ -234,10 +234,14 @@ impl Councils {
 }
 
 pub fn jobs(home: &Path) -> Vec<Job> {
-    system::lineages(|name| agent_named(name).is_some())
+    system::lineages(is_agent)
         .iter()
         .filter_map(|lineage| job(home, lineage))
         .collect()
+}
+
+pub fn is_agent(name: &str) -> bool {
+    agent_named(name).is_some()
 }
 
 fn agent_named(name: &str) -> Option<&'static Known> {

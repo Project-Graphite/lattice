@@ -449,8 +449,16 @@ impl Composer {
             let end = input.value().len();
             input.set_selected_range(end..end, cx);
         });
-        (self.list, self.sends) = (None, None);
+        (self.list, self.sends, self.recalled) = (None, None, None);
         cx.notify();
+    }
+
+    pub fn type_in(&self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| {
+            let end = input.value().len();
+            input.set_selected_range(end..end, cx);
+            input.insert(typed.to_owned(), window, cx);
+        });
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -459,7 +467,6 @@ impl Composer {
         for (remark, _) in self.remarks.drain(..) {
             remark.update(cx, Remark::drop_it);
         }
-        self.recalled = None;
         self.write("", window, cx);
     }
 
@@ -621,7 +628,7 @@ impl Composer {
     fn typed(&mut self, cx: &mut Context<Self>) {
         let input = self.input.read(cx);
         let (text, cursor) = (input.value(), input.cursor());
-        self.recalled = self.recalled.filter(|_| !text.is_empty());
+        self.recalled = None;
         self.proposed = self.proposed.take().filter(|_| text.is_empty());
         if let Some(range) = mention(&text, cursor) {
             self.find(text[range.start + 1..range.end].to_owned(), cx);
@@ -1645,6 +1652,39 @@ mod tests {
         assert!(sent.borrow().is_empty());
         told.until(|_| !sent.borrow().is_empty());
         assert_eq!(*sent.borrow(), [(true, 1)]);
+        drop((composer, hearing, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_recalled_message_that_you_edit_is_yours_to_move_in(cx: &mut TestAppContext) {
+        let mut told = Told::new("recalled", cx);
+        let hub = told.hub.clone();
+        let composer = told
+            .cx
+            .update(|window, cx| cx.new(|cx| Composer::new(hub.clone(), window, cx)));
+        let hearing = told.cx.update(|window, cx| {
+            window.subscribe(&composer, cx, |composer, event, window, cx| {
+                if let ComposerEvent::Recall(by) = event {
+                    let said = ["Mend the gate", "Oil the hinge"].map(str::to_owned);
+                    composer.update(cx, |composer, cx| composer.recall(&said, *by, window, cx));
+                }
+            })
+        });
+        told.show(&composer);
+        told.cx
+            .update(|window, cx| composer.update(cx, |composer, cx| composer.focus(window, cx)));
+        let text = |told: &mut Told, keys: &str| {
+            told.cx.simulate_keystrokes(keys);
+            told.cx.run_until_parked();
+            composer.read_with(told.cx, |composer, cx| composer.text(cx))
+        };
+        assert_eq!(text(&mut told, "up"), "Oil the hinge");
+        assert_eq!(text(&mut told, "up"), "Mend the gate");
+        assert_eq!(text(&mut told, "down"), "Oil the hinge");
+        assert_eq!(text(&mut told, "s"), "Oil the hinges");
+        assert_eq!(text(&mut told, "up x"), "xOil the hinges");
+        assert_eq!(text(&mut told, "down"), "xOil the hinges");
         drop((composer, hearing, hub));
         told.end();
     }

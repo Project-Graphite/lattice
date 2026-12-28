@@ -1,7 +1,7 @@
 use crate::mailbox::{Mailbox, locked};
 use crate::system;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -28,6 +28,9 @@ pub enum Wish {
         target: String,
         closed: Sender<bool>,
     },
+    Left {
+        key: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,7 +42,7 @@ pub struct Page {
 #[derive(Clone)]
 pub struct Door {
     port: u16,
-    keys: Arc<Mutex<HashSet<String>>>,
+    keys: Arc<Mutex<HashMap<String, usize>>>,
     pub wishes: Mailbox<Wish>,
 }
 
@@ -127,6 +130,10 @@ impl Frame {
         Ok(Self { raw, body, mask })
     }
 
+    fn is_goodbye(&self) -> bool {
+        self.raw[0] & 0x0f == 8
+    }
+
     fn text(said: &str) -> Vec<u8> {
         let mut raw = vec![0x81];
         match said.len() {
@@ -212,13 +219,32 @@ impl Door {
         let mut random = [0; 16];
         system::random(&mut random)?;
         let key = format!("{:032x}", u128::from_ne_bytes(random));
-        locked(&self.keys).insert(key.clone());
+        locked(&self.keys).insert(key.clone(), 0);
         let address = format!("http://127.0.0.1:{}/{key}", self.port);
         Ok((key, address))
     }
 
     pub fn forget(&self, key: &str) {
         locked(&self.keys).remove(key);
+    }
+
+    fn enter(&self, key: &str) {
+        if let Some(open) = locked(&self.keys).get_mut(key) {
+            *open += 1;
+        }
+    }
+
+    fn leave(&self, key: &str, is_goodbye: bool) {
+        let mut keys = locked(&self.keys);
+        let Some(open) = keys.get_mut(key) else {
+            return;
+        };
+        *open -= 1;
+        if is_goodbye && *open == 0 {
+            self.wishes.send(Wish::Left {
+                key: key.to_owned(),
+            });
+        }
     }
 
     fn wish(&self, key: &str, url: Option<String>) -> Result<Page, String> {
@@ -240,7 +266,8 @@ impl Door {
             .split_once('/')
             .unwrap_or_default();
         let key = key.to_owned();
-        if !locked(&self.keys).contains(&key) || asked.to_ascii_lowercase().contains("\r\norigin:")
+        if !locked(&self.keys).contains_key(&key)
+            || asked.to_ascii_lowercase().contains("\r\norigin:")
         {
             return say(&mut client, "404 Not Found", "{}");
         }
@@ -249,6 +276,8 @@ impl Door {
             let told = json!({"Browser": "Lattice", "webSocketDebuggerUrl": address});
             return say(&mut client, "200 OK", &told.to_string());
         }
+        self.enter(&key);
+        let mut has_left = false;
         let found = self.wish(&key, None).and_then(|page| {
             for _ in 0..OPENS_WITHIN.as_millis() / LOOKS_AGAIN.as_millis() {
                 if let Some(found) = browser_at(&page.folder) {
@@ -258,17 +287,30 @@ impl Door {
             }
             Err("The page's browser did not start".to_owned())
         });
-        match found {
-            Ok((port, path)) => self.pass_on(&key, client, &passed_on(&asked, port, &path), port),
+        let served = match found {
+            Ok((port, path)) => {
+                let asked = passed_on(&asked, port, &path);
+                self.pass_on(&key, client, (&asked, port), &mut has_left)
+            }
             Err(problem) => say(
                 &mut client,
                 "503 Service Unavailable",
                 &json!(problem).to_string(),
             ),
+        };
+        if !has_left {
+            self.leave(&key, false);
         }
+        served
     }
 
-    fn pass_on(&self, key: &str, client: TcpStream, asked: &str, port: u16) -> io::Result<()> {
+    fn pass_on(
+        &self,
+        key: &str,
+        client: TcpStream,
+        (asked, port): (&str, u16),
+        has_left: &mut bool,
+    ) -> io::Result<()> {
         let mut browser = TcpStream::connect(("127.0.0.1", port))?;
         browser.write_all(asked.as_bytes())?;
         let (mut orders, mut answers) = (client.try_clone()?, browser.try_clone()?);
@@ -294,6 +336,10 @@ impl Door {
             let _ = locked(&to_client).shutdown(Shutdown::Both);
         });
         while let Ok(frame) = Frame::read(&mut orders) {
+            if frame.is_goodbye() && !*has_left {
+                *has_left = true;
+                self.leave(key, true);
+            }
             let order = frame.says("\"Target.c").filter(|order| {
                 let params = &order["params"];
                 match order["method"].as_str() {
@@ -426,6 +472,7 @@ mod tests {
                             opened.send(Ok(Page { target, folder })).unwrap();
                         }
                         Wish::Close { target, closed } => closed.send(target == "second").unwrap(),
+                        Wish::Left { .. } => {}
                     }
                 }
                 thread::sleep(Duration::from_millis(5));
@@ -467,6 +514,67 @@ mod tests {
             .unwrap();
         let passed = Frame::read(&mut inside).unwrap();
         assert_eq!(passed.says("closeTarget").unwrap()["id"], 4);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn pages_go_when_the_last_connection_says_goodbye() {
+        let folder = std::env::temp_dir().join(format!("lattice-goodbye-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join("EBWebView")).unwrap();
+        let browser = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = browser.local_addr().unwrap().port();
+        fs::write(port_file(&folder), format!("{port}\n/devtools/browser/x")).unwrap();
+        let door = Door::open().unwrap();
+        let (key, _) = door.key().unwrap();
+        let (leaves, left) = channel();
+        let (wishes, place) = (door.wishes.clone(), folder.clone());
+        thread::spawn(move || {
+            loop {
+                for wish in wishes.empty() {
+                    match wish {
+                        Wish::Open { opened, .. } => {
+                            let (target, folder) = ("first".to_owned(), place.clone());
+                            opened.send(Ok(Page { target, folder })).unwrap();
+                        }
+                        Wish::Close { .. } => {}
+                        Wish::Left { key } => leaves.send(key).unwrap(),
+                    }
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let connect = || {
+            let mut client = TcpStream::connect(("127.0.0.1", door.port)).unwrap();
+            write!(client, "GET /{key}/devtools HTTP/1.1\r\n\r\n").unwrap();
+            let (mut inside, _) = browser.accept().unwrap();
+            head(&mut inside).unwrap();
+            inside.write_all(b"HTTP/1.1 101 Switching\r\n\r\n").unwrap();
+            head(&mut client).unwrap();
+            (client, inside)
+        };
+        let until = |open: usize| {
+            for _ in 0..2000 {
+                if locked(&door.keys)[&key] == open {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            panic!("{open} connections were expected");
+        };
+        let goodbye = [0x88, 0x80, 0, 0, 0, 0];
+        let ((mut one, _in_one), (two, _in_two)) = (connect(), connect());
+        until(2);
+        one.write_all(&goodbye).unwrap();
+        until(1);
+        two.shutdown(Shutdown::Both).unwrap();
+        until(0);
+        assert!(left.recv_timeout(Duration::from_millis(200)).is_err());
+        let (mut three, _in_three) = connect();
+        until(1);
+        three.write_all(&goodbye).unwrap();
+        assert_eq!(left.recv_timeout(OPENS_WITHIN).unwrap(), key);
+        until(0);
         fs::remove_dir_all(folder).unwrap();
     }
 }

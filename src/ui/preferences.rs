@@ -5,6 +5,7 @@ pub mod wanted;
 use super::alert_settings::AlertSettings;
 use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
+use super::changelog::ChangelogView;
 use super::controls::{
     COLUMN, PICTURE, TWO_COLUMNS, pictured, sections, small_window, tick, ticks,
 };
@@ -117,6 +118,7 @@ pub struct Preferences {
     fonts: Vec<SharedString>,
     look: Entity<LookSettings>,
     setup: Entity<SetupPage>,
+    changelog: Entity<ChangelogView>,
     #[cfg(windows)]
     in_explorer: bool,
     _subscriptions: Vec<Subscription>,
@@ -318,6 +320,7 @@ impl Preferences {
             sample: cx.new(|cx| Sample::new(hub.clone(), window, cx)),
             look: cx.new(|cx| LookSettings::new(hub.clone(), window, cx)),
             setup: cx.new(|cx| SetupPage::new(hub.clone(), window, cx)),
+            changelog: cx.new(|_| ChangelogView::new(hub.clone())),
             hub,
             notes,
             shell,
@@ -410,7 +413,17 @@ impl Preferences {
         if page == Page::Setup {
             self.setup.update(cx, |setup, cx| setup.refresh(cx));
         }
+        if page == Page::About {
+            self.changelog
+                .update(cx, |changelog, cx| changelog.look(cx));
+        }
         cx.notify();
+    }
+
+    pub fn show_changelog(&mut self, version: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.go(Page::About, window, cx);
+        self.changelog
+            .update(cx, |changelog, cx| changelog.show(version, cx));
     }
 
     pub fn set_up(
@@ -459,7 +472,12 @@ impl Preferences {
             }
             Page::Workspaces => vec![self.workspaces(cx), self.folders(cx)],
             Page::Web => self.web(cx),
-            Page::About => vec![updater::about(&self.hub, cx)],
+            Page::About => {
+                return vec![
+                    updater::about(&self.hub, cx).into_any_element(),
+                    self.changelog.clone().into_any_element(),
+                ];
+            }
             Page::Customise => vec![self.customise(cx)],
         };
         parts
@@ -542,15 +560,11 @@ impl Preferences {
 
     fn conversations(&self, cx: &mut Context<Self>) -> Div {
         settings_section("Conversations", cx)
-            .child(
-                self.hub
-                    .switch(
-                        "Show conversations first",
-                        |now| &mut now.conversation_first,
-                        cx,
-                    )
-                    .about("Switch to the conversation after your first message"),
-            )
+            .child(setting("New sessions open in").child(self.hub.choice(
+                &[("Terminal", false), ("Conversation", true)],
+                |now| &mut now.conversation_first,
+                cx,
+            )))
             .child(
                 self.hub
                     .switch("Live conversations", |now| &mut now.live_view, cx)
@@ -1182,6 +1196,9 @@ impl Render for Preferences {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .when(!searching && self.page == Page::About, |this| {
+                                this.track_scroll(&self.changelog.read(cx).scroll)
+                            })
                             .child(fade(("page-in", at), div().px_8().py_6().child(body))),
                     ),
             )

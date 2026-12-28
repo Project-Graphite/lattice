@@ -1,4 +1,5 @@
 use super::*;
+use crate::lsp::text::uri as text_uri;
 use crate::settings::{Settings, State};
 use crate::ui::Paths;
 use gpui_kit::component::Root;
@@ -6,6 +7,7 @@ use gpui_kit::component::dialog::Confirm;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::fs;
 use std::prelude::v1::test;
+use std::rc::Rc;
 
 pub(super) fn project(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
@@ -155,6 +157,280 @@ fn files_are_made_renamed_copied_deleted_and_brought_back_from_the_keyboard(
     cx.simulate_keystrokes("ctrl-z");
     until(cx, |_| renamed.is_file());
     assert_eq!(fs::read_to_string(&renamed).unwrap(), "kept");
+    close(root, workspace, cx);
+}
+
+fn listed(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    workspace.read_with(cx, |this, cx| this.explorer.read(cx).listing())
+}
+
+fn visits(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    listed(workspace, cx)[0].starts_with('*')
+}
+
+fn follow(workspace: &Entity<Workspace>, link: &str, cx: &mut VisualTestContext) {
+    workspace.update(cx, |this, cx| {
+        let folder = this.desk.read(cx).folder.clone();
+        this.hub
+            .update(cx, |hub, cx| hub.follow_link(link, folder.as_deref(), cx));
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_folder_outside_the_workspace_is_visited_in_the_files_panel(cx: &mut TestAppContext) {
+    let root = project("visits");
+    let far = project("visited");
+    let other = project("visited-next");
+    let (workspace, cx) = open(&root, cx);
+    let [root_name, far_name, other_name] = [&root, &far, &other].map(|path| files::name(path));
+    let before = workspace.read_with(cx, |this, cx| {
+        let desk = this.desk.read(cx);
+        (desk.folder.clone(), desk.folders.clone(), desk.here())
+    });
+
+    follow(&workspace, &far.display().to_string(), cx);
+    let shown = [&format!("*{far_name}"), " src", " beta.txt"].join("\n");
+    until(cx, |cx| {
+        listed(&workspace, cx).join("\n").starts_with(&shown)
+    });
+    let selected = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, cx| this.explorer.read(cx).here())
+    };
+    assert_eq!(selected(cx), Some(far.clone()));
+    assert!(listed(&workspace, cx).contains(&root_name));
+
+    follow(&workspace, &text_uri(&far.join("src")), cx);
+    until(cx, |cx| selected(cx) == Some(far.join("src")));
+    assert_eq!(listed(&workspace, cx)[0], format!("*{far_name}"));
+
+    follow(&workspace, "src", cx);
+    until(cx, |cx| selected(cx) == Some(root.join("src")));
+    assert_eq!(listed(&workspace, cx)[0], format!("*{far_name}"));
+
+    follow(&workspace, &other.display().to_string(), cx);
+    until(cx, |cx| {
+        listed(&workspace, cx)[0] == format!("*{other_name}")
+    });
+    assert!(!listed(&workspace, cx).contains(&format!("*{far_name}")));
+
+    fs::write(other.join("late.txt"), "").unwrap();
+    until(cx, |cx| {
+        listed(&workspace, cx).contains(&" late.txt".to_owned())
+    });
+
+    workspace.read_with(cx, |this, cx| {
+        let desk = this.desk.read(cx);
+        let now = (desk.folder.clone(), desk.folders.clone(), desk.here());
+        assert_eq!(now, before);
+        let kept = &this.hub.read(cx).state.unfolded;
+        assert!(kept.iter().all(|folder| folder.starts_with(&root)));
+    });
+
+    let explorer = workspace.read_with(cx, |this, _| this.explorer.clone());
+    explorer.update(cx, |explorer, cx| explorer.go_up(cx));
+    let above = files::name(other.parent().unwrap());
+    until(cx, |cx| {
+        let lines = listed(&workspace, cx);
+        lines[0] == format!("*{above}") && lines.contains(&format!(" {far_name}"))
+    });
+    assert!(!listed(&workspace, cx).contains(&format!(" {root_name}")));
+
+    explorer.update(cx, |explorer, cx| explorer.leave(cx));
+    assert!(!visits(&workspace, cx));
+    assert_eq!(selected(cx), Some(root.clone()));
+
+    follow(&workspace, &far.display().to_string(), cx);
+    until(cx, |cx| listed(&workspace, cx)[0] == format!("*{far_name}"));
+    explorer.update(cx, |_, cx| cx.emit(ExplorerEvent::Keep(far.clone())));
+    cx.run_until_parked();
+    workspace.read_with(cx, |this, cx| {
+        assert_eq!(this.desk.read(cx).here(), [root.clone(), far.clone()]);
+        assert_eq!(this.desk.read(cx).folder, Some(root.clone()));
+    });
+    let lines = listed(&workspace, cx);
+    assert!(lines.contains(&far_name) && lines.contains(&root_name));
+    drop(explorer);
+    fs::remove_dir_all(&other).unwrap();
+    close(root, workspace, cx);
+    fs::remove_dir_all(far).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_link_to_a_folder_that_is_gone_says_so_and_a_file_shows_beside_its_neighbours(
+    cx: &mut TestAppContext,
+) {
+    let root = project("gone-link");
+    let far = project("gone-far");
+    let (workspace, cx) = open(&root, cx);
+    let said = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let hears = said.clone();
+    let hub = workspace.read_with(cx, |this, _| this.hub.clone());
+    let hearing = cx.update(|_, cx| {
+        cx.subscribe(&hub, move |_, event: &HubEvent, _| {
+            if let HubEvent::Said(words, true) = event {
+                hears.borrow_mut().push(words.to_string());
+            }
+        })
+    });
+    let gone = far.join("My folder");
+    follow(&workspace, &text_uri(&gone), cx);
+    until(cx, |_| !said.borrow().is_empty());
+    assert_eq!(said.take(), [format!("{} does not exist", gone.display())]);
+    assert!(!visits(&workspace, cx));
+
+    follow(&workspace, &far.join("beta.txt").display().to_string(), cx);
+    until(cx, |cx| shown(&workspace, cx) == Some(far.join("beta.txt")));
+    assert!(!visits(&workspace, cx));
+    workspace.update_in(cx, |this, window, cx| {
+        this.open(Open::Place(far.join("beta.txt")), window, cx);
+    });
+    let visit = format!("*{}", files::name(&far));
+    until(cx, |cx| listed(&workspace, cx)[0] == visit);
+    let selected = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, cx| this.explorer.read(cx).here())
+    };
+    assert_eq!(selected(cx), Some(far.clone()));
+
+    fs::remove_dir_all(&far).unwrap();
+    until(cx, |cx| !visits(&workspace, cx));
+    assert_eq!(said.take().len(), 1);
+    drop((hearing, hub));
+    close(root, workspace, cx);
+}
+
+#[gpui_kit::test]
+fn without_the_files_panel_a_folder_opens_in_the_system(cx: &mut TestAppContext) {
+    let root = project("no-panel");
+    let far = project("no-panel-far");
+    let (workspace, cx) = open(&root, cx);
+    let hub = workspace.read_with(cx, |this, _| this.hub.clone());
+    hub.update(cx, |hub, cx| {
+        hub.change_settings(
+            |settings| {
+                settings.custom.off.insert("files".to_owned());
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    follow(&workspace, &far.display().to_string(), cx);
+    until(cx, |cx| cx.opened_path().is_some());
+    let opened = cx.opened_path().unwrap();
+    assert_eq!(opened, far);
+    assert!(
+        opened
+            .display()
+            .to_string()
+            .ends_with(std::path::MAIN_SEPARATOR)
+    );
+    drop(hub);
+    close(root, workspace, cx);
+    fs::remove_dir_all(far).unwrap();
+}
+
+#[gpui_kit::test]
+fn the_session_list_keeps_the_keyboard_as_you_look_into_sessions(cx: &mut TestAppContext) {
+    let root = project("session-keys");
+    let saved = root.join(".claude").join("projects").join("orchard");
+    let bin = root.join(".local").join("bin");
+    fs::create_dir_all(&saved).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    #[cfg(windows)]
+    fs::copy(std::env::var_os("ComSpec").unwrap(), bin.join("claude.exe")).unwrap();
+    #[cfg(unix)]
+    crate::files::install_program(&bin.join("claude"), "#!/bin/sh\n");
+    for id in ["gate", "hinge"] {
+        let said = serde_json::json!({
+            "type": "user",
+            "cwd": root,
+            "message": { "content": format!("Mend the {id}") },
+        });
+        fs::write(saved.join(format!("{id}.jsonl")), format!("{said}\n")).unwrap();
+    }
+    let (workspace, cx) = open(&root, cx);
+    let hub = workspace.read_with(cx, |this, _| this.hub.clone());
+    until(cx, |cx| {
+        hub.read_with(cx, |hub, _| hub.index.sessions.len() == 2)
+    });
+    workspace.update_in(cx, |this, window, cx| {
+        this.show_panel(Panel::Sessions, window, cx);
+        window.focus(&this.sessions.focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+    let mut seen = Vec::new();
+    cx.simulate_keystrokes("home");
+    for keys in ["space", "down", "space", "up"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        workspace.update_in(cx, |this, window, cx| {
+            assert!(this.sessions.focus_handle(cx).is_focused(window), "{keys}");
+            let Some(View::Session(view)) = this.active().and_then(|id| this.view(id)) else {
+                panic!("a session is shown");
+            };
+            let view = view.read(cx);
+            assert!(view.is_read() && !view.is_running(cx) && view.message(cx).is_empty());
+            seen.extend(view.id.clone());
+        });
+    }
+    assert_eq!((&seen[0], &seen[2]), (&seen[1], &seen[3]));
+    assert_ne!(seen[0], seen[2]);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("Oil");
+    workspace.read_with(cx, |this, cx| {
+        let Some(View::Session(view)) = this.active().and_then(|id| this.view(id)) else {
+            panic!("a session is shown");
+        };
+        assert_eq!(view.read(cx).message(cx).text, "Oil");
+        assert!(!view.read(cx).is_running(cx));
+    });
+    drop(hub);
+    close(root, workspace, cx);
+}
+
+#[gpui_kit::test]
+fn closing_a_tab_in_the_background_leaves_the_keyboard_where_it_is(cx: &mut TestAppContext) {
+    let root = project("background");
+    let (workspace, cx) = open(&root, cx);
+    let focus_files = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |this, window, cx| {
+            this.show_panel(Panel::Files, window, cx);
+            window.focus(&this.explorer.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+    };
+    let is_there = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |this, window, cx| {
+            this.explorer.focus_handle(cx).is_focused(window)
+        })
+    };
+    let ids = ["src/alpha.rs", "beta.txt"].map(|name| {
+        workspace.update_in(cx, |this, window, cx| {
+            let file = Open::File(root.join(name));
+            this.open(Open::Kept(Box::new(file)), window, cx);
+            this.active().unwrap()
+        })
+    });
+    let launch = crate::terminal::tests::waiting(&root);
+    let title = "Program".to_owned();
+    let program = workspace.update_in(cx, |this, window, cx| {
+        this.open(Open::Run { title, launch }, window, cx);
+        let program = this.active().unwrap();
+        this.activate(Some(ids[1]), window, cx);
+        program
+    });
+    until(cx, |_| root.join("started").is_file());
+    for closed in [ids[0], program] {
+        focus_files(cx);
+        assert!(is_there(cx));
+        workspace.update_in(cx, |this, window, cx| this.drop_tab(closed, window, cx));
+        cx.run_until_parked();
+        assert!(is_there(cx));
+        assert_eq!(shown(&workspace, cx), Some(root.join("beta.txt")));
+    }
+    workspace.update_in(cx, |this, window, cx| this.drop_tab(ids[1], window, cx));
+    cx.run_until_parked();
+    assert!(!is_there(cx));
     close(root, workspace, cx);
 }
 

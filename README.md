@@ -16,9 +16,9 @@ That's why I made Lattice.
 
 All your sessions share one list. You can see who's still working and who needs you. If you remember something an agent said last week but have no idea which session it was in, search for the words and jump straight to the message.
 
-A session opens in its terminal. Press `Ctrl+Shift+I` to read it as a conversation. Everything the agent did along the way folds into one line, leaving the answer in full. Open a step to see exactly what changed or what a command printed.
+A session opens in its terminal, or in its conversation if you choose that in **Settings > Agents**. Press `Ctrl+Shift+I` to switch between them. Everything the agent did along the way folds into one line, leaving the answer in full. Open a step to see exactly what changed or what a command printed.
 
-You can keep a file open beside the conversation and look through the Git changes as you go. Claude Code can also work with a visual board, terminals and web tabs inside Lattice, including Playwright's pages on Windows.
+You can keep a file open beside the conversation and look through the Git changes as you go. Claude Code, Codex and Antigravity can also work with a visual board, terminals and web tabs inside Lattice, and Claude Code with Playwright's pages on Windows.
 
 There's a round table where the agents sit as little characters and raise a hand when they need you. I can't defend this one, I just like it.
 

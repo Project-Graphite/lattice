@@ -589,6 +589,7 @@ pub struct Settings {
     pub suggest_from: BTreeSet<PathBuf>,
     pub extensions: BTreeSet<PathBuf>,
     pub start_page: bool,
+    pub pages_in_sonar: bool,
     pub check_updates: bool,
     pub fetch_by_itself: bool,
     pub zoom: u32,
@@ -680,6 +681,7 @@ impl Default for Settings {
             suggest_from: BTreeSet::new(),
             extensions: BTreeSet::new(),
             start_page: true,
+            pages_in_sonar: false,
             check_updates: true,
             fetch_by_itself: false,
             zoom: 100,
@@ -1000,6 +1002,22 @@ mod tests {
         assert_eq!(on(), [true, false]);
         fs::write(&path, r#"{"zoom": 110}"#).unwrap();
         assert_eq!(on(), [true; 2]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn pages_keep_their_own_sound_until_somebody_turns_it_on() {
+        let folder = std::env::temp_dir().join(format!("lattice-sonar-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (path, state) = (folder.join("settings.json"), folder.join("state.json"));
+        assert!(!begin(&path, &state, false).unwrap().pages_in_sonar);
+        fs::write(&path, r#"{"zoom": 110, "start_page": false}"#).unwrap();
+        let mut settings = begin(&path, &state, false).unwrap();
+        assert_eq!((settings.zoom, settings.start_page), (110, false));
+        assert!(!settings.pages_in_sonar);
+        settings.pages_in_sonar = true;
+        save(&path, &settings).unwrap();
+        assert!(begin(&path, &state, false).unwrap().pages_in_sonar);
         fs::remove_dir_all(folder).unwrap();
     }
 

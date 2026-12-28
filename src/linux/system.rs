@@ -16,6 +16,8 @@ use x11rb::protocol::xproto::{ConnectionExt, KeyButMask};
 pub const NAME: &str = "Linux";
 pub const BIN: &str = "trash";
 pub const REVEAL: &str = "Show in file manager";
+pub const CHOOSE_FOLDER: &str = "Choose a folder on this computer…";
+pub const ADD_FOLDER: &str = "Add a folder from this computer…";
 pub const AT_SIGN_IN: &str = "At sign-in";
 pub const LIKE_IT: &str = "System";
 pub const USUAL_BROWSER: &str = "System default";

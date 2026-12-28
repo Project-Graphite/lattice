@@ -75,6 +75,10 @@ impl Workspace {
             agent: session.read(cx).agent,
             name: session.read(cx).title(cx),
         };
+        if asked.act.as_ref().is_some_and(|act| act.what == "close") {
+            let closed = self.close_opened(session, "page", asked.page, window, cx)?;
+            return Ok(Task::ready(closed.into()));
+        }
         if let Some(act) = asked.act.take_if(|act| act.what == "open") {
             let url = web::address(&act.text.unwrap_or_default())?;
             let open = Open::Kept(Box::new(Open::Tab {
@@ -82,8 +86,13 @@ impl Workspace {
                 private: false,
             }));
             let at = self.space_of(own).unwrap_or(self.shown);
+            let known = self.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
             let id = self.within(at, |this| this.place(open, None, window, cx));
-            asked.page = Some(id.ok_or("Web pages are switched off in Lattice")?);
+            let id = id.ok_or("Web pages are switched off in Lattice")?;
+            if let Some(View::Web(page)) = self.view(id).filter(|_| !known.contains(&id)) {
+                page.update(cx, |page, _| page.belong_to(session.entity_id()));
+            }
+            asked.page = Some(id);
             self.remember(cx);
             cx.notify();
         }
@@ -181,13 +190,17 @@ impl Workspace {
                         false => format!("- {what} ({})", more.join(", ")),
                     }
                 });
+                let board = session.read(cx).board_title(cx);
+                let board = board.map(|title| format!("- your board \"{title}\""));
                 or_else(
-                    told.collect(),
+                    told.chain(board).collect(),
                     "\n",
                     "Nothing else is open in this workspace",
                 )
             }
-            Surrounding::Page(_) | Surrounding::Terminal(_) => return None,
+            Surrounding::Page(_) | Surrounding::Terminal(_) | Surrounding::Show { .. } => {
+                return None;
+            }
             Surrounding::Problems(file) => {
                 let mut own = self.spaces[lead].folders.clone();
                 if own.is_empty() {

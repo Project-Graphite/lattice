@@ -1,5 +1,4 @@
 use super::changes::{Proposal, Rewritten, open_proposal};
-use super::links::open_link;
 use super::motion::arriving;
 use super::parts::{HubExt, Pressed, spawn_then};
 use super::plan::Plan;
@@ -591,7 +590,7 @@ impl RequestCard {
         TextView::markdown(id, self.readable(text))
             .image_source(|link| linked(link, None))
             .on_link_click(move |link, _, _, cx| {
-                hub.open(open_link(link, folder.as_deref()), cx);
+                hub.update(cx, |hub, cx| hub.follow_link(link, folder.as_deref(), cx));
             })
     }
 

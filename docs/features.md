@@ -19,16 +19,17 @@
 
 ## Conversations
 
-Every session starts in its terminal. Press `Ctrl+Shift+I` to read it as a conversation, and again to go back.
+Sessions open in the terminal by default. Under **Settings > Agents**, set **New sessions open in** to **Conversation** to start there instead. `Ctrl+Shift+I` switches between the two. If a session takes more than ten seconds to start, a line above the message box offers its terminal.
 
-- **Easy to read.** Your messages stand out, the agent's steps fold into one line and the answer stays in full. Text appears as it is written.
+- **Easy to read.** Your messages stand out, the agent's steps fold into one line that says what it is doing, and the answer stays in full. Text appears as it is written.
 - **Open any step** to see the diff in colour, the command output, or the image the agent viewed.
-- **Diagrams and files.** Mermaid flowcharts and sequence diagrams are drawn in your theme's colours. File names open the file, and review findings open at their line.
+- **Pictures.** Click one to enlarge or save it. The pictures you sent and the ones the agent viewed are browsed separately.
+- **Diagrams and files.** Mermaid flowcharts and sequence diagrams are drawn in your theme's colours. File names open the file, folder names open in the **Files** panel, and review findings open at their line.
 - **Answer requests in place.** Permissions, questions, plans and MCP forms wait above the message box. **Always allow…** lets you edit the rule for Claude Code first.
 - **Edit a change before you allow it.** **Open the whole change** shows it in the full file. With Claude Code, you can remove parts or type over the text, and **Allow** applies your version once.
 - **Write notes to the agent.** Use the plus beside a line, or `Shift+Alt+K`, to comment on a file or a diff. Notes go with your next message. **Read the plan** opens a plan as a document, where you can comment before approving it.
 - **Follow background work.** The line below the message box counts plan steps, helpers and background commands. Click it to open a helper's conversation, watch a command's output or stop either one. Antigravity's helpers and commands are view-only.
-- **A board beside the conversation.** Claude Code can draw a task board, table, comparison, timeline or diagram and update it as work moves on. Each session keeps its own. A board runs nothing and loads nothing from the web.
+- **A board beside the conversation.** An agent can draw a task board, table, comparison, timeline, diagram, chart or progress bars and update it as work moves on. A card can follow a terminal or a pull request's checks. Each session keeps its own. A board runs nothing and loads nothing from the web.
 - **Go back.** Return to before any of your messages. Lattice lists the files that changed since then and lets you keep or undo those changes. The original session stays in the list, and **Redo file changes** restores them.
 - **Copy a session,** in full or up to any message. Codex copies and goes back by whole turns.
 - **Ask a side question** with `/btw`. Claude Code or Codex answers without adding it to the session.
@@ -57,6 +58,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 ## Workspaces and tabs
 
 - **One workspace per project.** Each keeps its own folders, tabs, layouts, panels, sessions, groups and search. Agents and terminals keep running in the workspaces you aren't looking at.
+- **Open any folder.** The lists for a workspace (`Ctrl+Alt+N`) and for the current folder always end with **Choose a folder on this PC…**, which opens your system's own folder window. **Add a folder from this PC…** in a workspace's menu adds one to it.
 - **See who needs you.** The workspace name in the status bar shows what is working or waiting elsewhere. Give a workspace a colour to recognise it quickly.
 - **Several windows.** Give each workspace its own window with `Ctrl+Alt+M`. All windows come back after **Quit and restore all windows next time**.
 - **Choose what workspaces share** under **Settings > Workspaces**, or pick **Show every session here** in a workspace's menu.
@@ -72,7 +74,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 ## Terminals
 
 - **Native terminals** with links, selection, scrollback, image paste and file drop.
-- **Open files from output.** `Ctrl`+click a name such as `src/main.rs:12:4` to open it at that line.
+- **Open files from output.** `Ctrl`+click a name such as `src/main.rs:12:4` to open it at that line, or a folder to show it in the **Files** panel.
 - **Command results.** In PowerShell, bash and zsh, a mark beside each command shows whether it passed, its exit code and how long it took. Click it to copy the output, run the command again or ask an agent why it failed.
 - **Find your way.** `Ctrl+F` searches the output, and `Ctrl+Up` and `Ctrl+Down` move between commands.
 - **List problems** with `Ctrl+Shift+M`. Lattice reads the output of rustc, tsc, ESLint, C and C++ compilers, .NET, pytest and Go.
@@ -81,6 +83,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 ## Files and code
 
 - **Files.** Create, rename, move, copy and paste, including to and from File Explorer on Windows. Deleted files go to the recycle bin, and you can undo.
+- **Folders outside the workspace.** A link to one shows it at the top of the **Files** panel without changing your workspace. Its menu goes up a folder or adds it to the workspace, and the cross closes it. With the **Files** panel turned off, the folder opens in File Explorer or your file manager.
 - **Find anything.** `Ctrl+P` opens files by name, `Ctrl+Shift+P` lists every command, and `Ctrl+Shift+F` searches and replaces inside files with a preview and undo.
 - **Editor.** Multiple cursors, folding, sticky headers, coloured brackets, an optional minimap and the usual VS Code line shortcuts.
 - **Your work is kept.** Unsaved text survives closing, crashes and updates. If a file also changes on disk, both versions are shown side by side.
@@ -109,8 +112,9 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - Developer tools open beside the page with `F12`.
 - On Windows, extensions from Edge, Chrome or another Chromium browser can run in web tabs. Turn them on under **Settings > Web**.
 - Open one page, or every link, in any other installed browser and profile.
+- On Windows, the volume mixer shows the sound of Lattice, its pages and its agents as **Lattice**. SteelSeries Sonar does so for agents, and for pages when you turn on **Show page sound as Lattice in Sonar** under **Settings > Web**.
 - Suggestions from your browsers' bookmarks and history are off by default.
-- Claude Code can open, read and use pages when you ask it to.
+- Claude Code, Codex and Antigravity can open, read and use pages when you ask them to, and on Windows read a page's errors and failed requests.
 
 ## Alerts
 

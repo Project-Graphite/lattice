@@ -9,7 +9,6 @@ use crate::agents::transcript::Entry;
 use crate::files;
 use crate::system::local_time;
 use crate::theme::{Ink, corner, ink, mono};
-use crate::ui::links::open_link;
 use crate::ui::parts::{HubExt, Pressed, after, chevron, one_line, plural};
 use crate::ui::request_body::{CODE_LINE, small};
 use crate::ui::scripts::lasted;
@@ -59,7 +58,16 @@ pub enum Row {
     Steps(usize, usize),
 }
 
-pub fn rows(entries: &[Entry], opened: &HashSet<usize>, working: bool) -> Vec<Row> {
+impl Row {
+    fn is_in_place_of(&self, was: &Self) -> bool {
+        match (was, self) {
+            (Self::Steps(was, _), Self::Steps(is, _)) => was == is,
+            _ => was == self,
+        }
+    }
+}
+
+pub fn rows(entries: &[Entry], opened: &HashSet<usize>) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut from = 0;
     while from < entries.len() {
@@ -68,18 +76,12 @@ pub fn rows(entries: &[Entry], opened: &HashSet<usize>, working: bool) -> Vec<Ro
             .take_while(|entry| entry.is_work())
             .count();
         let to = from + steps.max(1);
-        if steps < 2 {
+        if steps == 0 {
             rows.push(Row::Entry(from));
         } else {
             rows.push(Row::Steps(from, to));
-            if opened.contains(&from) {
+            if (from..to).any(|at| opened.contains(&at)) {
                 rows.extend((from..to).map(Row::Entry));
-            } else if to == entries.len() {
-                let latest = (from..to).rfind(|&at| matches!(entries[at], Entry::Note(_)));
-                let shown = (from..to).filter(|&at| {
-                    Some(at) == latest || working && (at + 1 == to || is_unfinished(&entries[at]))
-                });
-                rows.extend(shown.map(Row::Entry));
             }
         }
         from = to;
@@ -87,8 +89,23 @@ pub fn rows(entries: &[Entry], opened: &HashSet<usize>, working: bool) -> Vec<Ro
     rows
 }
 
-fn is_unfinished(entry: &Entry) -> bool {
-    matches!(entry, Entry::Step(step) if step.outcome.is_none())
+fn keys(entries: &[Entry], within: &str) -> Vec<String> {
+    let (mut turn, mut nth) = (0, 0);
+    let keys = entries.iter().map(|entry| {
+        match entry {
+            Entry::Step(step) if !step.id.is_empty() => return step.id.clone(),
+            Entry::User(_) => (turn, nth) = (turn + 1, 0),
+            _ => nth += 1,
+        }
+        format!("{within}#{turn}.{nth}")
+    });
+    keys.collect()
+}
+
+fn at_work(entries: &[Entry]) -> Option<&Entry> {
+    let is_unfinished =
+        |entry: &&Entry| matches!(entry, Entry::Step(step) if step.outcome.is_none());
+    entries.iter().rfind(is_unfinished).or(entries.last())
 }
 
 pub fn image_of(picture: &Picture) -> Image {
@@ -134,6 +151,11 @@ pub fn used(entries: &[Entry]) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn first_words(text: &str) -> String {
+    let first = text.lines().find(|line| !line.trim().is_empty());
+    first.unwrap_or_default().trim_matches('*').to_owned()
 }
 
 fn took(entries: &[Entry]) -> Option<u64> {
@@ -258,7 +280,12 @@ pub struct Unfolded {
 
 impl Unfolded {
     pub fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            turned: std::mem::take(&mut self.turned),
+            shapes: std::mem::take(&mut self.shapes),
+            whole: std::mem::take(&mut self.whole),
+            ..Self::default()
+        };
     }
 
     pub(super) fn known_pictures(&self) -> HashSet<u64> {
@@ -287,10 +314,7 @@ impl SessionTab {
     }
 
     fn key(&self, index: usize) -> String {
-        match &self.said().entries[index] {
-            Entry::Step(step) if !step.id.is_empty() => step.id.clone(),
-            _ => format!("#{index}"),
-        }
+        self.keys[index].clone()
     }
 
     pub(super) fn is_at_work(&self, index: usize) -> bool {
@@ -303,17 +327,29 @@ impl SessionTab {
 
     fn is_open(&self, index: usize, step: &Step) -> bool {
         let turned = self.unfolded.turned.get(&self.key(index));
-        turned.copied().unwrap_or_else(|| {
-            step.stands_alone()
-                || self.is_at_work(index)
-                    && match &step.outcome {
-                        None => !step.printed.is_empty(),
-                        Some(outcome) => {
-                            outcome.ending == Ending::Failed
-                                && index + 1 == self.said().entries.len()
-                        }
-                    }
-        })
+        turned.copied().unwrap_or(step.stands_alone())
+    }
+
+    fn are_opened(&self, from: usize, to: usize) -> bool {
+        let mut keys = self.keys[from..to].iter();
+        keys.any(|key| self.opened.contains(key))
+    }
+
+    pub(super) fn forget_unnamed(&mut self) {
+        let is_named = |key: &String| !key.contains('#');
+        self.opened.retain(is_named);
+        self.unfolded.turned.retain(|key, _| is_named(key));
+    }
+
+    pub(super) fn follow_new_names(&mut self) {
+        for (live, saved) in self.conversation.renamed() {
+            if self.opened.remove(live) {
+                self.opened.insert(saved.clone());
+            }
+            if let Some(turned) = self.unfolded.turned.remove(live) {
+                self.unfolded.turned.insert(saved.clone(), turned);
+            }
+        }
     }
 
     pub(super) fn notice_arrivals(&mut self, cx: &App) {
@@ -327,13 +363,17 @@ impl SessionTab {
     }
 
     pub(super) fn arrange(&mut self) {
-        let mut rows = rows(&self.said().entries, &self.opened, self.is_going_on());
+        self.keys = keys(&self.said().entries, &self.place_read());
+        let keys = self.keys.iter().enumerate();
+        let opened = keys.filter(|(_, key)| self.opened.contains(*key));
+        let opened = opened.map(|(at, _)| at).collect();
+        let mut rows = rows(&self.said().entries, &opened);
         self.keep_blocked_in_view(&mut rows);
         let before = self
             .rows
             .iter()
             .zip(&rows)
-            .take_while(|(was, is)| was == is)
+            .take_while(|(was, is)| is.is_in_place_of(was))
             .count();
         let after = self.rows[before..]
             .iter()
@@ -425,7 +465,7 @@ impl SessionTab {
 
     fn steps(&self, from: usize, to: usize, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let open = self.opened.contains(&from);
+        let open = self.are_opened(from, to);
         let entries = &self.said().entries[from..to];
         let (mut count, mut failed, mut refused, mut added, mut removed) = (0, 0, 0, 0, 0);
         for step in steps_of(entries) {
@@ -458,7 +498,10 @@ impl SessionTab {
                 .hover(|style| style.text_color(ink.text).bg(ink.raised))
                 .child(chevron("opened", open, 14.))
                 .child(div().flex_shrink_0().child(steps))
-                .child(one_line(used(entries)))
+                .child(one_line(match at_work(entries) {
+                    Some(entry) if working => self.does(entry),
+                    _ => used(entries),
+                }))
                 .children(
                     [(failed, "failed"), (refused, "not allowed")]
                         .into_iter()
@@ -477,15 +520,36 @@ impl SessionTab {
                         .map(|took| div().flex_shrink_0().child(took)),
                 )
                 .when(working, |this| this.child(motion::working(ink.muted)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.opened.remove(&from) {
-                        this.opened.insert(from);
-                    }
-                    this.list.pause_following_tail();
-                    this.arrange();
-                    cx.notify();
-                })),
+                .on_click(cx.listener(move |this, _, _, cx| this.turn_steps(from, to, cx))),
         )
+    }
+
+    fn does(&self, entry: &Entry) -> String {
+        match entry {
+            Entry::Step(step) => format!("{} {}", called(step), self.detail(step)),
+            Entry::Note(text) | Entry::Thought(text) => first_words(text),
+            _ => String::new(),
+        }
+    }
+
+    pub(super) fn turn_steps(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let keys = self.keys[from..to].to_vec();
+        let is_open = self.are_opened(from, to);
+        if is_open {
+            self.opened.retain(|key| !keys.contains(key));
+        } else {
+            self.opened.extend(keys);
+        }
+        self.list.pause_following_tail();
+        self.arrange();
+        let is_only = !is_open && to - from == 1;
+        if is_only
+            && !self.unfolded.turned.contains_key(&self.key(from))
+            && let Some(at) = self.rows.iter().position(|&row| row == Row::Entry(from))
+        {
+            self.turn_step(from, at, true, cx);
+        }
+        cx.notify();
     }
 
     fn entry(&self, index: usize, at: usize, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -515,8 +579,7 @@ impl SessionTab {
                     view.markdown_extensions(self.drawn_blocks(at, cx))
                 })
                 .on_link_click(move |link, _, _, cx| {
-                    let open = open_link(link, folder.as_deref());
-                    hub.open(open, cx);
+                    hub.update(cx, |hub, cx| hub.follow_link(link, folder.as_deref(), cx));
                 })
         };
         let is_reached = self.reached == Some(index);
@@ -645,11 +708,10 @@ impl SessionTab {
             ),
             Some(Entry::Thought(text)) => {
                 let is_new = self.is_at_work(index) && index + 1 == self.said().entries.len();
-                let first = text.lines().find(|line| !line.trim().is_empty());
                 let shown = Folded {
                     glyph: IconName::Brain,
                     label: if is_new { "Thinking" } else { "Thought" },
-                    first: first.unwrap_or_default().trim_matches('*').to_owned(),
+                    first: first_words(text),
                     text,
                 };
                 self.folded(wide, index, at, shown, window, cx)
@@ -782,20 +844,6 @@ impl SessionTab {
     ) -> Div {
         let ink = ink(cx);
         let is_open = self.is_open(index, step);
-        let paths = step
-            .changes
-            .iter()
-            .map(|change| self.beside(&change.path))
-            .collect::<Vec<_>>();
-        let detail = if paths.is_empty() {
-            step.detail
-                .lines()
-                .next()
-                .map(|line| self.beside(line))
-                .unwrap_or_default()
-        } else {
-            paths.join(", ")
-        };
         let result = self.result(index, step, cx);
         let blocked = self.blocked(at, step, cx);
         let body = is_open.then(|| {
@@ -830,7 +878,7 @@ impl SessionTab {
                         .min_w_0()
                         .truncate()
                         .font_family(mono(cx))
-                        .child(detail),
+                        .child(self.detail(step)),
                 )
                 .children(self.to_the_background(index, step, cx))
                 .child(result)
@@ -841,6 +889,14 @@ impl SessionTab {
         )
         .children(blocked)
         .children(body)
+    }
+
+    fn detail(&self, step: &Step) -> String {
+        let paths = step.changes.iter().map(|change| change.path.as_str());
+        let lines = step.detail.lines().next();
+        let lines = lines.filter(|_| step.changes.is_empty());
+        let parts = paths.chain(lines).map(|part| self.beside(part));
+        parts.collect::<Vec<_>>().join(", ")
     }
 
     pub(super) fn beside(&self, path: &str) -> String {
@@ -1118,12 +1174,10 @@ mod tests {
             step("Grep", None),
             step("Edit", done(5_000)),
         ];
-        let folded = |working| rows(&entries, &HashSet::new(), working);
-        assert_eq!(folded(false), [Row::Entry(0), Row::Steps(1, 5)]);
-        assert_eq!(
-            folded(true)[2..],
-            [Row::Entry(2), Row::Entry(3), Row::Entry(4)]
-        );
+        let folded = rows(&entries, &HashSet::new());
+        assert_eq!(folded, [Row::Entry(0), Row::Steps(1, 5)]);
+        assert_eq!(at_work(&entries), Some(&entries[3]));
+        assert_eq!(at_work(&entries[..2]), Some(&entries[1]));
         assert_eq!(took(&entries), Some(4_000));
         assert_eq!(worth_telling(Some(1_999)), None);
     }
@@ -1167,7 +1221,7 @@ mod tests {
             Entry::Step(Box::new(made)),
         ];
         assert_eq!(
-            rows(&entries, &HashSet::new(), false),
+            rows(&entries, &HashSet::new()),
             [Row::Steps(0, 2), Row::Entry(2), Row::Entry(3)]
         );
     }
@@ -1186,5 +1240,192 @@ mod tests {
         assert_eq!(DiffFile::parse(&patch).unwrap()[0].additions(), 3);
         let made = Change::made("b.rs", "one\ntwo\n");
         assert!(super::patch(&made).0.contains("@@ -0,0 +1,2 @@\n+one\n"));
+    }
+}
+
+#[cfg(test)]
+mod folding {
+    use super::*;
+    use crate::agents::steps::Outcome;
+    use crate::agents::transcript::Transcript;
+    use crate::direct::Event;
+    use crate::ui::session::link::tests::Wire;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::TestAppContext;
+    use serde_json::json;
+    use std::prelude::v1::test;
+
+    fn step(id: &str) -> Step {
+        Step::new(id, "Bash", &json!({ "command": "ls" }))
+    }
+
+    fn text(at: &str, piece: &str) -> Event {
+        Event::Text {
+            at: at.to_owned(),
+            piece: piece.to_owned(),
+        }
+    }
+
+    fn saved(entries: Vec<Entry>, from_the_start: bool) -> std::io::Result<Transcript> {
+        Ok(Transcript {
+            places: (1..=entries.len() as u64).collect(),
+            entries,
+            from_the_start,
+            ..Transcript::default()
+        })
+    }
+
+    fn working(told: &mut Told) -> Wire {
+        let wire = Wire::new(told, None);
+        told.until(|cx| {
+            wire.tab
+                .read_with(cx, |tab, _| tab.said().entries.len() == 121)
+        });
+        wire.say(told, [Event::Ready, Event::Began]);
+        wire
+    }
+
+    fn last_run(tab: &SessionTab) -> (usize, usize) {
+        let mut runs = tab.rows.iter().filter_map(|row| match row {
+            Row::Steps(from, to) => Some((*from, *to)),
+            Row::Entry(_) => None,
+        });
+        runs.next_back().expect("a run of steps")
+    }
+
+    fn turn_last(told: &mut Told, wire: &Wire) {
+        wire.tab.update(told.cx, |tab, cx| {
+            let (from, to) = last_run(tab);
+            tab.turn_steps(from, to, cx);
+        });
+        told.cx.run_until_parked();
+    }
+
+    fn below(told: &mut Told, wire: &Wire) -> usize {
+        wire.tab.read_with(told.cx, |tab, _| {
+            let (from, to) = last_run(tab);
+            let rows = tab.rows.iter();
+            rows.filter(|row| matches!(row, Row::Entry(at) if (from..to).contains(at)))
+                .count()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_click_folds_everything_while_the_agent_works(cx: &mut TestAppContext) {
+        let mut told = Told::new("folds-all", cx);
+        let wire = working(&mut told);
+        wire.say(&mut told, [Event::Step(step("a"))]);
+        assert_eq!(below(&mut told, &wire), 0);
+        wire.say(&mut told, [text("t", "Next"), Event::Step(step("b"))]);
+        assert_eq!(below(&mut told, &wire), 0);
+        turn_last(&mut told, &wire);
+        assert_eq!(below(&mut told, &wire), 3);
+        turn_last(&mut told, &wire);
+        assert_eq!(below(&mut told, &wire), 0);
+        let mut failed = step("b");
+        failed.end(Outcome {
+            ending: Ending::Failed,
+            ..Outcome::default()
+        });
+        let printed = Event::Printed {
+            id: "a".to_owned(),
+            piece: "one".to_owned(),
+        };
+        wire.say(&mut told, [printed, Event::Step(failed)]);
+        assert_eq!(below(&mut told, &wire), 0);
+        wire.tab.read_with(told.cx, |tab, _| {
+            assert!(!tab.is_unfolded("a") && !tab.is_unfolded("b"));
+        });
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn an_unfolded_line_stays_unfolded_while_it_grows_and_is_read_again(cx: &mut TestAppContext) {
+        let mut told = Told::new("stays-unfolded", cx);
+        let wire = working(&mut told);
+        let thought = Event::Thought {
+            at: "k".to_owned(),
+            piece: "The hinge".to_owned(),
+        };
+        wire.say(&mut told, [thought]);
+        turn_last(&mut told, &wire);
+        assert_eq!(below(&mut told, &wire), 1);
+        wire.say(&mut told, [Event::Step(step("a")), text("t", "Next")]);
+        wire.say(&mut told, [Event::Step(step("b"))]);
+        assert_eq!(below(&mut told, &wire), 4);
+
+        let before = wire
+            .tab
+            .read_with(told.cx, |tab, _| tab.said().entries[..121].to_vec());
+        let entries = || {
+            let work = [
+                Entry::Step(Box::new(step("a"))),
+                Entry::Note("Next".to_owned()),
+                Entry::Step(Box::new(step("b"))),
+            ];
+            before.iter().cloned().chain(work).collect()
+        };
+        let path = || PathBuf::from("gate.jsonl");
+        wire.tab.update(told.cx, |tab, _| {
+            tab.take(saved(entries(), true), path());
+        });
+        assert!(below(&mut told, &wire) > 2);
+        turn_last(&mut told, &wire);
+        assert_eq!(below(&mut told, &wire), 0);
+        wire.tab.update(told.cx, |tab, _| {
+            tab.take(saved(entries(), true), path());
+        });
+        assert_eq!(below(&mut told, &wire), 0);
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_step_whose_number_is_only_known_once_saved_stays_unfolded(cx: &mut TestAppContext) {
+        let mut told = Told::new("numbered", cx);
+        let wire = working(&mut told);
+        wire.say(&mut told, [Event::Step(step("live"))]);
+        turn_last(&mut told, &wire);
+        wire.tab.update(told.cx, |tab, _| {
+            assert!(tab.is_unfolded("live"));
+            let entries = vec![
+                Entry::User("Go".to_owned()),
+                Entry::Step(Box::new(step("7"))),
+            ];
+            tab.take(saved(entries, false), PathBuf::from("gate.jsonl"));
+            assert!(tab.is_unfolded("7"));
+        });
+        assert_eq!(below(&mut told, &wire), 1);
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn what_you_read_does_not_move_when_the_agent_does_more(cx: &mut TestAppContext) {
+        let mut told = Told::new("does-not-move", cx);
+        let wire = working(&mut told);
+        let steps =
+            |ids: std::ops::Range<usize>| ids.map(|id| Event::Step(step(&format!("s{id}"))));
+        wire.say(&mut told, steps(0..60));
+        turn_last(&mut told, &wire);
+        let top = wire.tab.update(told.cx, |tab, cx| {
+            let (from, _) = last_run(tab);
+            let at = tab.rows.iter().position(|row| *row == Row::Entry(from + 9));
+            tab.list.scroll_to(ListOffset {
+                item_ix: at.unwrap(),
+                offset_in_item: px(3.),
+            });
+            cx.notify();
+            at.unwrap()
+        });
+        told.cx.run_until_parked();
+        wire.say(&mut told, steps(60..63));
+        wire.tab.read_with(told.cx, |tab, _| {
+            let now = tab.list.logical_scroll_top();
+            assert_eq!((now.item_ix, now.offset_in_item), (top, px(3.)));
+        });
+        drop(wire);
+        told.end();
     }
 }

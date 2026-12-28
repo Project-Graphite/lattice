@@ -217,6 +217,7 @@ impl Workspace {
         match open {
             Open::File(path) | Open::FileAt { path, .. } if runs(path) => cx.reveal_path(path),
             Open::File(path) | Open::FileAt { path, .. } => cx.open_with_system(path),
+            Open::Place(path) => cx.open_with_system(&path.join("")),
             Open::Web(url) | Open::Tab { url, .. } | Open::Page(url) => {
                 self.hub.update(cx, |hub, cx| hub.open_outside(url, cx));
             }

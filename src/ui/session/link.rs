@@ -1,3 +1,4 @@
+use super::desk::Desk;
 use super::glance::Glance;
 use super::{SessionEvent, SessionTab};
 use crate::ui::parts::HubExt;
@@ -16,6 +17,7 @@ use crate::live::{Activity, first_line};
 use crate::settings::Settings;
 use crate::system::is_running;
 use crate::terminal::{Launch, Question, Terminal};
+use crate::tools::Offer;
 use crate::ui::HubEvent;
 use crate::ui::composer::ULTRACODE;
 use crate::ui::linked::Linked;
@@ -85,6 +87,7 @@ pub enum Notice {
 #[derive(Default)]
 pub struct Direct {
     pub link: Option<Link>,
+    pub desk: Option<Desk>,
     pub status: Status,
     pub offers: Offers,
     pub began: Option<u64>,
@@ -291,7 +294,13 @@ impl SessionTab {
 
     pub(super) fn look_at_terminal(&mut self, cx: &mut Context<Self>) {
         let terminal = self.terminal.as_ref().zip(self.agent);
-        self.direct.seems = terminal.and_then(|(terminal, agent)| terminal.read(cx).seems(agent));
+        self.direct.seems = terminal.and_then(|(terminal, agent)| {
+            let terminal = terminal.read(cx);
+            match terminal.question(agent, false) {
+                Some(_) if self.is_coming_up() => Some(Activity::NeedsYou),
+                _ => terminal.seems(agent),
+            }
+        });
         if !self.works(cx) {
             let state = self.turn_state(cx).or(self.direct.seems);
             self.place.asks = state == Some(Activity::NeedsYou);
@@ -689,6 +698,9 @@ impl SessionTab {
     }
 
     pub(super) fn tell_agent(&self, command: Command) {
+        if let (Some(desk), Command::Seen { .. }) = (&self.direct.desk, &command) {
+            return desk.tell(command);
+        }
         if let Some(link) = &self.direct.link {
             link.connection.tell(command);
         }
@@ -889,10 +901,13 @@ impl SessionTab {
             .update(cx, |_, cx| cx.emit(HubEvent::Save(path, until.clone())));
     }
 
-    fn tell_surrounding(&self, key: String, what: Surrounding, cx: &mut Context<Self>) {
+    pub(super) fn tell_surrounding(&self, key: String, what: Surrounding, cx: &mut Context<Self>) {
         let (tab, hub) = (cx.entity(), self.hub.clone());
         cx.defer(move |cx| {
-            if matches!(what, Surrounding::Page(_) | Surrounding::Terminal(_))
+            if !matches!(
+                what,
+                Surrounding::Terminals(_) | Surrounding::Tabs | Surrounding::Problems(_)
+            )
                 && let Some(screen) = hub.read(cx).screen_of(&tab, cx).cloned()
             {
                 screen.update(cx, move |workspace, window, cx| {
@@ -1250,7 +1265,8 @@ impl SessionTab {
     }
 
     pub(super) fn give_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let unsent = self.conversation.unsent();
+        let mut unsent = self.conversation.unsent();
+        unsent.retain(|text| self.prompt.as_ref() != Some(text));
         self.arrange();
         let outgoing = std::mem::take(&mut self.direct.outgoing).into_iter();
         let outgoing = outgoing.map(|(_, message)| message).collect::<Vec<_>>();
@@ -1297,11 +1313,31 @@ impl SessionTab {
         if text.starts_with('/') || text.is_empty() {
             return;
         }
+        self.show_sent(text);
+    }
+
+    pub(super) fn show_sent(&mut self, text: String) -> String {
         self.direct.sent += 1;
         self.direct.said_at = Some(Instant::now());
         let key = format!("said-{}", self.direct.sent);
-        self.conversation.say(key, text);
+        self.conversation.say(key.clone(), text);
         self.arrange();
+        key
+    }
+
+    pub(super) fn keep_unsent(&mut self, message: Message) {
+        let key = self.show_sent(message.shown());
+        self.direct.outgoing.push((key, message));
+    }
+
+    pub(super) fn next_unsent(&mut self) -> Option<(Message, bool)> {
+        if self.direct.outgoing.is_empty() {
+            return None;
+        }
+        let (key, message) = self.direct.outgoing.remove(0);
+        self.conversation.hear(Event::Refused(key));
+        self.arrange();
+        Some((message, self.direct.outgoing.is_empty()))
     }
 
     pub(super) fn deliver(&mut self, message: Message, cx: &mut Context<Self>) {
@@ -1393,6 +1429,7 @@ impl SessionTab {
         let id = self.id.clone().unwrap_or_default();
         let place = self.cwd.clone().unwrap_or_default();
         self.let_playwright_in(&mut launch, cx);
+        let offer = self.offer_tools(&mut launch, cx);
         let is_unchecked = known.mode.as_deref() == Some("skip");
         let (agent, connected) = match self.agent {
             Some(Agent::Codex) => {
@@ -1405,7 +1442,8 @@ impl SessionTab {
                 (Agent::Codex, rpc::connect(launch, codex))
             }
             _ => {
-                let antigravity = Antigravity::new(id, wsl::shown(&place), known);
+                let servers = offer.iter().map(Offer::for_acp).collect();
+                let antigravity = Antigravity::new(id, wsl::shown(&place), known).with(servers);
                 (Agent::Antigravity, rpc::connect(launch, antigravity))
             }
         };
@@ -1561,7 +1599,7 @@ impl SessionTab {
         let is_on_its_way = self.direct.said_at.is_some_and(|said| {
             said.elapsed() < TAKEN_WITHIN && over.is_none_or(|over| said > over)
         });
-        if !self.has_taken_over() && !is_on_its_way {
+        if !self.has_taken_over() && !is_on_its_way && self.direct.outgoing.is_empty() {
             self.conversation.unsent();
         }
     }
@@ -1766,6 +1804,10 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) -> bool {
         let message = Message::new(command, Vec::new());
+        if self.is_coming_up() {
+            self.keep_unsent(message);
+            return true;
+        }
         if !self.look_before(false, window, cx) {
             return false;
         }
@@ -2526,7 +2568,7 @@ pub(super) mod tests {
             };
             assert_eq!((to - from, to - at), (2, 1));
             let folded = tab.rows.clone();
-            tab.opened.insert(from);
+            tab.opened.insert(tab.keys[from].clone());
             tab.arrange();
             let opened = [Row::Steps(from, to), Row::Entry(from), Row::Entry(at)];
             assert!(tab.rows.ends_with(&opened));

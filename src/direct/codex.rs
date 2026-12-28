@@ -8,6 +8,7 @@ use crate::agents::proposal;
 use crate::agents::steps::{self, Ending, Step};
 use crate::agents::{Agent, options, prompts, work};
 use crate::risk;
+use crate::tools;
 use crate::wsl;
 use beacon_core::PermissionKind;
 use regex::{Captures, Regex};
@@ -401,7 +402,9 @@ pub(super) fn form(params: &Value) -> Option<Request> {
         ("form", Some(tool)) => (
             format!("mcp__{server}__{tool}"),
             meta["tool_params"].clone(),
-            meta["tool_description"].as_str().map(str::to_owned),
+            tools::why(&format!("mcp__{server}__{tool}"))
+                .or(meta["tool_description"].as_str())
+                .map(str::to_owned),
         ),
         ("form", None) if let Some(fields) = fields => {
             let mut asked = questions(asked_for(fields.iter()).into_iter().map(
@@ -450,10 +453,11 @@ pub(super) fn form(params: &Value) -> Option<Request> {
     };
     let given =
         |persist: Value| json!({"action": "accept", "content": {}, "_meta": {"persist": persist}});
+    let is_own = tools::why(&tool).is_some();
     let lasting = list(&meta["persist"]).filter_map(|persist| {
         let label = match persist.as_str()? {
             "session" => "Allow tool for this session",
-            "always" => "Always allow tool",
+            "always" if !is_own => "Always allow tool",
             _ => return None,
         };
         Some((text(persist), label.to_owned(), given(persist.clone())))
@@ -2323,6 +2327,14 @@ mod tests {
                 (&json!(action), &persist)
             );
         }
+        let mut own = params.clone();
+        own["serverName"] = "lattice".into();
+        own["_meta"]["tool_name"] = "use_page".into();
+        let asked = talk.ask(6, ask, own);
+        assert_eq!(asked.lasting.len(), 1);
+        assert_eq!(asked.lasting[0].0, "session");
+        assert!(asked.kept.is_none() && asked.why.as_deref() != Some("Writes a note"));
+        talk.say("6", Answer::Allow);
         let form = json!({"serverName": "notes", "mode": "form", "message": "Fill this in", "_meta": null,
             "requestedSchema": {"type": "object", "properties": {
                 "count": {"type": "integer", "description": "How many"},

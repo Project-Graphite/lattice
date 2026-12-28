@@ -300,12 +300,8 @@ impl SessionTab {
             return false;
         };
         self.unfold(index);
-        let folded = self.rows.iter().find_map(|row| match *row {
-            Row::Steps(from, to) => (from..to).contains(&index).then_some(from),
-            Row::Entry(_) => None,
-        });
-        if let Some(from) = folded {
-            self.opened.insert(from);
+        if self.said().entries[index].is_work() {
+            self.opened.insert(self.keys[index].clone());
             self.arrange();
         }
         if let Some(item_ix) = self.rows.iter().position(|&row| row == Row::Entry(index)) {

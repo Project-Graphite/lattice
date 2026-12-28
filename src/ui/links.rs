@@ -1,4 +1,6 @@
+use super::parts::spawn_then;
 use super::{Hub, Open};
+use crate::files;
 use crate::finder::split_position;
 use crate::lsp::text;
 use crate::system::is_program;
@@ -28,30 +30,35 @@ fn leaves(url: &str) -> bool {
         || page.is_some_and(|path| has_kind(&path, &["htm", "html", "pdf"]))
 }
 
+fn found(name: &str, folder: Option<&Path>) -> Option<PathBuf> {
+    let written = text::path(name).map(|path| path.to_string_lossy().into_owned());
+    [written, Some(name.to_owned()), text::decoded(name)]
+        .into_iter()
+        .flatten()
+        .flat_map(|name| files::places(&name, folder))
+        .find(|path| path.exists())
+        .map(files::as_on_disk)
+}
+
+fn names_a_place(link: &str) -> bool {
+    let scheme = link.split_once(':').map_or("", |(scheme, _)| scheme);
+    let is_named = |one: u8| one.is_ascii_alphanumeric() || b"+-".contains(&one);
+    let has_scheme = scheme.len() > 1 && scheme.bytes().all(is_named);
+    !has_scheme && !link.starts_with('#')
+}
+
 pub fn open_link(link: &str, folder: Option<&Path>) -> Open {
     let (name, part) = link.split_once('#').unwrap_or((link, ""));
     let (name, position) = split_position(name);
-    let written = text::path(name);
-    if written
-        .as_deref()
-        .is_some_and(|path| has_kind(path, &["htm", "html"]))
-    {
+    if text::path(name).is_some_and(|path| has_kind(&path, &["htm", "html"])) {
         return Open::Web(link.to_owned());
     }
-    let found = [
-        written,
-        Some(PathBuf::from(name)),
-        text::decoded(name).map(PathBuf::from),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|path| match folder {
-        Some(folder) => folder.join(path),
-        None => path,
-    })
-    .find(|path| !name.is_empty() && path.is_absolute() && path.exists());
-    let Some(path) = found else {
-        return Open::Web(link.to_owned());
+    if let Some(path) = found(link, folder).filter(|path| path.is_dir()) {
+        return Open::Place(path);
+    }
+    let Some(path) = found(name, folder) else {
+        let gone = text::path(name).map(|path| path.display().to_string());
+        return Open::Web(gone.unwrap_or_else(|| link.to_owned()));
     };
     if path.is_dir() {
         return Open::Place(path);
@@ -70,8 +77,20 @@ impl Hub {
         if leaves(url) {
             cx.open_url(url);
         } else {
-            self.fail(format!("Cannot open {url}"), cx);
+            self.fail(
+                match text::decoded(url).filter(|_| names_a_place(url)) {
+                    Some(place) => format!("{place} does not exist"),
+                    None => format!("Cannot open {url}"),
+                },
+                cx,
+            );
         }
+    }
+
+    pub fn follow_link(&self, link: &str, folder: Option<&Path>, cx: &mut Context<Self>) {
+        let (link, folder) = (link.to_owned(), folder.map(Path::to_owned));
+        let looking = async move { open_link(&link, folder.as_deref()) };
+        spawn_then(cx, looking, |this, open, cx| this.open(open, cx)).detach();
     }
 }
 
@@ -119,6 +138,61 @@ mod tests {
         assert_eq!(opened(&format!("{written}#L3")), "My notes.md 3:1");
         let page = text::uri(&folder.join("page.html"));
         assert_eq!(opened(&page), format!("web {page}"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_link_finds_its_folder_however_it_is_written() {
+        let folder = std::env::temp_dir().join(format!("lattice-places-{}", std::process::id()));
+        let far = folder.join("Far away").join("C# notes");
+        let here = folder.join("here");
+        fs::create_dir_all(&far).unwrap();
+        fs::create_dir_all(&here).unwrap();
+        let place = |link: &str| match open_link(link, Some(&here)) {
+            Open::Place(path) => path,
+            _ => panic!("{link} is no folder"),
+        };
+        let written = far.display().to_string();
+        let slashed = written.replace('\\', "/");
+        let spaced = text::uri(&far).replace("%20", " ").replace("%23", "#");
+        for link in [
+            written.clone(),
+            slashed.clone(),
+            format!("{slashed}/"),
+            text::uri(&far),
+            format!("{}/", text::uri(&far)),
+            spaced,
+            slashed.replace(' ', "%20").replace('#', "%23"),
+            "../Far away/C# notes".to_owned(),
+            format!("{slashed}/../C%23 notes"),
+        ] {
+            assert_eq!(place(&link), far, "{link}");
+        }
+        assert_eq!(place("~"), crate::system::home().unwrap());
+        assert_eq!(place("~/"), crate::system::home().unwrap());
+        #[cfg(windows)]
+        {
+            let drive = slashed[..1].to_lowercase();
+            for start in ["", "/mnt"] {
+                let link = format!("{start}/{drive}{}", &slashed[2..]);
+                assert_eq!(place(&link), far, "{link}");
+            }
+            let long = PathBuf::from(r"C:\Windows");
+            assert_eq!(place("c:/WINDOWS/"), long);
+            assert_eq!(place("c:/WINDOWS/").display().to_string(), r"C:\Windows");
+        }
+        for (link, gone) in [
+            (text::uri(&folder.join("gone")), folder.join("gone")),
+            (written.clone() + "x", folder.join("Far away/C# notesx")),
+        ] {
+            let Open::Web(url) = open_link(&link, Some(&here)) else {
+                panic!("{link} is there");
+            };
+            assert_eq!(PathBuf::from(&url), gone);
+            assert!(names_a_place(&url), "{url}");
+        }
+        assert!(names_a_place("~/gone") && names_a_place("src/gone"));
+        assert!(!names_a_place("#a-heading") && !names_a_place("ms-settings:display"));
         fs::remove_dir_all(folder).unwrap();
     }
 

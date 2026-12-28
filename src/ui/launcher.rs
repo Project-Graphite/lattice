@@ -6,6 +6,7 @@ use super::{Hub, Open, icon};
 use crate::agents::background::Start;
 use crate::agents::{Agent, accounts, launch};
 use crate::files;
+use crate::system::CHOOSE_FOLDER;
 use crate::theme::{DISPLAY_FONT, corner, ink};
 use crate::ui::parts::{Pressed, quiet};
 use gpui_kit::assets::IconName;
@@ -495,7 +496,7 @@ impl Render for Launcher {
                         h_flex()
                             .justify_between()
                             .child(
-                                button("another-folder", IconName::FolderPlus, "Another folder…")
+                                button("another-folder", IconName::FolderPlus, CHOOSE_FOLDER)
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(PaletteEvent::Chosen(Act::ChooseFolder));
                                     })),

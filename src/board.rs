@@ -1,10 +1,13 @@
 use crate::{files, settings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 const LONGEST: usize = 64 << 10;
+const POINTS: RangeInclusive<usize> = 2..=12;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -24,6 +27,70 @@ pub struct Card {
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<Standing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<Follows>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct Follows {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Bar {
+    pub text: String,
+    pub done: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<f64>,
+}
+
+impl Bar {
+    pub fn share(&self) -> f32 {
+        let of = self.of.unwrap_or(100.);
+        if of > 0. {
+            (self.done / of).clamp(0., 1.) as f32
+        } else {
+            0.
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChartKind {
+    Bars,
+    Line,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ChartPoint {
+    pub name: String,
+    pub value: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Chart {
+    pub kind: ChartKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    pub points: Vec<ChartPoint>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Alteration {
+    card: Option<String>,
+    to: Option<String>,
+    text: Option<String>,
+    note: Option<String>,
+    when: Option<String>,
+    state: Option<Standing>,
+    done: Option<f64>,
+    follows: Option<Follows>,
+    remove: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -44,6 +111,10 @@ pub struct Part {
     pub timeline: Vec<Card>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagram: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub progress: Vec<Bar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chart: Option<Chart>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -60,14 +131,142 @@ impl Board {
             parts => parts.clone(),
         };
         let board = json!({"title": said["title"], "parts": parts});
-        if board.to_string().len() > LONGEST {
-            return Err("This board is too long. Keep only what helps at a glance".to_owned());
-        }
         let board = serde_json::from_value::<Self>(board).map_err(unread)?;
         if board.parts.is_empty() || board.parts.contains(&Part::default()) {
-            return Err("Every part needs a text, columns, a timeline or a diagram".to_owned());
+            return Err(
+                "Every part needs a text, columns, a timeline, a diagram, progress or a chart"
+                    .to_owned(),
+            );
         }
-        Ok(board)
+        let mut charts = board.parts.iter().filter_map(|part| part.chart.as_ref());
+        if charts.any(|chart| !POINTS.contains(&chart.points.len())) {
+            return Err("A chart needs two to twelve points".to_owned());
+        }
+        board.fits()
+    }
+
+    fn fits(self) -> Result<Self, String> {
+        if json!(self).to_string().len() > LONGEST {
+            return Err("This board is too long. Keep only what helps at a glance".to_owned());
+        }
+        Ok(self)
+    }
+
+    fn altered(mut self, said: &Value) -> Result<Self, String> {
+        let changes = match &said["changes"] {
+            Value::String(changes) => serde_json::from_str(changes),
+            changes => serde_json::from_value::<Vec<Alteration>>(changes.clone()),
+        };
+        let changes = changes.map_err(|problem| {
+            format!("Say in changes what to alter, as a list: {problem}. Nothing was changed")
+        })?;
+        if changes.is_empty() {
+            return Err("Say in changes what to alter. Nothing was changed".to_owned());
+        }
+        for change in changes {
+            self.alter(change)
+                .map_err(|problem| format!("{problem}. Nothing was changed"))?;
+        }
+        self.fits()
+    }
+
+    fn alter(&mut self, change: Alteration) -> Result<(), String> {
+        let Some(card) = &change.card else {
+            let text = change.text.clone().ok_or("A new card needs a text")?;
+            let mut card = Card {
+                when: None,
+                text,
+                note: None,
+                state: None,
+                follows: None,
+            };
+            let to = change.to.clone();
+            change.write(&mut card);
+            return self.put(card, to.as_deref());
+        };
+        let missing = || format!("Nothing on the board says \"{card}\"");
+        for part in &mut self.parts {
+            if let Some(at) = part.progress.iter().position(|bar| bar.text == *card) {
+                if change.remove {
+                    part.progress.remove(at);
+                } else {
+                    let bar = &mut part.progress[at];
+                    bar.done = change.done.unwrap_or(bar.done);
+                    bar.text = change.text.unwrap_or_else(|| bar.text.clone());
+                }
+                self.parts.retain(|part| *part != Part::default());
+                return Ok(());
+            }
+        }
+        let lists = self.parts.iter_mut().flat_map(|part| {
+            let columns = part.columns.iter_mut().map(|column| &mut column.cards);
+            columns.chain([&mut part.timeline])
+        });
+        let found = lists.into_iter().find_map(|cards| {
+            let at = cards.iter().position(|known| known.text == *card)?;
+            Some((cards, at))
+        });
+        let (cards, at) = found.ok_or_else(missing)?;
+        if change.remove {
+            cards.remove(at);
+            self.parts.retain(|part| *part != Part::default());
+            return Ok(());
+        }
+        let to = change.to.clone();
+        let Some(to) = to else {
+            change.write(&mut cards[at]);
+            return Ok(());
+        };
+        let mut moved = cards.remove(at);
+        change.write(&mut moved);
+        self.put(moved, Some(&to))
+    }
+
+    fn put(&mut self, card: Card, to: Option<&str>) -> Result<(), String> {
+        let cards = match to {
+            Some(to) => {
+                let mut columns = self.parts.iter_mut().flat_map(|part| &mut part.columns);
+                let column = columns.find(|column| column.name == to);
+                &mut column
+                    .ok_or_else(|| format!("The board has no column \"{to}\""))?
+                    .cards
+            }
+            None => {
+                let mut lists = self.parts.iter_mut().map(|part| &mut part.timeline);
+                lists
+                    .find(|cards| !cards.is_empty())
+                    .ok_or("Say in to which column the new card goes")?
+            }
+        };
+        cards.push(card);
+        Ok(())
+    }
+
+    fn cards_mut(&mut self) -> impl Iterator<Item = &mut Card> {
+        self.parts.iter_mut().flat_map(|part| {
+            let columns = part.columns.iter_mut().flat_map(|column| &mut column.cards);
+            columns.chain(&mut part.timeline)
+        })
+    }
+
+    pub fn followed(&self) -> HashSet<Follows> {
+        let cards = self.parts.iter().flat_map(|part| {
+            let columns = part.columns.iter().flat_map(|column| &column.cards);
+            columns.chain(&part.timeline)
+        });
+        cards.filter_map(|card| card.follows).collect()
+    }
+
+    pub fn follow(&mut self, stands: impl Fn(Follows) -> Option<Standing>) -> bool {
+        let mut has_changed = false;
+        for card in self.cards_mut() {
+            let state = card.follows.and_then(&stands);
+            if state.is_some() && state != card.state {
+                card.state = state;
+                has_changed = true;
+            }
+        }
+        has_changed
     }
 
     pub fn has_card(&self, column: &str, card: &Card) -> bool {
@@ -82,11 +281,36 @@ impl Board {
 
     pub fn has_words(&self, of: &Part) -> bool {
         let mut parts = self.parts.iter();
-        parts.any(|part| part.text == of.text && part.diagram == of.diagram)
+        parts.any(|part| {
+            part.text == of.text
+                && part.diagram == of.diagram
+                && part.progress == of.progress
+                && part.chart == of.chart
+        })
     }
 
     pub fn diagrams(&self) -> impl Iterator<Item = &String> {
         self.parts.iter().filter_map(|part| part.diagram.as_ref())
+    }
+}
+
+impl Alteration {
+    fn write(self, card: &mut Card) {
+        let kept = |new: Option<String>, old: &mut Option<String>| {
+            if let Some(new) = new {
+                *old = Some(new).filter(|new| !new.is_empty());
+            }
+        };
+        kept(self.note, &mut card.note);
+        kept(self.when, &mut card.when);
+        if let Some(text) = self.text {
+            card.text = text;
+        }
+        if self.state.is_some() {
+            card.follows = None;
+        }
+        card.state = self.state.or(card.state);
+        card.follows = self.follows.or(card.follows);
     }
 }
 
@@ -136,8 +360,12 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
     let kept = Kept::of(data, session);
     let none = || "No board stands beside this conversation".to_owned();
     Ok(match said["action"].as_str() {
-        Some("show") => {
-            let board = Board::of(said)?;
+        Some("change") if kept.is_none() => none(),
+        Some(what @ ("show" | "change")) => {
+            let board = match kept.as_ref().filter(|_| what == "change") {
+                Some(kept) => kept.board.clone().altered(said)?,
+                None => Board::of(said)?,
+            };
             let is_closed = kept.as_ref().is_some_and(|kept| kept.is_closed);
             kept.filter(|kept| kept.board == board)
                 .unwrap_or(Kept {
@@ -166,7 +394,7 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
             "The board is gone".to_owned()
         }
         Some("recall") => kept.as_ref().map(Kept::recalled).unwrap_or_default(),
-        _ => return Err("The action is show, read or remove".to_owned()),
+        _ => return Err("The action is show, change, read or remove".to_owned()),
     })
 }
 
@@ -234,6 +462,102 @@ mod tests {
         }
         assert!(says(&json!({"action": "recall"})).contains("has closed it"));
         fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_part_of_a_board_is_changed_and_the_rest_stays() {
+        let data = folder("board-changed");
+        let says = |changes: Value| {
+            let said = json!({"action": "change", "changes": changes});
+            answer(&said, &data, "gate", 9)
+        };
+        let ripe = json!([{"card": "Plums", "state": "done"}]);
+        assert_eq!(
+            says(ripe.clone()).unwrap(),
+            "No board stands beside this conversation"
+        );
+        let mut whole = shown("Harvest");
+        whole["parts"][3] = json!({"progress": [{"text": "Baskets", "done": 2, "of": 8}]});
+        answer(&whole, &data, "gate", 7).unwrap();
+        says(json!([
+            {"card": "Plums", "to": "Picked", "state": "done", "note": "Two baskets"},
+            {"text": "Figs", "to": "To pick"},
+            {"card": "Pears", "note": "", "when": "Tuesday"},
+            {"card": "Baskets", "done": 6},
+        ]))
+        .unwrap();
+        let board = Kept::of(&data, "gate").unwrap().board;
+        let columns = &board.parts[1].columns;
+        assert_eq!(columns[0].cards[0].text, "Figs");
+        assert_eq!(columns[0].cards.len(), 1);
+        assert_eq!(columns[1].cards[0].note.as_deref(), Some("Two baskets"));
+        assert_eq!(columns[1].cards[0].state, Some(Standing::Done));
+        let pears = &board.parts[2].timeline[0];
+        assert_eq!(
+            (pears.when.as_deref(), &pears.note),
+            (Some("Tuesday"), &None)
+        );
+        assert_eq!(board.parts[3].progress[0].share(), 0.75);
+        for (changes, told) in [
+            (json!([]), "Say in changes"),
+            (
+                json!([{"card": "Figs", "remove": true}, {"card": "Nuts"}]),
+                "\"Nuts\"",
+            ),
+            (
+                json!([{"card": "Figs", "to": "Eaten"}]),
+                "no column \"Eaten\"",
+            ),
+            (json!([{"note": "Ripe"}]), "needs a text"),
+        ] {
+            let problem = says(changes).unwrap_err();
+            assert!(problem.contains(told), "{problem}");
+            assert!(problem.ends_with("Nothing was changed"), "{problem}");
+        }
+        assert_eq!(Kept::of(&data, "gate").unwrap().board, board);
+        says(json!([{"card": "Baskets", "remove": true}, {"card": "Pears", "remove": true}]))
+            .unwrap();
+        assert_eq!(Kept::of(&data, "gate").unwrap().board.parts.len(), 2);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_card_follows_a_terminal_until_the_agent_says_how_it_stands() {
+        let said = json!({"title": "Harvest", "parts": [{"columns": [{"name": "Now", "cards": [
+            {"text": "Pick", "follows": {"terminal": 4}},
+            {"text": "Sort", "follows": {"pull": 7}, "state": "waiting"},
+        ]}]}]});
+        let mut board = Board::of(&said).unwrap();
+        let four = Follows {
+            terminal: Some(4),
+            pull: None,
+        };
+        assert!(board.followed().contains(&four) && board.followed().len() == 2);
+        let runs = |follows: Follows| (follows == four).then_some(Standing::Doing);
+        assert!(board.follow(runs));
+        assert!(!board.follow(runs));
+        let states = |board: &Board| {
+            let cards = board.parts[0].columns[0].cards.iter();
+            cards.map(|card| card.state).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            states(&board),
+            [Some(Standing::Doing), Some(Standing::Waiting)]
+        );
+        let settled = json!({"changes": [{"card": "Pick", "state": "done"}]});
+        let mut board = board.altered(&settled).unwrap();
+        assert!(!board.follow(runs));
+        assert_eq!(states(&board)[0], Some(Standing::Done));
+    }
+
+    #[test]
+    fn a_chart_has_enough_points_to_be_one() {
+        let with = |most: usize| {
+            let points = (0..most).map(|at| json!({"name": at.to_string(), "value": at}));
+            let chart = json!({"kind": "bars", "points": points.collect::<Vec<_>>()});
+            Board::of(&json!({"title": "Harvest", "parts": [{"chart": chart}]}))
+        };
+        assert!(with(1).is_err() && with(2).is_ok() && with(12).is_ok() && with(13).is_err());
     }
 
     #[test]

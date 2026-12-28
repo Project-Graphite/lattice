@@ -107,6 +107,17 @@ impl Hub {
                     let _ = closed.send(true);
                 });
             }
+            Wish::Left { key } => {
+                let Some(session) = self.playwright.sessions.get(&key) else {
+                    return;
+                };
+                for screen in self.screens.all() {
+                    let session = session.clone();
+                    screen.update(cx, move |workspace, window, cx| {
+                        workspace.take_back(&session, window, cx);
+                    });
+                }
+            }
         }
     }
 }

@@ -1,7 +1,4 @@
-use super::{
-    Answer, Asked, Event, Offer, Offers, PageAct, PageAsk, Status, Surrounding, TerminalAsk, codex,
-    list, offer, text,
-};
+use super::{Answer, Asked, Event, Offer, Offers, Status, codex, list, offer, text};
 use crate::agents::proposal;
 use crate::agents::steps::{Ending, Step};
 use crate::terminal::Launch;
@@ -27,7 +24,11 @@ const FILES: [(&str, &str); 3] = [
     ),
     (
         "hooks/register.js",
-        include_str!("../../assets/claude/hooks/register.js"),
+        concat!(
+            "const TOOLS = ",
+            include_str!("../../assets/tools.json"),
+            include_str!("../../assets/claude/hooks/register.js")
+        ),
     ),
 ];
 const STAYS: [&str; 27] = [
@@ -352,40 +353,6 @@ pub fn asked(said: &Value) -> Asked {
     }
 }
 
-pub fn surrounding(said: &Value) -> Surrounding {
-    match said["what"].as_str() {
-        Some("terminals") => {
-            Surrounding::Terminals(said["commands"].as_u64().unwrap_or(3) as usize)
-        }
-        Some("open_tabs") => Surrounding::Tabs,
-        Some("use_terminal") => {
-            let asked = &said["asked"];
-            Surrounding::Terminal(TerminalAsk {
-                what: text(&asked["do"]),
-                text: text(&asked["text"]),
-                terminal: asked["terminal"].as_u64(),
-                folder: asked["folder"].as_str().map(str::to_owned),
-                wait: asked["wait"].as_u64(),
-            })
-        }
-        Some("read_page" | "use_page") => {
-            let asked = &said["asked"];
-            Surrounding::Page(PageAsk {
-                page: asked["page"].as_u64(),
-                part: asked["part"].as_u64().unwrap_or(1).max(1) as usize,
-                picture: asked["picture"] == true,
-                act: asked["do"].as_str().map(|what| PageAct {
-                    what: what.to_owned(),
-                    at: asked["at"].as_u64(),
-                    text: asked["text"].as_str().map(str::to_owned),
-                    enter: asked["enter"] == true,
-                }),
-            })
-        }
-        _ => Surrounding::Problems(said["file"].as_str().map(str::to_owned)),
-    }
-}
-
 pub fn reply(answer: Answer) -> Value {
     match answer {
         Answer::Allow => json!({"decision": "allow"}),
@@ -697,63 +664,6 @@ mod tests {
         };
         assert_eq!(refuse(false), json!({"action": "decline"}));
         assert_eq!(refuse(true), json!({"action": "cancel"}));
-    }
-
-    #[test]
-    fn what_claude_wants_to_see_is_known_by_its_name() {
-        assert_eq!(
-            surrounding(&json!({"what": "terminals"})),
-            Surrounding::Terminals(3)
-        );
-        assert_eq!(
-            surrounding(&json!({"what": "terminals", "commands": 7})),
-            Surrounding::Terminals(7)
-        );
-        assert_eq!(
-            surrounding(&json!({"what": "open_tabs"})),
-            Surrounding::Tabs
-        );
-        assert_eq!(
-            surrounding(&json!({"what": "read_page", "asked": {"picture": true}})),
-            Surrounding::Page(PageAsk {
-                part: 1,
-                picture: true,
-                ..PageAsk::default()
-            })
-        );
-        let ran = json!({"do": "run", "text": "npm run dev", "folder": "app"});
-        assert_eq!(
-            surrounding(&json!({"what": "use_terminal", "asked": ran})),
-            Surrounding::Terminal(TerminalAsk {
-                what: "run".to_owned(),
-                text: "npm run dev".to_owned(),
-                folder: Some("app".to_owned()),
-                ..TerminalAsk::default()
-            })
-        );
-        let typed = json!({"page": 4, "do": "type", "at": 9, "text": "Plum", "enter": true});
-        assert_eq!(
-            surrounding(&json!({"what": "use_page", "asked": typed})),
-            Surrounding::Page(PageAsk {
-                page: Some(4),
-                part: 1,
-                picture: false,
-                act: Some(PageAct {
-                    what: "type".to_owned(),
-                    at: Some(9),
-                    text: Some("Plum".to_owned()),
-                    enter: true,
-                }),
-            })
-        );
-        assert_eq!(
-            surrounding(&json!({"what": "problems"})),
-            Surrounding::Problems(None)
-        );
-        assert_eq!(
-            surrounding(&json!({"what": "problems", "file": "gate.rs"})),
-            Surrounding::Problems(Some("gate.rs".to_owned()))
-        );
     }
 
     #[test]

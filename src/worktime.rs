@@ -102,7 +102,7 @@ pub fn local_day(ms: u64) -> i64 {
     day_of(year, month, day)
 }
 
-fn day_of(year: i64, month: i64, day: i64) -> i64 {
+pub fn day_of(year: i64, month: i64, day: i64) -> i64 {
     let year = year - i64::from(month <= 2);
     let era = year.div_euclid(400);
     let of_era = year.rem_euclid(400);

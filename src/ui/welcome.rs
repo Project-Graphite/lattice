@@ -16,7 +16,7 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{Disableable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const LOOKS_AGAIN: Duration = Duration::from_secs(2);
@@ -218,7 +218,7 @@ impl Welcome {
                     this.hub.update(cx, |hub, cx| hub.look_for_agents(cx));
                     cx.notify();
                 }
-                TerminalEvent::OpenUrl(url) => cx.open_url(url),
+                TerminalEvent::OpenUrl(url) if !Path::new(url).is_absolute() => cx.open_url(url),
                 _ => {}
             }),
             _looking: cx.spawn(async move |this, cx| {

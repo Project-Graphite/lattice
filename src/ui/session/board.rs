@@ -1,11 +1,11 @@
 use super::SessionTab;
 use super::entries::written;
+use super::figures::{chart, progress};
 use crate::board::{self, Board, Card, Kept, Part, Standing};
 use crate::diagrams::{Drawn, Look, drawn};
 use crate::direct::Command;
 use crate::theme::{corner, ink};
 use crate::ui::controls::{columns, scroll_bar};
-use crate::ui::links::open_link;
 use crate::ui::motion::glow;
 use crate::ui::parts::{HubExt, Pressed, headline, quiet, spawn_then};
 use crate::ui::{ago, heading, icon, now_ms, tool};
@@ -33,8 +33,9 @@ impl Render for Edge {
 }
 
 pub struct BoardView {
-    tab: WeakEntity<SessionTab>,
-    kept: Kept,
+    pub(super) tab: WeakEntity<SessionTab>,
+    pub(super) kept: Kept,
+    pub(super) follows: Option<Task<()>>,
     before: Option<(Board, Instant)>,
     pictures: HashMap<String, (Look, Option<Arc<Drawn>>)>,
     drawing: Option<Task<()>>,
@@ -52,20 +53,28 @@ fn let_go(pictures: impl IntoIterator<Item = (Look, Option<Arc<Drawn>>)>, cx: &m
 
 impl BoardView {
     fn new(tab: WeakEntity<SessionTab>, kept: Kept, cx: &mut Context<Self>) -> Self {
-        Self {
+        let mut view = Self {
             _closing: cx.on_release(|this, cx| {
                 let_go(this.pictures.drain().map(|(_, picture)| picture), cx);
             }),
             tab,
             kept,
+            follows: None,
             before: None,
             pictures: HashMap::new(),
             drawing: None,
             scroll: ScrollHandle::new(),
-        }
+        };
+        view.follow(cx);
+        view
     }
 
     fn take(&mut self, kept: Kept, cx: &mut Context<Self>) {
+        self.change(kept, cx);
+        self.follow(cx);
+    }
+
+    pub(super) fn change(&mut self, kept: Kept, cx: &mut Context<Self>) {
         let old = std::mem::replace(&mut self.kept, kept).board;
         self.before = Some((old, cx.background_executor().now()));
         let board = &self.kept.board;
@@ -119,7 +128,9 @@ impl BoardView {
             .selectable(true)
             .on_link_click(move |link, _, _, cx| {
                 tab.update(cx, |tab, cx| {
-                    tab.hub.open(open_link(link, tab.cwd.as_deref()), cx);
+                    if !tab.open_from_board(link, cx) {
+                        tab.follow_link(link, cx);
+                    }
                 })
                 .ok();
             })
@@ -283,7 +294,10 @@ impl BoardView {
     }
 
     fn part(&self, at: usize, part: &Part, window: &Window, cx: &App) -> Div {
-        let has_words = part.text.is_some() || part.diagram.is_some();
+        let has_words = part.text.is_some()
+            || part.diagram.is_some()
+            || part.chart.is_some()
+            || !part.progress.is_empty();
         v_flex()
             .relative()
             .gap_3()
@@ -297,6 +311,10 @@ impl BoardView {
                     .as_ref()
                     .and_then(|source| self.diagram(at, source, cx)),
             )
+            .when(!part.progress.is_empty(), |this| {
+                this.child(progress(&part.progress, cx))
+            })
+            .children(part.chart.as_ref().map(|drawn| chart(drawn, cx)))
             .children(
                 has_words
                     .then(|| self.glows(|before| before.has_words(part), window, cx))
@@ -387,7 +405,7 @@ impl SessionTab {
         let session = said["session"].as_str().unwrap_or_default();
         let answer = board::answer(said, &data, session, now_ms());
         let kept = Kept::of(&data, session);
-        let is_new = said["action"] == "show" && answer.is_ok();
+        let is_new = (said["action"] == "show" || said["action"] == "change") && answer.is_ok();
         let diagrams = kept.iter().filter(|_| is_new);
         let diagrams = diagrams.flat_map(|kept| kept.board.diagrams().cloned());
         let diagrams = diagrams.collect::<Vec<_>>();
@@ -537,11 +555,9 @@ impl SessionTab {
                 .border_l_1()
                 .border_color(ink.outline)
                 .bg(ink.surface)
+                .max_w(relative(0.5))
                 .map(|this| match &board {
-                    Some(_) => this
-                        .w(px(width))
-                        .max_w(relative(0.5))
-                        .child(deferred(edge())),
+                    Some(_) => this.w(px(width)).child(deferred(edge())),
                     None => this.w(px(300.)),
                 })
                 .children(board.map(|board| div().flex_1().min_h_0().child(board)))
