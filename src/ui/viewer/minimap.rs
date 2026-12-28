@@ -234,6 +234,13 @@ impl FileTab {
         }
     }
 
+    pub(super) fn minimap_width(&self) -> Pixels {
+        let is_shown = self
+            .code()
+            .is_some_and(|code| !code.minimap.lines.is_empty());
+        px(if is_shown { WIDTH } else { 0. })
+    }
+
     pub(super) fn minimap(&self, code: &Code, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if code.minimap.lines.is_empty() {
             return None;

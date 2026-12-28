@@ -1,6 +1,7 @@
 mod agent;
 mod bars;
 mod extensions;
+mod finding;
 mod input;
 mod pages;
 mod tools;
@@ -11,9 +12,10 @@ use super::web_state::{Browsing, browsing};
 use super::{Hub, Open, agent_icon, empty, icon, tool};
 use crate::agents::Agent;
 use crate::browsers::{Saved, encoded, host, is_local};
-use crate::engine;
+use crate::engine::{self, Tally};
 use crate::frame::Frame;
 use crate::mailbox::Mailbox;
+use crate::terminal::Find;
 use crate::theme::ink;
 use agent::Guests;
 pub use agent::{Guest, Told, address};
@@ -98,6 +100,9 @@ enum Said {
     Icon(String),
     Key(String),
     Moved,
+    Tally(Tally),
+    Selected(String),
+    Covered(String),
     Tools,
     Inspect((i32, i32)),
     ToolsReady,
@@ -109,12 +114,6 @@ pub enum WebEvent {
     Changed,
     Key(String),
     Window(String),
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Strip {
-    OpenIn,
-    Find,
 }
 
 enum Download {
@@ -130,7 +129,8 @@ pub struct WebTab {
     tools_share: f32,
     extension_share: f32,
     address: Entity<InputState>,
-    find: Entity<InputState>,
+    search: Option<finding::Search>,
+    hole: finding::Hole,
     pub url: String,
     pub browsed: bool,
     loaded: bool,
@@ -141,7 +141,7 @@ pub struct WebTab {
     problem: Option<String>,
     zoom: f64,
     shown: bool,
-    strip: Option<Strip>,
+    opens_elsewhere: bool,
     suggestions: Option<(Vec<Saved>, Option<usize>)>,
     download: Option<Download>,
     downloads: usize,
@@ -149,7 +149,7 @@ pub struct WebTab {
     guests: Guests,
     said: Mailbox<Said>,
     _listening: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<WebEvent> for WebTab {}
@@ -187,7 +187,6 @@ impl WebTab {
                     url.clone()
                 })
         });
-        let find = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
         let browsing = browsing(&hub, cx);
         let said = Mailbox::new();
         let inbox: Mailbox<Said> = said.clone();
@@ -201,11 +200,6 @@ impl WebTab {
                     }
                     InputEvent::Change => this.suggest(window, cx),
                     InputEvent::Blur => this.stop_suggesting(cx),
-                }),
-                cx.subscribe_in(&find, window, |this, _, event, _, cx| {
-                    if let InputEvent::PressEnter { .. } = event {
-                        this.find(false, cx);
-                    }
                 }),
                 cx.observe(&browsing, |this, _, cx| {
                     this.extend(cx);
@@ -233,7 +227,8 @@ impl WebTab {
             tools_share: tools::SHARE,
             extension_share: extensions::SHARE,
             address,
-            find,
+            search: None,
+            hole: finding::Hole::default(),
             url,
             browsed: false,
             loaded: false,
@@ -244,7 +239,7 @@ impl WebTab {
             problem: None,
             zoom: 1.,
             shown: false,
-            strip: None,
+            opens_elsewhere: false,
             suggestions: None,
             download: None,
             downloads: 0,
@@ -289,6 +284,7 @@ impl WebTab {
                     self.with_view(cx, |view| view.raw().set_background_color(PAPER));
                 }
                 self.arrive(url, window, cx);
+                self.look(cx);
                 if !self.private {
                     let (url, title) = (self.url.clone(), self.title());
                     self.browsing
@@ -330,6 +326,9 @@ impl WebTab {
                         .update(cx, |browsing, cx| browsing.want_icon(&page, address, cx));
                 }
             }
+            Said::Tally(told) => return self.counted(told, cx),
+            Said::Selected(text) => return self.selected(&text, window, cx),
+            Said::Covered(until) => return self.uncover(&until, cx),
             Said::Tools => self.toggle_tools(window, cx),
             Said::Inspect(at) => self.inspect(at, window, cx),
             Said::ToolsReady => {
@@ -348,6 +347,8 @@ impl WebTab {
                 if key == "address" {
                     self.release(cx);
                     self.ask(window, cx);
+                } else if key == "find" {
+                    self.open_find(window, cx);
                 }
                 cx.emit(WebEvent::Key(key));
             }
@@ -565,11 +566,6 @@ impl WebTab {
         self.with_view(cx, |view| view.set_zoom(zoom));
         cx.notify();
     }
-
-    fn show_strip(&mut self, strip: Strip, cx: &mut Context<Self>) {
-        self.strip = (self.strip != Some(strip)).then_some(strip);
-        cx.notify();
-    }
 }
 
 fn destination(text: &str) -> String {
@@ -596,6 +592,8 @@ impl Render for WebTab {
         let ink = ink(cx);
         let loading = self.loading;
         v_flex()
+            .key_context("WebTab")
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
             .size_full()
             .child(
                 h_flex()
@@ -686,18 +684,18 @@ impl Render for WebTab {
                     })
                     .child(
                         tool("web-out", IconName::ExternalLink, "Open in another browser")
-                            .selected(self.strip == Some(Strip::OpenIn))
+                            .selected(self.opens_elsewhere)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_strip(Strip::OpenIn, cx);
+                                this.opens_elsewhere = !this.opens_elsewhere;
+                                cx.notify();
                             })),
                     )
                     .children(self.extensions_menu(cx))
                     .child(self.page_menu(cx)),
             )
-            .children(self.strip.map(|strip| match strip {
-                Strip::OpenIn => self.open_in_strip(cx),
-                Strip::Find => self.find_strip(cx),
-            }))
+            .when(self.opens_elsewhere, |this| {
+                this.child(self.open_in_strip(cx))
+            })
             .map(|this| {
                 if let Some(problem) = &self.problem {
                     this.child(empty(
@@ -713,7 +711,8 @@ impl Render for WebTab {
                         |(at, saved)| self.row("suggestion", at, saved, *picked == Some(at), cx),
                     )))
                 } else if let Some(view) = &self.view {
-                    this.child(self.with_beside(page(view, cx), window, cx))
+                    let found = self.with_find(page(view, cx), view, cx);
+                    this.child(self.with_beside(found, window, cx))
                 } else if self.url == START {
                     this.child(self.start_page(cx))
                 } else {

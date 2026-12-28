@@ -100,6 +100,7 @@ use crate::panes::{Rect, Side, Tree};
 use crate::scopes::lead;
 use crate::settings::{SavedPane, SavedTab, Shared, WindowPlace};
 use crate::shared_mods::Part;
+use crate::terminal::Find;
 use crate::theme::{self, ink};
 use crate::versions::RESTART;
 use gpui_kit::assets::IconName;
@@ -3815,6 +3816,14 @@ impl Workspace {
                     this.hand_tab(id, target, None, window, cx);
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &Find, window, cx| match this.active_view() {
+                    Some(View::Web(view) | View::Strata(view)) => {
+                        view.update(cx, |view, cx| view.open_find(window, cx));
+                    }
+                    _ => cx.propagate(),
+                }),
+            )
             .on_action(cx.listener(|this, go: &GoToTab, window, cx| {
                 this.go_to(go.0, window, cx);
             }))

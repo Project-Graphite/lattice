@@ -28,4 +28,9 @@
     },
     true,
   );
+  addEventListener("keydown", (event) => {
+    if (!event.isTrusted || event.defaultPrevented || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || event.key.toLowerCase() !== "f") return;
+    event.preventDefault();
+    say("find");
+  });
 })();

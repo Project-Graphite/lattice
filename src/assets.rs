@@ -155,7 +155,8 @@ icon_assets!(
         Volume1,
         Volume2,
         VolumeX,
-        Wifi
+        Wifi,
+        SquareDashedText
     ]
 );
 

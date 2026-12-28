@@ -1,8 +1,10 @@
 mod extensions;
+mod finding;
 mod tools;
 mod watch;
 
 pub use extensions::extend;
+pub use finding::{FINDS_WORDS, Finding, Tally, cut};
 pub use tools::{Tools, on_inspect, on_tools_key, perform, run, shoot, target};
 pub use watch::Watch;
 

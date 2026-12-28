@@ -1,4 +1,4 @@
-use super::{Download, START, Strip, WebTab};
+use super::{Download, START, WebTab};
 use crate::browsers::is_web;
 use crate::engine::{self, TAKES_PICTURES};
 use crate::theme::ink;
@@ -7,7 +7,6 @@ use crate::ui::parts::{HubExt, entry, one_line};
 use crate::ui::{Open, icon, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -73,19 +72,11 @@ impl WebTab {
                     .child(labelled(&target))
                     .disabled(!is_web(&url))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.strip = None;
+                        this.opens_elsewhere = false;
                         this.hub.update(cx, |hub, cx| hub.open_in(&links, &url, cx));
                         cx.notify();
                     }))
             }))
-    }
-
-    pub(super) fn find(&mut self, back: bool, cx: &mut Context<Self>) {
-        let script = format!(
-            "window.find({}, false, {back}, true)",
-            serde_json::Value::String(self.find.read(cx).value().to_string())
-        );
-        self.with_view(cx, |view| view.raw().evaluate_script(&script));
     }
 
     fn screenshot(&mut self, cx: &mut Context<Self>) {
@@ -105,35 +96,6 @@ impl WebTab {
         });
     }
 
-    pub(super) fn find_strip(&self, cx: &mut Context<Self>) -> Div {
-        bar(cx)
-            .border_b_1()
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.show_strip(Strip::Find, cx);
-                }
-            }))
-            .child(
-                div()
-                    .w(px(280.))
-                    .child(Input::new(&self.find).small().text_size(px(12.5))),
-            )
-            .child(
-                tool("find-previous", IconName::ChevronUp, "Previous match")
-                    .on_click(cx.listener(|this, _, _, cx| this.find(true, cx))),
-            )
-            .child(
-                tool("find-next", IconName::ChevronDown, "Next match")
-                    .on_click(cx.listener(|this, _, _, cx| this.find(false, cx))),
-            )
-            .child(div().flex_1())
-            .child(
-                tool("find-close", IconName::X, "Close")
-                    .on_click(cx.listener(|this, _, _, cx| this.show_strip(Strip::Find, cx))),
-            )
-    }
-
     pub(super) fn page_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity();
         tool("web-more", IconName::EllipsisVertical, "Page tools").dropdown_menu_with_anchor(
@@ -149,14 +111,7 @@ impl WebTab {
                         &this,
                         "Find in page",
                         IconName::Search,
-                        |this, window, cx| {
-                            this.strip = Some(Strip::Find);
-                            this.find.update(cx, |find, cx| {
-                                find.focus(window, cx);
-                                find.select_all(window, cx);
-                            });
-                            cx.notify();
-                        },
+                        |this, window, cx| this.open_find(window, cx),
                     )
                     .disabled(blank),
                 )
