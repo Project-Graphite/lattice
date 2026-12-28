@@ -1,7 +1,7 @@
 use super::Hub;
 use crate::councils::{self, Councils};
 use crate::live::{Activity, LiveSession};
-use crate::mods::{self, Gathering, Table};
+use crate::mods::{self, Failure, Gathering, Table};
 use crate::scopes::Sight;
 use gpui_kit::*;
 use std::collections::HashSet;
@@ -19,8 +19,25 @@ pub struct Called {
 pub struct Gathered {
     own: PathBuf,
     pub table: Table,
-    pub found: Result<Vec<Gathering>, String>,
+    pub found: Vec<Gathering>,
+    pub failure: Option<Failure>,
     _running: Task<()>,
+}
+
+impl Gathered {
+    fn takes(&mut self, found: Result<Vec<Gathering>, Failure>) -> bool {
+        let (found, failure) = match found {
+            Ok(found) => (Some(found), None),
+            Err(failure) => (None, Some(failure)),
+        };
+        let found = found.filter(|found| self.found != *found);
+        let changed = found.is_some() || self.failure != failure;
+        self.failure = failure;
+        if let Some(found) = found {
+            self.found = found;
+        }
+        changed
+    }
 }
 
 impl Hub {
@@ -41,7 +58,8 @@ impl Hub {
                     _running: gather(at, own.clone(), table.clone(), false, cx),
                     own,
                     table,
-                    found: Ok(Vec::new()),
+                    found: Vec::new(),
+                    failure: None,
                 })
                 .collect();
         }
@@ -64,11 +82,8 @@ impl Hub {
     }
 
     pub fn gatherings<'a>(&'a self, sight: Sight<'a>) -> impl Iterator<Item = &'a Gathering> {
-        let given = self
-            .gathered
-            .iter()
-            .filter_map(|one| one.found.as_ref().ok());
-        once_each(given.flatten(), self.called.councils.gatherings()).filter(move |gathering| {
+        let given = self.gathered.iter().flat_map(|one| &one.found);
+        once_each(given, self.called.councils.gatherings()).filter(move |gathering| {
             gathering.sitters().next().is_some_and(|first| {
                 let id = first.session.as_deref().unwrap_or_default();
                 sight.has(id, self.cwd_of(id).or(first.folder.as_deref()))
@@ -136,25 +151,21 @@ fn gather(
                 let sit = this
                     .gathered
                     .get(at)
-                    .is_some_and(|one| one.found.iter().flatten().any(|gathering| !gathering.over));
+                    .is_some_and(|one| one.found.iter().any(|gathering| !gathering.over));
                 this.looks_for_guests(sit, cx)
             }) else {
                 break;
             };
             if asked || wanted {
                 asked = false;
-                let (run, own, table) = (table.run.clone(), own.clone(), table.clone());
+                let (own, table) = (own.clone(), table.clone());
                 let found = cx
-                    .background_spawn(async move {
-                        mods::run_quietly(&run, &own)
-                            .and_then(|output| mods::gatherings(&output, &table))
-                    })
+                    .background_spawn(async move { mods::seated(&table, &own) })
                     .await;
                 let kept = this.update(cx, |this, cx| {
                     if let Some(one) = this.gathered.get_mut(at)
-                        && one.found != found
+                        && one.takes(found)
                     {
-                        one.found = found;
                         cx.notify();
                     }
                 });
@@ -174,8 +185,41 @@ fn gather(
 
 #[cfg(test)]
 mod tests {
-    use super::once_each;
-    use crate::mods::{Gathering, Sitter};
+    use super::{Gathered, once_each};
+    use crate::mods::{Failure, Gathering, Run, Sitter, Table};
+    use gpui_kit::Task;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_run_that_fails_leaves_everyone_seated() {
+        let council = Gathering {
+            title: "Reviews".to_owned(),
+            head: None,
+            guests: Vec::new(),
+            over: false,
+        };
+        let mut one = Gathered {
+            own: PathBuf::new(),
+            table: Table {
+                title: "Reviews".to_owned(),
+                run: Run::default(),
+                every: None,
+            },
+            found: Vec::new(),
+            failure: None,
+            _running: Task::ready(()),
+        };
+        let failure = Failure::from("The gate is stuck".to_owned());
+        assert!(one.takes(Ok(vec![council.clone()])));
+        assert!(one.takes(Err(failure.clone())));
+        assert!(!one.takes(Err(failure.clone())));
+        assert_eq!(
+            (&one.found[..], &one.failure),
+            (&[council.clone()][..], &Some(failure))
+        );
+        assert!(one.takes(Ok(vec![council])));
+        assert_eq!(one.failure, None);
+    }
 
     #[test]
     fn a_council_a_mod_seats_is_not_seated_twice() {

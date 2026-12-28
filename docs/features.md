@@ -145,8 +145,8 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - **Themes.** Choose from nine colour themes, each with a dark and a light version, including true black for OLED screens. Or make your own from a background and an accent.
 - **Details.** Set the accent, message colours, corners, spacing, code font, icons and zoom.
 - **Motion.** Choose Off, Calm, Default or Lively. When your system requests reduced motion, Lattice disables animations.
-- **Round table.** Your agents appear as characters who type while they work, raise a hand when they need you and doze when idle. Click one to open its session. Agents that another session started sit together as a council. A [mod](mods.md#tables-who-sits-together) can add tables of its own.
-- **Companions.** Under **Settings > Look**, let agents, bears, pups or cats walk along the bottom of the window, one for each running session. Off by default.
+- **Round table.** Your agents appear as characters who type while they work, raise a hand when they need you and doze when idle. Click one to open its session, stroke it or throw it. Click the toy to switch between a paper ball, a paper plane, a rubber ball and a balloon. Set the table in a plain room, a library, a garden or space. Agents that another session started sit together as a council: the task crosses the table to them, their pages pile up while they work, and each answer goes to the lead's shelf as a book. A [mod](mods.md#tables-who-sits-together) can add tables of its own.
+- **Companions.** Under **Settings > Look**, let agents, bears, pups, cats, foxes, bunnies or penguins walk along the bottom of the window, one for each running session. Stroke them, throw them, give them a treat or throw the ball. Off by default.
 
 ## Mods
 
