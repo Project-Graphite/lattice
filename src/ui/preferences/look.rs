@@ -4,6 +4,7 @@ use crate::settings::{
     WorkingMark,
 };
 use crate::system;
+use crate::tall::WindowLayout;
 use crate::theme::{self, Ink, corner, corner_of, ink};
 use crate::ui::controls::{PICTURE, choice, pictured, sections, small_window};
 use crate::ui::motion::{glide_as, working_as};
@@ -505,6 +506,13 @@ impl LookSettings {
                 |now| &mut now.compact,
                 cx,
             )))
+            .child(
+                setting("Window layout").child(self.hub.choice(
+                    &WindowLayout::CHOICES,
+                    |now| &mut now.layout,
+                    cx,
+                )),
+            )
             .child(
                 self.hub
                     .sizes("Zoom", format!("{}%", settings.zoom), Settings::zoom_by, cx),

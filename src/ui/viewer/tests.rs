@@ -488,7 +488,9 @@ fn a_new_file_is_undone_only_as_it_was_seen(cx: &mut TestAppContext) {
     assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
 
     fs::write(&path, written).unwrap();
-    until(&mut opened, &|file, _| parts(file) == [(0, 2)]);
+    until(&mut opened, &|file, cx| {
+        file.text_looked_at(cx).is_some() && parts(file) == [(0, 2)]
+    });
     let seen = file.read_with(opened.cx, |file, cx| file.text_looked_at(cx));
     opened.cx.simulate_input("my ");
     file.update(opened.cx, |file, cx| {

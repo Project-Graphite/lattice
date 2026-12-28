@@ -9,6 +9,7 @@ use crate::files;
 use crate::groups::Groups;
 use crate::panes::Tree;
 use crate::shared_mods::KeptText;
+use crate::tall::WindowLayout;
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -547,6 +548,7 @@ pub struct Settings {
     pub corners: Corners,
     pub icons: Icons,
     pub compact: bool,
+    pub layout: WindowLayout,
     pub code_font: Option<String>,
     pub motion: Motion,
     pub working_mark: WorkingMark,
@@ -640,6 +642,7 @@ impl Default for Settings {
             corners: Corners::Usual,
             icons: Icons::Lucide,
             compact: false,
+            layout: WindowLayout::Automatic,
             code_font: None,
             motion: Motion::Usual,
             working_mark: WorkingMark::Lap,
@@ -820,6 +823,7 @@ pub struct State {
     pub kept: BTreeMap<String, Kept>,
     pub split_diffs: bool,
     pub board_width: Option<f32>,
+    pub board_height: Option<f32>,
     pub prompt_picks: BTreeMap<String, Picks>,
     pub drafts: BTreeMap<String, String>,
     pub names: BTreeMap<String, Named>,

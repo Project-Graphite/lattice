@@ -101,6 +101,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Corners: round rounded sharp square radius",
             "Side bar icons: material lucide google symbols rail set style",
             "Spacing: compact density tight space rows",
+            "Window layout: tall wide portrait landscape vertical upright narrow orientation monitor",
             "Zoom: size scale bigger smaller interface",
             "Companions: company pets bears dogs cats characters walking animals strip fun",
         ],

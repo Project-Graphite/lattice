@@ -21,7 +21,13 @@ use std::time::Instant;
 
 const WIDTH: f32 = 340.;
 const LEAST: f32 = 220.;
+const HEIGHT: f32 = 340.;
+const LOWEST: f32 = 140.;
 const TEXT: f32 = 12.5;
+
+pub(super) fn is_squat(size: Size<Pixels>) -> bool {
+    size.height < px(800.) && size.width >= px(2. * WIDTH)
+}
 
 #[derive(Clone)]
 pub(super) struct Edge(EntityId);
@@ -482,25 +488,36 @@ impl SessionTab {
         )
     }
 
+    pub(super) fn lies_over(&self, window: &Window, cx: &App) -> bool {
+        self.hub.read(cx).is_tall(window) && !self.is_squat.get()
+    }
+
     pub(super) fn pull_edge(
         &mut self,
         event: &DragMoveEvent<Edge>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if event.drag(cx).0 != cx.entity_id() {
             return;
         }
         let row = event.bounds;
-        let width = f32::from(row.right() - event.event.position.x);
-        let width = width.min(f32::from(row.size.width) / 2.).max(LEAST);
-        self.hub
-            .update(cx, |hub, _| hub.state.board_width = Some(width));
+        if self.lies_over(window, cx) {
+            let height = f32::from(event.event.position.y - row.top());
+            let height = height.min(f32::from(row.size.height) / 2.).max(LOWEST);
+            self.hub
+                .update(cx, |hub, _| hub.state.board_height = Some(height));
+        } else {
+            let width = f32::from(row.right() - event.event.position.x);
+            let width = width.min(f32::from(row.size.width) / 2.).max(LEAST);
+            self.hub
+                .update(cx, |hub, _| hub.state.board_width = Some(width));
+        }
         self.pulls_edge = true;
         cx.notify();
     }
 
-    pub(super) fn side(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn side(&mut self, is_over: bool, cx: &mut Context<Self>) -> Option<Div> {
         if self.pulls_edge && !cx.has_active_drag() {
             self.pulls_edge = false;
             let hub = self.hub.clone();
@@ -519,54 +536,79 @@ impl SessionTab {
                 .group("board-edge")
                 .absolute()
                 .occlude()
-                .top_0()
-                .bottom_0()
-                .left(px(-4.))
-                .w(px(7.))
                 .flex()
                 .justify_center()
-                .cursor_col_resize()
+                .map(|this| match is_over {
+                    true => this.left_0().right_0().bottom(px(-4.)).h(px(7.)),
+                    false => this.top_0().bottom_0().left(px(-4.)).w(px(7.)),
+                })
+                .map(|this| match is_over {
+                    true => this.flex_col().cursor_row_resize(),
+                    false => this.cursor_col_resize(),
+                })
                 .child(
                     div()
-                        .w(px(2.))
-                        .h_full()
+                        .map(|this| match is_over {
+                            true => this.h(px(2.)).w_full(),
+                            false => this.w(px(2.)).h_full(),
+                        })
                         .group_hover("board-edge", |style| style.bg(ink.muted)),
                 )
                 .on_drag(Edge(cx.entity_id()), |edge, _, _, cx| {
                     cx.new(|_| edge.clone())
                 })
-                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     if event.click_count() == 2 {
                         this.hub.update(cx, |hub, cx| {
-                            hub.state.board_width = None;
+                            if is_over {
+                                hub.state.board_height = None;
+                            } else {
+                                hub.state.board_width = None;
+                            }
                             hub.save_state(cx);
                         });
                         cx.notify();
                     }
                 }))
         };
-        let width = self.hub.read(cx).state.board_width.unwrap_or(WIDTH);
+        let state = &self.hub.read(cx).state;
+        let width = state.board_width.unwrap_or(WIDTH);
+        let height = state.board_height.unwrap_or(HEIGHT);
         let is_shared = board.is_some() && details.is_some();
         Some(
-            v_flex()
+            div()
                 .relative()
-                .h_full()
+                .flex()
                 .flex_shrink_0()
-                .border_l_1()
                 .border_color(ink.outline)
                 .bg(ink.surface)
-                .max_w(relative(0.5))
+                .map(|this| match is_over {
+                    true => this
+                        .w_full()
+                        .h(px(height))
+                        .max_h(relative(0.5))
+                        .border_b_1(),
+                    false => this.flex_col().h_full().max_w(relative(0.5)).border_l_1(),
+                })
                 .map(|this| match &board {
+                    _ if is_over => this.child(deferred(edge())),
                     Some(_) => this.w(px(width)).child(deferred(edge())),
                     None => this.w(px(300.)),
                 })
-                .children(board.map(|board| div().flex_1().min_h_0().child(board)))
+                .children(board.map(|board| div().flex_1().min_w_0().min_h_0().child(board)))
                 .children(details.map(|details| {
                     div()
-                        .flex_1()
                         .min_h_0()
+                        .map(|this| match is_over && is_shared {
+                            true => this.w(px(300.)).flex_shrink_0(),
+                            false => this.flex_1().min_w_0(),
+                        })
                         .when(is_shared, |this| {
-                            this.border_t_1().border_color(ink.outline)
+                            match is_over {
+                                true => this.border_l_1(),
+                                false => this.border_t_1(),
+                            }
+                            .border_color(ink.outline)
                         })
                         .child(details)
                 })),
@@ -782,6 +824,45 @@ mod tests {
         assert_eq!(drag(WIDTH, 300., &mut told), 300.);
         assert_eq!(drag(300., 60., &mut told), LEAST);
         assert_eq!(drag(LEAST, whole - 20., &mut told), whole / 2.);
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn in_a_tall_window_a_board_lies_over_the_conversation(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-over", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        asks(&wire, &mut told, shown("doing"));
+        told.cx.simulate_resize(size(px(800.), px(1_600.)));
+        told.cx.run_until_parked();
+        let kept = |told: &mut Told| {
+            told.hub.read_with(told.cx, |hub, _| {
+                (hub.state.board_height, hub.state.board_width)
+            })
+        };
+        let drag = |from: f32, to: f32, told: &mut Told| {
+            let (left, none) = (MouseButton::Left, Modifiers::none());
+            let at = |y: f32| point(px(400.), px(y));
+            told.cx.simulate_mouse_move(at(from), None, none);
+            told.cx.simulate_mouse_down(at(from), left, none);
+            for y in [from + (to - from) / 2., to, to] {
+                told.cx.simulate_mouse_move(at(y), left, none);
+            }
+            told.cx.simulate_mouse_up(at(to), left, none);
+            told.cx.run_until_parked();
+        };
+        let edge = (300..900).step_by(3).find(|&y| {
+            drag(y as f32, y as f32 + 60., &mut told);
+            kept(&mut told).0.is_some()
+        });
+        let edge = edge.expect("the board has an edge to drag") as f32;
+        let (height, width) = kept(&mut told);
+        assert!((height.unwrap() - HEIGHT - 60.).abs() < 6., "{height:?}");
+        assert_eq!(width, None);
+        drag(edge + 60., 1_590., &mut told);
+        let most = kept(&mut told).0.unwrap();
+        assert!(most < 800., "{most}");
         drop(wire);
         told.end();
     }

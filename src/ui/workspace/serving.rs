@@ -3,7 +3,6 @@ use super::{View, Workspace};
 use crate::board::Standing;
 use crate::direct::{Surrounding, TerminalAsk};
 use crate::git;
-use crate::panes::Side;
 use crate::terminal::Terminal;
 use crate::ui::Open;
 use crate::ui::session::SessionTab;
@@ -189,10 +188,11 @@ impl Workspace {
             return Ok(BEHIND);
         };
         if pane == home {
+            let side = self.next_side(cx);
             let other = self.order().into_iter().find(|&other| other != home);
             pane = match other {
                 Some(other) => other,
-                None if self.room(home, Side::Right, cx) => self.add_pane(home, Side::Right),
+                None if self.room(home, side, cx) => self.add_pane(home, side),
                 None => return Ok(BEHIND),
             };
         }

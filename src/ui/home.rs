@@ -294,7 +294,7 @@ impl Home {
             .into_any_element()
     }
 
-    fn recent(&self, idle: Vec<LiveSession>, cx: &mut Context<Self>) -> Div {
+    fn recent(&self, idle: Vec<LiveSession>, most: usize, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let sight = self.desk.read(cx).sight(hub);
@@ -314,7 +314,7 @@ impl Home {
                     && !hub.state.archived.contains(&session.id)
                     && hub.live_session(&session.id).is_none()
             })
-            .take(RECENT)
+            .take(most)
             .cloned()
             .collect::<Vec<_>>();
         let nothing = idle.is_empty() && past.is_empty();
@@ -564,7 +564,13 @@ impl Render for Home {
             .cloned()
             .partition::<Vec<_>, _>(|session| session.activity == Activity::Idle);
         let nothing = idle.is_empty() && sessions.is_empty();
-        let room = f32::from(window.viewport_size().width) - 410.;
+        let is_tall = self.hub.read(cx).is_tall(window);
+        let (beside, most) = if is_tall {
+            (108., 2 * RECENT)
+        } else {
+            (410., RECENT)
+        };
+        let room = f32::from(window.viewport_size().width) - beside;
         let across = ((room / 290.) as usize)
             .clamp(1, 6)
             .min(sessions.len().max(1));
@@ -580,6 +586,7 @@ impl Render for Home {
         let look = self.hub.read(cx).look();
         let shows = |part: &str| !look.hide.iter().any(|hidden| hidden == part);
         let hub = self.hub.read(cx);
+        let has_limits = shows("overview-limits") && !limits.is_empty();
         let recent = shows("overview-recent") && Agent::ALL.iter().any(|agent| hub.on(agent.key()));
         let groups = shows("overview-groups") && hub.on("groups");
         let table = shows("overview-table") && hub.on("table");
@@ -697,19 +704,21 @@ impl Render for Home {
                                 v_flex()
                                     .flex_1()
                                     .min_w(px(300.))
-                                    .when(recent, |this| this.child(self.recent(idle, cx))),
+                                    .when(recent, |this| this.child(self.recent(idle, most, cx))),
                             )
-                            .child(v_flex().w(px(340.)).max_w_full().gap_8().when(
-                                shows("overview-limits") && !limits.is_empty(),
-                                |this| {
-                                    this.child(
-                                        v_flex()
-                                            .gap_4()
-                                            .child(heading("Plan limits", cx))
-                                            .children(limits),
-                                    )
-                                },
-                            )),
+                            .when(!is_tall || has_limits, |this| {
+                                this.child(v_flex().w(px(340.)).max_w_full().gap_8().when(
+                                    has_limits,
+                                    |this| {
+                                        this.child(
+                                            v_flex()
+                                                .gap_4()
+                                                .child(heading("Plan limits", cx))
+                                                .children(limits),
+                                        )
+                                    },
+                                ))
+                            }),
                     )),
             )
     }

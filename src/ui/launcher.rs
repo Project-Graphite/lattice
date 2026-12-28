@@ -21,6 +21,7 @@ const EDGE: f32 = 16.;
 const TILE: f32 = 88.;
 const ROW: f32 = 34.;
 const MOST_ROWS: f32 = 6.;
+const MOST_ROWS_UPRIGHT: f32 = 14.;
 const AROUND: f32 = 420.;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -226,10 +227,17 @@ impl Launcher {
         }
     }
 
-    fn rows(window: &Window) -> f32 {
+    fn rows(&self, window: &Window, cx: &App) -> f32 {
+        let most = if self.hub.read(cx).is_tall(window) {
+            MOST_ROWS_UPRIGHT
+                .min(self.shown.len() as f32)
+                .max(MOST_ROWS)
+        } else {
+            MOST_ROWS
+        };
         ((f32::from(window.viewport_size().height) - AROUND) / ROW)
             .floor()
-            .clamp(2., MOST_ROWS)
+            .clamp(2., most)
     }
 
     fn step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
@@ -241,7 +249,7 @@ impl Launcher {
         let hidden = -f32::from(self.scroll.offset().y);
         self.scroll.set_offset(point(
             px(0.),
-            px(-hidden.clamp((y - ROW * (Self::rows(window) - 1.)).max(0.), y)),
+            px(-hidden.clamp((y - ROW * (self.rows(window, cx) - 1.)).max(0.), y)),
         ));
         cx.notify();
     }
@@ -357,7 +365,7 @@ impl Launcher {
         let rows = rows.collect::<Vec<_>>();
         div()
             .id("places")
-            .h(px(ROW * Self::rows(window)))
+            .h(px(ROW * self.rows(window, cx)))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .child(

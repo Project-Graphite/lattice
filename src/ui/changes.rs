@@ -6,7 +6,7 @@ pub use proposal::{Proposal, Rewritten, open as open_proposal};
 pub use session::review;
 
 use super::asker::About;
-use super::parts::{HubExt, small_button, spawn_then};
+use super::parts::{HubExt, follow_width, small_button, spawn_then};
 use super::remarks::{Remark, Remarks};
 use super::{Hub, HubEvent, Open, empty, tool};
 use crate::files;
@@ -22,11 +22,14 @@ use gpui_kit::component::diff::{
 use gpui_kit::component::{Disableable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+const TWO_SIDES: Pixels = px(880.);
 
 #[derive(Clone, PartialEq)]
 pub enum What {
@@ -57,6 +60,7 @@ pub struct ChangesTab {
     shown: Option<Entity<DiffState>>,
     counts: (usize, usize),
     mode: DiffMode,
+    fits_two: Rc<Cell<bool>>,
     problem: Option<String>,
     conflicted: Option<String>,
     patch: Patch,
@@ -97,6 +101,7 @@ impl ChangesTab {
             } else {
                 DiffMode::Unified
             },
+            fits_two: Rc::new(Cell::new(true)),
             hub,
             root,
             what,
@@ -427,6 +432,15 @@ impl Render for ChangesTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.show_proposal(window, cx);
         let ink = ink(cx);
+        let is_narrow = !self.fits_two.get() && self.hub.read(cx).is_tall(window);
+        let mode = if is_narrow {
+            DiffMode::Unified
+        } else {
+            self.mode
+        };
+        if let Some(shown) = &self.shown {
+            shown.update(cx, |state, cx| state.set_mode(mode, cx));
+        }
         let (title, detail) = match &self.what {
             What::File { file, staged } => (
                 file.path.clone(),
@@ -476,8 +490,7 @@ impl Render for ChangesTab {
             What::Commit { .. } | What::Stash { .. } | What::Session(_) | What::Proposal(_) => None,
             What::Compare { right, .. } => Some(right.clone()),
         };
-        v_flex()
-            .size_full()
+        follow_width(v_flex().size_full(), TWO_SIDES, &self.fits_two, cx)
             .child(
                 h_flex()
                     .h(px(38.))
@@ -542,14 +555,14 @@ impl Render for ChangesTab {
                     .child(
                         tool(
                             "diff-mode",
-                            if self.mode == DiffMode::Unified {
+                            if mode == DiffMode::Unified {
                                 IconName::Columns2
                             } else {
                                 IconName::Rows2
                             },
                             "Switch between side-by-side and inline views",
                         )
-                        .disabled(is_typing)
+                        .disabled(is_typing || is_narrow)
                         .on_click(cx.listener(|this, _, _, cx| this.turn(cx))),
                     )
                     .when_some(file, |this, file| {

@@ -1897,7 +1897,7 @@ pub(super) mod tests {
     use crate::ui::changes::{ChangesTab, What};
     use crate::ui::composer::{Adding, Beside};
     use crate::ui::remarks::{At, Remark};
-    use crate::ui::requests::tests::proposal_on;
+    use crate::ui::requests::tests::{choose_always, proposal_on, shows_what_it_asks};
     use crate::ui::saying::tests::{echoing, live};
     use crate::ui::session::READ_OUT_FOR;
     use crate::ui::session::entries::Row;
@@ -2501,6 +2501,61 @@ pub(super) mod tests {
             offers: serde_json::Value::Null,
             kept: None,
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_request_leaves_room_for_the_box_and_keeps_its_buttons(cx: &mut TestAppContext) {
+        let mut told = Told::new("low-pane", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready, Event::Began]);
+        let sizes = [(716., 300.), (716., 344.), (1316., 344.), (716., 1400.)];
+        let lines = [1, 200];
+        let cases = sizes
+            .into_iter()
+            .flat_map(|size| lines.map(|count| (size, count)));
+        for (at, ((width, height), count)) in cases.enumerate() {
+            let what = format!("{width}x{height}, {count}");
+            told.cx.simulate_resize(size(px(width), px(height)));
+            let mut asked = asks_to_run(&at.to_string());
+            asked.why = Some("The tests have to pass first".to_owned());
+            asked.input = json!({"command": "cargo test\n".repeat(count)});
+            wire.say(&mut told, [Event::Asks(asked)]);
+            let is_box = |y: f32, told: &mut Told| {
+                let at = point(px(width / 2.), px(y));
+                wire.tab
+                    .read_with(told.cx, |tab, cx| tab.composer.read(cx).is_at(at))
+            };
+            let mut rows = (0..height as u32).map(|y| y as f32);
+            let top = rows.find(|&y| is_box(y, &mut told)).expect(&what);
+            let end = rows.find(|&y| !is_box(y, &mut told)).expect(&what);
+            assert!(
+                end - top > 70. && end + 24. <= height,
+                "{what}: {top} {end}"
+            );
+            let card = wire
+                .tab
+                .read_with(told.cx, |tab, _| tab.asks_here()[0].1.clone());
+            for chooses in [false, true, false] {
+                told.cx.update(|_, cx| choose_always(&card, chooses, cx));
+                told.cx.run_until_parked();
+                let is_seen = told.cx.update(|_, cx| shows_what_it_asks(&card, cx));
+                assert!(is_seen, "{what}, {chooses}");
+            }
+            locked(&wire.commands).clear();
+            std::thread::sleep(Duration::from_millis(450));
+            let mut answers = |up: &i32| {
+                let at = point(px(40.), px(top - *up as f32));
+                told.cx.simulate_click(at, Modifiers::none());
+                told.cx.run_until_parked();
+                let commands = locked(&wire.commands);
+                let mut commands = commands.iter();
+                commands.any(|command| matches!(command, Command::Answer { .. }))
+            };
+            assert!((1..90).step_by(6).any(|up| answers(&up)), "{what}");
+            wire.say(&mut told, [Event::Settled(at.to_string())]);
+        }
+        drop(wire);
+        told.end();
     }
 
     #[gpui_kit::test]

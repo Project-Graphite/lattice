@@ -95,6 +95,8 @@ fn beside(target: Option<Bounds<Pixels>>, room: f32) -> (f32, f32) {
         (right + GAP, (top + bottom) / 2. - HALF)
     } else if left >= EDGE + WIDTH + GAP {
         (left - GAP - WIDTH, (top + bottom) / 2. - HALF)
+    } else if top >= EDGE + 2. * HALF + GAP {
+        ((left + right - WIDTH) / 2., top - GAP - 2. * HALF)
     } else {
         (room - EDGE - WIDTH, (top + bottom) / 2. - HALF)
     };
@@ -454,6 +456,10 @@ mod tests {
         assert_eq!(
             beside(target(1_050., 40., 300., 700.), 1_350.),
             (686., 290.)
+        );
+        assert_eq!(
+            beside(target(44., 1_350., 1_036., 456.), 1_080.),
+            (387., 1_136.)
         );
     }
 }

@@ -8,6 +8,7 @@ use crate::ui::parts::{HubExt, Pressed, after};
 use crate::ui::viewer::media;
 use crate::ui::{Hub, tool};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{VirtualListScrollHandle, virtual_list};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -15,9 +16,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 const SMALL: Pixels = px(88.);
+const SLOT: Pixels = px(96.);
 
 pub struct Gallery {
     hub: Entity<Hub>,
@@ -27,7 +30,7 @@ pub struct Gallery {
     at: usize,
     large: Entity<media::Picture>,
     pub(super) focus: FocusHandle,
-    scroll: UniformListScrollHandle,
+    scroll: VirtualListScrollHandle,
     _closing: Subscription,
 }
 
@@ -73,7 +76,7 @@ impl SessionTab {
         let (hub, folder) = (self.hub.clone(), self.cwd.clone());
         let folder = folder.unwrap_or_else(|| hub.read(cx).paths.home.clone());
         let known = self.unfolded.known_pictures();
-        let scroll = UniformListScrollHandle::new();
+        let scroll = VirtualListScrollHandle::new();
         scroll.scroll_to_item(at, ScrollStrategy::Center);
         let gallery = cx.new(|cx| Gallery {
             _closing: cx.on_release(move |this: &mut Gallery, cx| {
@@ -152,19 +155,27 @@ impl Gallery {
         .detach();
     }
 
-    fn others(&self, cx: &Context<Self>) -> Div {
+    fn others(&self, is_tall: bool, cx: &Context<Self>) -> Div {
         let ink = ink(cx);
+        let along = if is_tall {
+            Axis::Horizontal
+        } else {
+            Axis::Vertical
+        };
         div()
-            .w(SMALL + px(16.))
-            .h_full()
+            .map(|this| match is_tall {
+                true => this.h(SMALL + px(16.)).w_full().border_t_1(),
+                false => this.w(SMALL + px(16.)).h_full().border_l_1(),
+            })
             .flex_shrink_0()
-            .border_l_1()
             .border_color(ink.outline)
             .child(
-                uniform_list(
+                virtual_list(
+                    cx.entity(),
                     "pictures",
-                    self.pictures.len(),
-                    cx.processor(move |this, range: Range<usize>, _, cx| {
+                    along,
+                    Rc::new(vec![size(SLOT, SLOT); self.pictures.len()]),
+                    move |this, range: Range<usize>, _, cx| {
                         range
                             .map(|at| {
                                 let image = this.image(at);
@@ -195,7 +206,7 @@ impl Gallery {
                                 )
                             })
                             .collect()
-                    }),
+                    },
                 )
                 .track_scroll(&self.scroll)
                 .size_full(),
@@ -204,8 +215,9 @@ impl Gallery {
 }
 
 impl Render for Gallery {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
+        let is_tall = self.hub.read(cx).is_tall(window);
         let count = self.pictures.len();
         v_flex()
             .id("gallery")
@@ -240,12 +252,13 @@ impl Render for Gallery {
                     ),
             )
             .child(
-                h_flex()
+                div()
+                    .flex()
+                    .when(is_tall, Styled::flex_col)
                     .flex_1()
                     .min_h_0()
-                    .items_start()
-                    .child(div().flex_1().min_w_0().h_full().child(self.large.clone()))
-                    .when(count > 1, |this| this.child(self.others(cx))),
+                    .child(div().flex_1().min_w_0().min_h_0().child(self.large.clone()))
+                    .when(count > 1, |this| this.child(self.others(is_tall, cx))),
             )
     }
 }

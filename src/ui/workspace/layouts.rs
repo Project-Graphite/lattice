@@ -59,7 +59,11 @@ impl Shape {
 
     fn tree(self) -> Tree<()> {
         let pane = || Tree::Pane(());
-        let split = |across, parts: Vec<(f32, Tree<()>)>| Tree::Split { across, parts };
+        let split = |across, parts: Vec<(f32, Tree<()>)>| Tree::Split {
+            across,
+            parts,
+            turned: None,
+        };
         let halves = |across| split(across, vec![(0.5, pane()), (0.5, pane())]);
         match self {
             Self::One => pane(),
@@ -69,6 +73,14 @@ impl Shape {
             Self::Three => split(true, (0..3).map(|_| (1. / 3., pane())).collect()),
             Self::Four => split(false, vec![(0.5, halves(true)), (0.5, halves(true))]),
         }
+    }
+
+    fn tall_tree(self, width: f32) -> Tree<()> {
+        let mut tree = self.tree();
+        if self != Self::Columns {
+            tree.suit(true, width);
+        }
+        tree
     }
 }
 
@@ -176,7 +188,7 @@ impl Workspace {
         &mut self,
         name: String,
         group: Option<&Group>,
-        shape: Shape,
+        tree: &Tree<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<u64> {
@@ -208,7 +220,7 @@ impl Workspace {
             ..SavedSpace::default()
         };
         self.add_spaces([saved], window, cx);
-        if let Some(panes) = shape.tree().filter_map(&mut |_| Some(Pane::new(fresh()))) {
+        if let Some(panes) = tree.filter_map(&mut |()| Some(Pane::new(fresh()))) {
             self.panes = panes;
         }
         let order = self.order();
@@ -227,7 +239,12 @@ impl Workspace {
             .map(|space| space.name())
             .collect::<Vec<_>>();
         let base = saved::name(None, &self.spaces[self.shown].folders);
-        self.arranged_space(free_name(&base, &taken), None, shape, window, cx);
+        let tree = if self.is_tall(cx) {
+            shape.tall_tree(self.area.w)
+        } else {
+            shape.tree()
+        };
+        self.arranged_space(free_name(&base, &taken), None, &tree, window, cx);
     }
 
     fn running_elsewhere(&self, member: &Member, cx: &App) -> Option<u64> {
@@ -299,9 +316,12 @@ impl Workspace {
             }
             (None, None) => {
                 let piles = piles(waiting, split);
-                let shape = Shape::holding(piles.len());
+                let mut tree = Shape::holding(piles.len()).tree();
+                if self.is_tall(cx) {
+                    tree.suit(true, self.area.w);
+                }
                 let panes =
-                    self.arranged_space(group.name.clone(), Some(&group), shape, window, cx);
+                    self.arranged_space(group.name.clone(), Some(&group), &tree, window, cx);
                 panes
                     .into_iter()
                     .zip(piles)
@@ -546,11 +566,17 @@ impl Workspace {
                 ));
             }
         }
+        let is_tall = self.is_tall(cx);
         for (shape, name) in Shape::ALL {
             if shape == Shape::One || hub.on("panes") {
                 let act = Act::Dispatch(Box::new(NewLayout(shape)));
+                let (tree, name) = match shape {
+                    _ if !is_tall => (shape.tree(), name),
+                    Shape::Three => (shape.tall_tree(self.area.w), "Three rows"),
+                    _ => (shape.tall_tree(self.area.w), name),
+                };
                 choices.push(Choice {
-                    tree: shape.tree().filter_map(&mut |_| Some(Pictured::default())),
+                    tree: tree.filter_map(&mut |()| Some(Pictured::default())),
                     ..Choice::new(Section::New, IconName::Plus, name, "", act)
                 });
             }
@@ -598,6 +624,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             choices,
             aimed,
+            is_tall,
         });
         window.focus(&picker.focus_handle(cx), cx);
         self.raise(picker, false, window, cx);
@@ -663,6 +690,7 @@ struct Picker {
     focus: FocusHandle,
     choices: Vec<Choice>,
     aimed: usize,
+    is_tall: bool,
 }
 
 impl EventEmitter<PaletteEvent> for Picker {}
@@ -732,10 +760,11 @@ impl Picker {
         let aimed = at == self.aimed;
         let small = choice.section != Section::Open;
         let picture = choice.tree.as_ref().map(|tree| {
-            let size = if small {
-                (84., 54.)
-            } else {
-                (CARD - 24., 104.)
+            let size = match (small, self.is_tall) {
+                (true, false) => (84., 54.),
+                (true, true) => (54., 84.),
+                (false, false) => (CARD - 24., 104.),
+                (false, true) => (CARD - 24., 208.),
             };
             sketch(tree, size, ink, |pane, rect| {
                 let titled = rect.w >= 60. && rect.h >= 40. && !pane.title.is_empty();

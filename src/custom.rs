@@ -174,12 +174,12 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::Save", "Save the open file", &["ctrl-s"]),
     shortcut(
         "lattice::SplitRight",
-        "Split right",
+        "Split right, or down in a tall window",
         &["ctrl-\\", "ctrl-alt-\\"],
     ),
     shortcut(
         "lattice::SplitDown",
-        "Split down",
+        "Split down, or right in a tall window",
         &["ctrl-|", "ctrl-shift-\\"],
     ),
     shortcut(

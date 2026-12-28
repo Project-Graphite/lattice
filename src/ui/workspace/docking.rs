@@ -1,7 +1,7 @@
 use super::layout::Aim;
 use super::{BOTTOM, Dragged, NewBottomTerminal, Open, Panel, SHIFT, View, Workspace, crossing};
 use crate::custom::{self, SHORTCUTS};
-use crate::docks::{Area, BOTH_SIDES_FIT, Docks, End, RAIL};
+use crate::docks::{Area, Docks, End, Placed, RAIL, both_fit};
 use crate::live::Activity;
 use crate::panes::Rect;
 use crate::settings::Shared;
@@ -66,8 +66,30 @@ pub(super) fn sliver(across: bool, thick: f32) -> Div {
     }
 }
 
-#[derive(Clone)]
-struct Edge(Area);
+#[derive(Clone, Copy, PartialEq)]
+enum Edge {
+    Of(Area),
+    Band([bool; 2]),
+    Middle,
+}
+
+impl Edge {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Of(area) => area.name(),
+            Self::Band(_) => "Band",
+            Self::Middle => "Middle",
+        }
+    }
+
+    fn across(self) -> bool {
+        match self {
+            Self::Of(area) => area != Area::Bottom,
+            Self::Band(_) => false,
+            Self::Middle => true,
+        }
+    }
+}
 
 impl Render for Edge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -149,7 +171,29 @@ impl Workspace {
         known.or(panels.first()).map(|panel| panel.key.clone())
     }
 
+    pub(super) fn is_tall(&self, cx: &App) -> bool {
+        self.hub.read(cx).screens.is_tall(self.window)
+    }
+
+    pub(super) fn suit_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_tall = self.hub.read(cx).is_tall(window);
+        if is_tall == self.is_tall(cx) {
+            return;
+        }
+        let (handle, width) = (self.window, f32::from(window.viewport_size().width) - RAIL);
+        self.hub
+            .update(cx, |hub, _| hub.screens.turn(handle, is_tall));
+        for at in 0..self.spaces.len() {
+            self.within(at, |this| this.panes.suit(is_tall, width));
+        }
+        cx.defer_in(window, Self::rearranged);
+    }
+
     fn sizes(&self, window: &Window, cx: &App) -> [Option<f32>; 3] {
+        self.places(window, cx).sizes
+    }
+
+    fn places(&self, window: &Window, cx: &App) -> Placed {
         let open = Area::SHOWN.map(|area| {
             self.docks.at(area).open
                 && (area == Area::Bottom
@@ -157,8 +201,9 @@ impl Workspace {
                     || self.holds_something(area, cx))
         });
         let size = window.viewport_size();
+        let is_tall = self.is_tall(cx);
         self.docks
-            .sizes(open, size.width.into(), size.height.into())
+            .placed(open, size.width.into(), size.height.into(), is_tall)
     }
 
     fn size_of(&self, area: Area, window: &Window, cx: &App) -> Option<f32> {
@@ -282,9 +327,9 @@ impl Workspace {
         })
     }
 
-    fn open_area(&mut self, area: Area, window: &Window) {
+    fn open_area(&mut self, area: Area, window: &Window, cx: &App) {
         self.docks.at_mut(area).open = true;
-        if f32::from(window.viewport_size().width) < BOTH_SIDES_FIT {
+        if !both_fit(window.viewport_size().width.into(), self.is_tall(cx)) {
             match area {
                 Area::Left => self.docks.right.open = false,
                 Area::Right => self.docks.left.open = false,
@@ -334,7 +379,7 @@ impl Workspace {
             self.hub
                 .update(cx, |hub, cx| hub.arrange(key, true, area, Some(key), cx));
         }
-        self.open_area(area, window);
+        self.open_area(area, window, cx);
         self.docks.at_mut(area).shows = Some(key.to_string());
         self.refresh_panel(key, cx);
         self.rearranged(window, cx);
@@ -371,7 +416,7 @@ impl Workspace {
             .offered(self.hub.read(cx).panels_in(area), cx)
             .is_empty();
         if area == Area::Bottom {
-            self.open_area(area, window);
+            self.open_area(area, window, cx);
             match self.bottom.active {
                 Some(id) if self.tabs_shown_below(cx) => self.activate(Some(id), window, cx),
                 None if empty_of_panels => self.new_bottom_terminal(window, cx),
@@ -384,7 +429,7 @@ impl Workspace {
             self.show_key(&key, window, cx);
         } else {
             self.bare = Some(area);
-            self.open_area(area, window);
+            self.open_area(area, window, cx);
             self.rearranged(window, cx);
         }
     }
@@ -437,7 +482,7 @@ impl Workspace {
                 }
             }
             if area != Area::Hidden && (panel || area != Area::Left) {
-                self.open_area(area, window);
+                self.open_area(area, window, cx);
                 if panel {
                     self.docks.at_mut(area).shows = Some(key.to_string());
                 }
@@ -471,6 +516,7 @@ impl Workspace {
         let middle = window.viewport_size().height / 2.;
         let end = match onto {
             Some((key, _)) => self.hub.read(cx).end_of(key),
+            None if self.is_tall(cx) && window.mouse_position().x > px(RAIL) => End::Top,
             None if window.mouse_position().y < middle => End::Top,
             None => {
                 let [_, below] = self.hub.read(cx).rail();
@@ -902,6 +948,7 @@ impl Workspace {
 
     fn panel_body(&mut self, area: Area, key: &SharedString, cx: &mut Context<Self>) -> Div {
         let panel = self.panel_view(key, cx);
+        let is_tall = self.is_tall(cx);
         let holder = self.pointed_at(key, div().size_full(), cx);
         self.takes_panels(area, holder, cx)
             .overflow_hidden()
@@ -909,6 +956,7 @@ impl Workspace {
                 let holder = div().size_full().child(panel);
                 let id = SharedString::from(key.to_string());
                 match area {
+                    _ if is_tall => rise(id, 0, holder).into_any_element(),
                     Area::Left => slide_in(id, -SHIFT, holder).into_any_element(),
                     Area::Right => slide_in(id, SHIFT, holder).into_any_element(),
                     Area::Bottom | Area::Hidden => rise(id, 0, holder).into_any_element(),
@@ -952,6 +1000,7 @@ impl Workspace {
 
     fn side(&mut self, area: Area, width: f32, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
+        let tops_window = area == Area::Left && !self.has_switcher(cx) && !self.is_tall(cx);
         let headings = (area != Area::Left).then(|| {
             let last = self.lands_in(area, "after-headings", cx);
             h_flex()
@@ -993,7 +1042,7 @@ impl Workspace {
             .bg(ink.surface)
             .children(headings)
             .child(div().flex_1().min_h_0().child(body))
-            .when(area == Area::Left && !self.has_switcher(cx), |this| {
+            .when(tops_window, |this| {
                 this.relative().child(
                     div()
                         .absolute()
@@ -1076,11 +1125,11 @@ impl Workspace {
         )
     }
 
-    fn divider(&self, area: Area, open: bool, cx: &mut Context<Self>) -> Div {
+    fn divider(&self, edge: Edge, open: bool, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let across = area != Area::Bottom;
+        let across = edge.across();
         let line = if open { 1. } else { CLOSED_EDGE };
-        let name = SharedString::from(format!("edge-{}", area.name()));
+        let name = SharedString::from(format!("edge-{}", edge.name()));
         let handle = div()
             .id(name.clone())
             .group(name.clone())
@@ -1105,10 +1154,17 @@ impl Workspace {
                 }
             })
             .child(sliver(across, 2.).group_hover(name, |style| style.bg(ink.muted)))
-            .on_drag(Edge(area), |edge, _, _, cx| cx.new(|_| edge.clone()))
+            .on_drag(edge, |edge, _, _, cx| cx.new(|_| *edge))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 && open {
-                    this.docks.at_mut(area).size = None;
+                    let is_tall = this.is_tall(cx);
+                    let stacked = &mut this.docks.stacked;
+                    match edge {
+                        Edge::Band(_) => stacked.band = None,
+                        Edge::Middle => stacked.left_share = None,
+                        Edge::Of(Area::Bottom) if is_tall => stacked.bottom = None,
+                        Edge::Of(area) => this.docks.at_mut(area).size = None,
+                    }
                     this.rearranged(window, cx);
                 }
             }));
@@ -1147,7 +1203,11 @@ impl Workspace {
     }
 
     pub(super) fn docked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let [left, right, bottom] = self.sizes(window, cx);
+        let is_tall = self.is_tall(cx);
+        let Placed {
+            sizes: [left, right, bottom],
+            band,
+        } = self.places(window, cx);
         let [has_left, has_right] =
             [Area::Left, Area::Right].map(|area| self.holds_something(area, cx));
         let carrying = self
@@ -1158,12 +1218,20 @@ impl Workspace {
         } else {
             f32::from(window.viewport_size().width)
                 - RAIL
-                - left.unwrap_or_default()
-                - right.unwrap_or_default()
+                - if is_tall {
+                    0.
+                } else {
+                    left.unwrap_or_default() + right.unwrap_or_default()
+                }
         };
         let beside = f32::from(window.viewport_size().width)
             - RAIL
-            - left.map_or(if has_left { CLOSED_EDGE } else { 0. }, |left| left + 1.);
+            - match left {
+                _ if is_tall => 0.,
+                Some(left) => left + 1.,
+                None if has_left => CLOSED_EDGE,
+                None => 0.,
+            };
         let title_bar = self.title_bar(beside, window, cx);
         let rail = v_flex()
             .h_full()
@@ -1189,13 +1257,17 @@ impl Workspace {
         };
         let [left_open, right_open] = [&left, &right].map(Option::is_some);
         let below_is_closed = bottom.is_none();
+        let lifted = if is_tall && band == 0. { 48. } else { 4. };
         let center = v_flex()
             .relative()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .map(|this| match is_tall {
+                true => this.min_h_0(),
+                false => this.h_full(),
+            })
             .child(div().flex_1().min_h_0().child(content))
-            .child(self.divider(Area::Bottom, !below_is_closed, cx))
+            .child(self.divider(Edge::Of(Area::Bottom), !below_is_closed, cx))
             .children(bottom)
             .when(below_is_closed && carrying.is_some(), |this| {
                 let place = match carrying {
@@ -1204,13 +1276,70 @@ impl Workspace {
                 };
                 this.child(fade(
                     "drop-below",
-                    place.left_1().right_1().bottom_1().h(px(40.)),
+                    place.left_1().right_1().bottom(px(lifted)).h(px(40.)),
                 ))
             });
         let panels = carrying == Some(Carrying::Item);
         let left_zone =
             (panels && !left_open).then(|| zone(Area::Left, self, cx).left(px(RAIL + 2.)));
         let right_zone = (panels && !right_open).then(|| zone(Area::Right, self, cx).right_1());
+        let place = |zone: Stateful<Div>, top: f32| match (is_tall, band > 0.) {
+            (false, _) => zone.top(px(top)).bottom_1().w(px(44.)),
+            (true, true) => zone.bottom_1().h(px(band - 8.)).w(px(44.)),
+            (true, false) => {
+                zone.bottom_1()
+                    .h(px(40.))
+                    .w(px(
+                        (f32::from(window.viewport_size().width) - RAIL) / 2. - 6.
+                    ))
+            }
+        };
+        let left_zone = left_zone.map(|zone| place(zone, 4.));
+        let right_zone = right_zone.map(|zone| place(zone, HEADING + 4.));
+        let mut inside = v_flex().flex_1().min_w_0().h_full().child(title_bar);
+        let mut before = Vec::new();
+        if is_tall {
+            let sides = if band > 0. {
+                [left_open, right_open]
+            } else {
+                [has_left, has_right && !has_left]
+            };
+            inside = inside
+                .child(center)
+                .when(sides.contains(&true), |this| {
+                    this.child(self.divider(Edge::Band(sides), band > 0., cx))
+                })
+                .when(band > 0., |this| {
+                    this.child(
+                        h_flex()
+                            .h(px(band))
+                            .flex_shrink_0()
+                            .items_stretch()
+                            .children(left)
+                            .when(left_open && right_open, |this| {
+                                this.child(self.divider(Edge::Middle, true, cx))
+                            })
+                            .children(right),
+                    )
+                });
+        } else {
+            before.extend(left.map(IntoElement::into_any_element));
+            if has_left || left_open {
+                let edge = self.divider(Edge::Of(Area::Left), left_open, cx);
+                before.push(edge.into_any_element());
+            }
+            inside = inside.child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(center)
+                    .when(has_right || right_open, |this| {
+                        this.child(self.divider(Edge::Of(Area::Right), right_open, cx))
+                    })
+                    .children(right),
+            );
+        }
         h_flex()
             .id("docked")
             .relative()
@@ -1219,42 +1348,47 @@ impl Workspace {
             .items_stretch()
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<Edge>, window, cx| {
-                    let area = event.drag(cx).0;
+                    let edge = *event.drag(cx);
                     let spot = event.event.position - event.bounds.origin;
-                    let size = match area {
-                        Area::Left => f32::from(spot.x) - RAIL,
-                        Area::Right => f32::from(event.bounds.size.width - spot.x),
-                        Area::Bottom | Area::Hidden => f32::from(event.bounds.size.height - spot.y),
+                    let below = f32::from(event.bounds.size.height - spot.y);
+                    let area = match edge {
+                        Edge::Of(area) => area,
+                        Edge::Band([true, _]) | Edge::Middle => Area::Left,
+                        Edge::Band(_) => Area::Right,
                     };
                     let was = this.docks.at(area).open;
-                    this.docks.dragged_to(area, size);
+                    match edge {
+                        Edge::Band(sides) => this.docks.band_dragged_to(sides, below),
+                        Edge::Middle => {
+                            let room = f32::from(event.bounds.size.width) - RAIL;
+                            let width = f32::from(spot.x) - RAIL;
+                            this.docks.band_shared_at(width, room);
+                        }
+                        Edge::Of(Area::Bottom) if this.is_tall(cx) => {
+                            let band = this.places(window, cx).band;
+                            this.docks.bottom_dragged_to(below - band);
+                        }
+                        Edge::Of(area) => {
+                            let size = match area {
+                                Area::Left => f32::from(spot.x) - RAIL,
+                                Area::Right => f32::from(event.bounds.size.width - spot.x),
+                                Area::Bottom | Area::Hidden => below,
+                            };
+                            this.docks.dragged_to(area, size);
+                        }
+                    }
                     if !was && this.docks.at(area).open {
-                        this.open_area(area, window);
+                        this.open_area(area, window, cx);
                     }
                     this.carrying = Some(Carrying::Edge);
                     cx.notify();
                 }),
             )
             .child(rail)
-            .children(left)
-            .when(has_left || left_open, |this| {
-                this.child(self.divider(Area::Left, left_open, cx))
-            })
-            .child(
-                v_flex().flex_1().min_w_0().h_full().child(title_bar).child(
-                    h_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .items_stretch()
-                        .child(center)
-                        .when(has_right || right_open, |this| {
-                            this.child(self.divider(Area::Right, right_open, cx))
-                        })
-                        .children(right),
-                ),
-            )
-            .children(left_zone.map(|zone| zone.top_1().bottom_1().w(px(44.))))
-            .children(right_zone.map(|zone| zone.top(px(HEADING + 4.)).bottom_1().w(px(44.))))
+            .children(before)
+            .child(inside)
+            .children(left_zone)
+            .children(right_zone)
     }
 
     pub(super) fn area_buttons(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1330,6 +1464,7 @@ mod tests {
     use crate::custom::Custom;
     use crate::docks::Dock;
     use crate::settings::{Settings, State};
+    use crate::tall::WindowLayout;
     use crate::theme;
     use crate::ui::shared_mods::tests::{asked, dice, hears_of};
     use crate::ui::{Hub, Paths};
@@ -1951,6 +2086,126 @@ mod tests {
             assert_eq!(hub.state.pinned_order, ["b", "a"]);
         });
         drop(hub);
+        close(workspace, window);
+        remove(folder);
+    }
+
+    fn resize(window: &mut VisualTestContext, width: f32, height: f32) {
+        window.simulate_resize(size(px(width), px(height)));
+        window.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_tall_window_has_its_panels_below_and_a_wide_one_is_as_it_was(cx: &mut TestAppContext) {
+        let folder = folder("tall", cx);
+        let state = State {
+            docks: Some(Docks {
+                left: Dock {
+                    open: true,
+                    size: Some(380.),
+                    ..Dock::default()
+                },
+                right: Dock {
+                    open: true,
+                    ..Dock::default()
+                },
+                ..Docks::default()
+            }),
+            ..State::default()
+        };
+        let (workspace, mut window) = open(&folder, quiet(), state, cx);
+        workspace.update_in(&mut window, |this, window, cx| {
+            this.new_bottom_terminal(window, cx);
+        });
+        window.run_until_parked();
+        let placed = |window: &mut VisualTestContext| {
+            workspace.update_in(window, |this, window, cx| {
+                (this.places(window, cx), this.area)
+            })
+        };
+        let wide = placed(&mut window);
+        assert_eq!(wide.0.band, 0.);
+        assert_eq!(wide.0.sizes[0], Some(380.));
+        resize(&mut window, 1_080., 1_870.);
+        let (tall, area) = placed(&mut window);
+        let [left, right, bottom] = tall.sizes.map(Option::unwrap);
+        assert_eq!((left + 1. + right, area.w), (1_036., 1_036.));
+        assert!(area.y + area.h + bottom + tall.band <= 1_870.);
+
+        let band = area.y + area.h + bottom + 2.;
+        drag(&mut window, (300., band), (300., band - 200.));
+        release(&mut window, (300., band - 200.));
+        let (higher, _) = placed(&mut window);
+        assert!((higher.band - tall.band - 200.).abs() < 6., "{higher:?}");
+        let (_, area) = placed(&mut window);
+        let edge = area.y + area.h;
+        drag(&mut window, (700., edge), (700., edge - 100.));
+        release(&mut window, (700., edge - 100.));
+        let (deeper, area) = placed(&mut window);
+        let grown = deeper.sizes[2].unwrap() - higher.sizes[2].unwrap();
+        assert!((grown - 100.).abs() < 6., "{grown}");
+        assert_eq!(deeper.band, higher.band);
+        let inside = area.y + area.h + deeper.sizes[2].unwrap() + 100.;
+        let middle = RAIL + deeper.sizes[0].unwrap();
+        drag(&mut window, (middle, inside), (400., inside));
+        release(&mut window, (400., inside));
+        let (shared, _) = placed(&mut window);
+        assert!((shared.sizes[0].unwrap() - 356.).abs() < 3., "{shared:?}");
+        workspace.update(&mut window, |this, cx| {
+            let saved = this.hub.read(cx).state.docks.as_ref().unwrap();
+            assert_eq!(saved.stacked, this.docks.stacked);
+            assert_eq!(saved.left.size, Some(380.));
+        });
+
+        resize(&mut window, 1_360., 860.);
+        assert_eq!(placed(&mut window), wide);
+        resize(&mut window, 1_080., 1_870.);
+        assert_eq!(placed(&mut window).0, shared);
+        workspace.update_in(&mut window, |this, window, cx| {
+            this.toggle_area(Area::Left, window, cx);
+        });
+        window.run_until_parked();
+        assert_eq!(placed(&mut window).0.sizes[1], Some(1_036.));
+        assert_eq!(placed(&mut window).0.band, shared.band);
+        close(workspace, window);
+        remove(folder);
+    }
+
+    #[gpui_kit::test]
+    fn a_window_turns_by_its_shape_or_as_chosen(cx: &mut TestAppContext) {
+        let folder = folder("turns", cx);
+        let (workspace, mut window) = open(&folder, quiet(), State::default(), cx);
+        let is_tall = |window: &mut VisualTestContext| {
+            workspace.read_with(window, |this, cx| this.is_tall(cx))
+        };
+        for (width, height, tall) in [
+            (1_000., 1_200., false),
+            (1_000., 1_300., true),
+            (1_000., 1_150., true),
+            (1_000., 1_050., false),
+            (1_000., 1_200., false),
+            (760., 1_400., true),
+            (760., 480., false),
+        ] {
+            resize(&mut window, width, height);
+            assert_eq!(is_tall(&mut window), tall, "{width}x{height}");
+        }
+        let choose = |layout, window: &mut VisualTestContext| {
+            workspace.update(window, |this, cx| {
+                this.hub.update(cx, |hub, cx| {
+                    hub.settings.layout = layout;
+                    cx.notify();
+                });
+            });
+            window.run_until_parked();
+        };
+        choose(WindowLayout::Tall, &mut window);
+        assert!(is_tall(&mut window));
+        choose(WindowLayout::Wide, &mut window);
+        resize(&mut window, 760., 1_400.);
+        assert!(!is_tall(&mut window));
+        choose(WindowLayout::Automatic, &mut window);
+        assert!(is_tall(&mut window));
         close(workspace, window);
         remove(folder);
     }

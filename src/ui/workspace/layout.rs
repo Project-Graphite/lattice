@@ -82,6 +82,14 @@ impl Workspace {
         self.visited.clear();
     }
 
+    pub(super) fn next_side(&self, cx: &App) -> Side {
+        if self.is_tall(cx) {
+            Side::Bottom
+        } else {
+            Side::Right
+        }
+    }
+
     pub(super) fn room(&self, pane: u64, side: Side, cx: &App) -> bool {
         pane != BOTTOM
             && self.hub.read(cx).on("panes")
@@ -201,7 +209,7 @@ impl Workspace {
                 return;
             }
             self.activate(Some(id), window, cx);
-            self.split(Side::Right, window, cx);
+            self.split(self.next_side(cx), window, cx);
             return;
         }
         let Some(at) = order.iter().position(|&pane| Some(pane) == self.holder(id)) else {
@@ -542,7 +550,7 @@ impl Workspace {
         let ink = ink(cx);
         let (across, parts) = match tree {
             Tree::Pane(pane) => return self.pane_element(*pane, single, window, cx),
-            Tree::Split { across, parts } => (*across, parts),
+            Tree::Split { across, parts, .. } => (*across, parts),
         };
         let mut children = Vec::new();
         for (at, (share, part)) in parts.iter().enumerate() {

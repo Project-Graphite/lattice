@@ -49,6 +49,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `corners` | `"usual"` | Corner style: `"sharp"`, `"usual"` or `"round"` |
 | `icons` | `"lucide"` | Side bar icon set: `"lucide"` or `"material"` (Google Material Symbols) |
 | `compact` | `false` | Uses tighter spacing in the side bar, status bar, start page and session list |
+| `layout` | `"automatic"` | How a window is arranged: `"automatic"` follows its shape, `"wide"` keeps panels beside your work, `"tall"` puts them below it |
 | `motion` | `"usual"` | Animations: `"off"`, `"calm"`, `"usual"` or `"lively"`. Disabled when your system requests reduced motion |
 | `working_mark` | `"lap"` | Activity indicator for a working agent: `"lap"`, `"sweep"`, `"breath"` or `"bars"` |
 | `code_font` | `null` | Font for terminals, code and files. Set to `null` for the default, or name any installed monospace font |
