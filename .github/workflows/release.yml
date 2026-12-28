@@ -8,14 +8,14 @@ jobs:
   quality:
     uses: ./.github/workflows/quality.yml
 
-  release:
-    needs: quality
+  build:
     permissions:
       contents: write
       id-token: write
       attestations: write
-    uses: Project-Graphite/actions/.github/workflows/reusable-release.yml@19d33c86f73e72766a2b2094a35ebfb8bac2b1b2 # 2026-12-25
+    uses: Project-Graphite/actions/.github/workflows/reusable-release.yml@3360182ad17f9f59ec78c5b2b8dbaf3b6edc2d78 # 2026-12-28
     with:
+      stage: build
       artifacts: >-
         [
         {
@@ -38,3 +38,13 @@ jobs:
         "path": "dist/lattice-*-linux-*.tar.gz"
         }
         ]
+
+  publish:
+    needs: [quality, build]
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: Project-Graphite/actions/.github/workflows/reusable-release.yml@3360182ad17f9f59ec78c5b2b8dbaf3b6edc2d78 # 2026-12-28
+    with:
+      stage: publish
