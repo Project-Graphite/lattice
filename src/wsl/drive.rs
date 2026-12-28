@@ -96,10 +96,10 @@ pub fn trouble(distro: &str, agent: Agent) -> Option<String> {
         .any(|program| program == command_name(agent));
     match drive {
         Drive::Lost(_) if agent == Agent::Claude => Some(format!(
-            "Claude Code cannot start in {name} until drive C is back there"
+            "Reconnect drive C in {name} before starting Claude Code"
         )),
         _ if foreign => Some(format!(
-            "{} is not installed inside {name}. The one it finds is for Windows and does not work there",
+            "Install {} in {name}. The Windows version won't run there",
             agent.name()
         )),
         _ => None,
@@ -109,7 +109,7 @@ pub fn trouble(distro: &str, agent: Agent) -> Option<String> {
 pub fn repair(distro: &str) -> Result<(), String> {
     let kept = |why: &str| {
         format!(
-            "Drive C could not be repaired in {distro}: {why}. Once nothing runs in WSL, wsl --shutdown brings it back"
+            "Couldn't reconnect drive C in {distro}: {why}. Stop all WSL work before running wsl --shutdown to reconnect"
         )
     };
     let home = find(distro)

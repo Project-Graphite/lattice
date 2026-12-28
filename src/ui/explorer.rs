@@ -687,8 +687,8 @@ impl Explorer {
             return;
         };
         let title = match made.as_slice() {
-            [one] => format!("Undo making {}?", files::name(one)),
-            many => format!("Undo making {} items?", many.len()),
+            [one] => format!("Undo creation of {}?", files::name(one)),
+            many => format!("Undo creation of {} items?", many.len()),
         };
         let made = made.clone();
         let looking = async move { made.iter().any(|path| ops::edited_since(path, when)) };
@@ -700,7 +700,7 @@ impl Explorer {
             this.done = Some((done.clone(), when));
             this.confirm(
                 title,
-                format!("The changes made since then go to the {BIN} too."),
+                format!("Also moves any later changes to the {BIN}."),
                 format!("Move to {BIN}"),
                 move |this, cx| {
                     this.done = None;
@@ -834,7 +834,7 @@ impl Explorer {
         };
         self.confirm(
             title,
-            format!("It goes to the {BIN}, and Ctrl+Z here brings it back."),
+            format!("Moved items go to the {BIN}. Press Ctrl+Z here to restore them."),
             format!("Move to {BIN}"),
             move |this, cx| {
                 let targets = targets.clone();
@@ -874,7 +874,7 @@ impl Explorer {
         };
         self.confirm(
             title,
-            "Ctrl+Z here moves it back.",
+            "Press Ctrl+Z here to undo the move.",
             "Move",
             move |this, cx| {
                 let (sources, folder) = (sources.clone(), folder.clone());
@@ -1126,7 +1126,7 @@ impl Explorer {
                     let project = place.clone();
                     menu.item(entry(
                         &hub,
-                        "Work in this folder",
+                        "Work in folder",
                         IconName::FolderOpen,
                         move |hub, _, cx| hub.set_folder(project.clone(), cx),
                     ))
@@ -1137,7 +1137,7 @@ impl Explorer {
                     ))
                     .item(entry(
                         &this,
-                        "Find in this folder",
+                        "Find in folder",
                         IconName::Search,
                         |this, _, cx| this.find_in(cx),
                     ))

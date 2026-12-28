@@ -32,14 +32,14 @@ const STOPS: [Stop; 5] = [
     Stop {
         spot: "sessions",
         title: "All your agents in one list",
-        about: "Every session is here, running or finished, wherever you started it. An amber mark means it needs you.",
+        about: "See every running and finished session, wherever you started it. An amber mark means it needs you.",
         keys: &[(&ShowSessions, "Sessions")],
         mood: Mood::Calling,
     },
     Stop {
         spot: "new-tab",
         title: "Start something new",
-        about: "Pick an agent, a terminal or a web page. An agent opens in its terminal, and you can switch to a conversation that is easier to read.",
+        about: "Pick an agent, terminal or web page. Agents open in a terminal, with an easier-to-read conversation view.",
         keys: &[
             (&NewSession, "New tab"),
             (&TurnSession, "Terminal or conversation"),
@@ -48,22 +48,22 @@ const STOPS: [Stop; 5] = [
     },
     Stop {
         spot: "git",
-        title: "Check what changed",
+        title: "Review changes",
         about: "Look through the changes, commit them and open pull requests without leaving Lattice.",
         keys: &[(&ShowGit, "Git")],
         mood: Mood::Scribbling,
     },
     Stop {
         spot: "overview",
-        title: "You don't have to watch them",
-        about: "What waits for you is gathered on the overview. While you are in another program, a small pill tells you when an agent needs you.",
+        title: "See who needs you",
+        about: "The overview shows everything waiting for you. While you use another program, a small pill tells you when an agent needs you.",
         keys: &[],
         mood: Mood::Sipping,
     },
     Stop {
         spot: "",
         title: "Find anything",
-        about: "Tabs, sessions, files and every action are one search away. Type \u{201c}tour\u{201d} to see this again.",
+        about: "Tabs, sessions, files and actions are one search away. Type \u{201c}tour\u{201d} to view again.",
         keys: &[(&Search, "Search")],
         mood: Mood::LeaningBack,
     },

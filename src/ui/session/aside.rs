@@ -77,7 +77,7 @@ impl Aside {
                     self.link = None;
                     let is_silent = !self.is_answered;
                     self.problem = problem
-                        .or_else(|| is_silent.then(|| "The agent gave no answer".to_owned()));
+                        .or_else(|| is_silent.then(|| "No response from the agent".to_owned()));
                 }
                 _ => {}
             }
@@ -101,8 +101,7 @@ impl SessionTab {
             self.turn(window, cx);
         }
         if self.aside.is_none() {
-            let input =
-                cx.new(|cx| InputState::new(window, cx).placeholder("Ask something on the side"));
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask a side question"));
             let typed = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     let aside = this.aside.as_ref();
@@ -146,11 +145,11 @@ impl SessionTab {
             return false;
         }
         let problem = if !message.pictures.is_empty() {
-            Some("A side question can't take a picture")
+            Some("Side questions don't support images")
         } else if self.can_ask_aside(cx) {
             None
         } else {
-            Some("There is no saved conversation to ask about yet")
+            Some("No saved conversation to ask about yet")
         };
         if let Some(problem) = problem {
             self.hub.fail(problem, cx);
@@ -280,7 +279,7 @@ impl SessionTab {
                             )
                         })
                         .child(
-                            tool("end-aside", IconName::Close, "Close. It is not kept").on_click(
+                            tool("end-aside", IconName::Close, "Close without saving").on_click(
                                 cx.listener(|this, _, window, cx| this.end_aside(window, cx)),
                             ),
                         ),

@@ -1,4 +1,4 @@
-# Work on Lattice
+# Working on Lattice
 
 ```powershell
 cargo run
@@ -8,49 +8,49 @@ cargo clippy --all-targets -- -D warnings
 .\scripts\setup.ps1
 ```
 
-`notices.ps1` rewrites the third-party notices and has to run after a dependency changes. `setup.ps1`
-makes the setup file in `dist`. Pushing a tag such as `v0.2.0`, with the version from `Cargo.toml`,
-builds and publishes a release with the tag's message as its notes.
+Run `notices.ps1` after changing dependencies to regenerate the third-party notices. `setup.ps1`
+builds the Windows installer in `dist`. Pushing a tag matching the version in `Cargo.toml` (such as
+`v0.2.0`) builds and publishes a release using the tag message as the release notes.
 
-Set `LATTICE_DATA` to a folder to keep a test run away from your own settings and tabs, and
-`BEACON_HOME` to another to give it its own Beacon engine.
+Set `LATTICE_DATA` to isolate a test run from your settings and tabs, and set `BEACON_HOME` to give
+it its own Beacon engine.
 
 | Path | What it is |
 |---|---|
 | `src/agents/` | Reads each agent's sessions, conversations, usage, limits, models and permission modes, and starts them |
-| `src/direct/`, `src/socket.rs`, `assets/claude/` | The live connection of a conversation: Claude Code's plugin and the socket it talks through, the Codex and Antigravity protocols, and how each agent copies a session and answers a side question |
-| `src/board.rs`, `src/ui/session/board.rs` | The board beside a conversation: what stands on it, where it is kept and how it is drawn |
-| `src/setup/` | What each agent is set up with: reads it and changes it through the agent's own program |
-| `src/terminal/` | The terminal: ConPTY, screen, keys, links, the marks beside commands, selecting in an agent's prompt and reading what it asks |
-| `src/ui/`, `src/ui/parts.rs` | The window, panels and tabs, and the small pieces they share |
-| `src/ui/viewer/` | The editor: text, history, conflicts, formats, tables, images and hex |
-| `src/office/`, `assets/office/` | Reads Word, PowerPoint and Excel files and draws them as pages |
-| `src/lsp/` | Finds language servers and a project's own Prettier, starts them and talks to them |
-| `src/files/`, `src/finder.rs`, `src/search.rs` | File operations and safe writing, finding files by name, searching inside them |
-| `src/ui/workspace/`, `src/docks.rs` | What a workspace keeps, which panel sits where, and dragging between windows |
-| `src/scopes.rs`, `src/ui/windows.rs`, `src/ui/desk.rs` | Which workspace a session belongs to, the open windows, and what each window shows |
-| `src/panes.rs`, `src/groups.rs` | How the window splits and where a dragged tab lands; what a group holds |
-| `src/councils.rs`, `src/councils/` | Which running agents another session started, found from the processes of this computer |
-| `src/seats.rs` | Who sits at the round table and at its bar, and each session's helpers |
-| `src/ui/play.rs`, `src/ui/toss.rs` | The paper ball and what the characters do about it, and how something is picked up, thrown and bounces |
-| `src/installing.rs` | The official install command of each agent, its sign-in, and whether it is signed in |
-| `src/live.rs` | Running sessions, from Beacon or from Claude Code's own files |
-| `src/beacon.rs` | Runs Beacon's engine inside Lattice and talks to it |
-| `src/alerts.rs`, `src/risk.rs`, `src/away.rs` | What to alert about, which requests can destroy something, alerts to a phone |
-| `src/shortcut.rs`, `src/autostart.rs`, `src/tray.rs`, `src/frame.rs` | The shortcut that works everywhere, starting by itself, the tray icon and window placement |
-| `src/linux/`, `src/system.rs` | What differs between Windows and Linux: each file in `src/linux/` stands in for the one of the same name |
-| `src/worktime.rs` | How long agents worked and waited, from Beacon's history |
-| `src/remote.rs` | The local pipe that Slate and Duet connect to |
-| `src/discord.rs` | Tells the Discord app what your profile shows |
-| `src/features.rs`, `src/custom.rs`, `src/mods.rs` | The features that can be switched off, your changes, and the mod format |
-| `src/shared_mods.rs` | What Lattice gives the mods of every Graphite app, and how their views, answers and notices are read |
-| `src/ask.rs`, `src/versions.rs`, `assets/briefs/` | Asking an agent for a mod or a change, and swapping versions with a way back |
-| `src/updates.rs` | Looks for a new release, downloads it and checks it |
-| `examples/mods/` | Two mods to start from |
-| `src/strata.rs`, `src/git.rs` | The clients for Strata and Git |
-| `src/browsers.rs` | Finds installed browsers and their profiles, bookmarks and history |
-| `src/extensions.rs` | Finds the extensions of installed browsers and keeps the copies that run in web tabs |
-| `src/build_output.rs` | Reads the problems that compilers, linters and tests print |
-| `src/log_text.rs`, `src/pictures.rs` | Takes terminal codes out of a program's output, and takes page screenshots and program icons |
-| `assets/` | The icon, the themes and licence texts that packages leave out |
-| `scripts/`, `scripts/linux/` | Builds, installs, makes the setup file, the Linux archive and the third-party notices |
+| `src/direct/`, `src/socket.rs`, `assets/claude/` | Live conversation connections: Claude Code's plugin and socket, Codex and Antigravity protocols, session copying and side questions |
+| `src/board.rs`, `src/ui/session/board.rs` | Visual board beside a conversation: data model, storage and rendering |
+| `src/setup/` | Reads and updates each agent's configuration through the agent's CLI |
+| `src/terminal/` | Terminal emulation: ConPTY, screen buffer, input, links, command markers, prompt selection and question detection |
+| `src/ui/`, `src/ui/parts.rs` | Main window, panels, tabs and shared UI components |
+| `src/ui/viewer/` | Code and file viewer: text, history, conflicts, formats, tables, images and hex |
+| `src/office/`, `assets/office/` | Reads and renders Word, PowerPoint and Excel files as pages |
+| `src/lsp/` | Discovers, starts and communicates with language servers and project Prettier installations |
+| `src/files/`, `src/finder.rs`, `src/search.rs` | File operations, safe saving, filename search and full-text search |
+| `src/ui/workspace/`, `src/docks.rs` | Workspace state, panel docking and cross-window dragging |
+| `src/scopes.rs`, `src/ui/windows.rs`, `src/ui/desk.rs` | Session-to-workspace mapping, open windows and active workspace state |
+| `src/panes.rs`, `src/groups.rs` | Split pane layout, tab drop targets and session groups |
+| `src/councils.rs`, `src/councils/` | Detects child agents started by another session from running processes |
+| `src/seats.rs` | Round table seating and per-session helpers |
+| `src/ui/play.rs`, `src/ui/toss.rs` | Round table physics: paper ball tossing, bouncing and character reactions |
+| `src/installing.rs` | Official install commands, sign-in flows and sign-in status for each agent |
+| `src/live.rs` | Live session state from Beacon or Claude Code's files |
+| `src/beacon.rs` | Embedded Beacon engine and client |
+| `src/alerts.rs`, `src/risk.rs`, `src/away.rs` | Alert rules, destructive-command detection and away alerts to your phone |
+| `src/shortcut.rs`, `src/autostart.rs`, `src/tray.rs`, `src/frame.rs` | Global shortcut, autostart, system tray icon and window placement |
+| `src/linux/`, `src/system.rs` | Platform layer for Windows and Linux: each file in `src/linux/` replaces the matching file on Linux |
+| `src/worktime.rs` | Working and waiting time totals from Beacon's history |
+| `src/remote.rs` | Local named pipe server for Slate and Duet |
+| `src/discord.rs` | Discord Rich Presence integration |
+| `src/features.rs`, `src/custom.rs`, `src/mods.rs` | Optional features, user customisations and the Lattice mod format |
+| `src/shared_mods.rs` | Host integration for shared Graphite mods: state, views, responses and notifications |
+| `src/ask.rs`, `src/versions.rs`, `assets/briefs/` | Asking an agent to build a mod or custom Lattice build, and switching builds with rollback |
+| `src/updates.rs` | Release checks, update downloads and verification |
+| `examples/mods/` | Example mods to start from |
+| `src/strata.rs`, `src/git.rs` | Strata and Git clients |
+| `src/browsers.rs` | Installed browser discovery, profiles, bookmarks and history |
+| `src/extensions.rs` | Installed browser extension discovery and copies used in web tabs |
+| `src/build_output.rs` | Parses errors and warnings from compilers, linters and test runners |
+| `src/log_text.rs`, `src/pictures.rs` | Strips ANSI escape codes from output, captures page screenshots and extracts app icons |
+| `assets/` | App icon, themes and third-party licence texts |
+| `scripts/`, `scripts/linux/` | Build, install, packaging and third-party notice scripts for Windows and Linux |

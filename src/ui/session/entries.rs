@@ -214,7 +214,7 @@ pub(super) fn last_lines(text: &str, most: usize) -> String {
 }
 
 pub(super) fn copies_code(code: String) -> Button {
-    tool("copy-code", IconName::Copy, "Copy this code").on_click(move |_, _, cx| {
+    tool("copy-code", IconName::Copy, "Copy code").on_click(move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
     })
 }
@@ -355,7 +355,7 @@ impl SessionTab {
         let pill = || {
             h_flex()
                 .id("down")
-                .pressable("Go to the latest", ink)
+                .pressable("Latest messages", ink)
                 .h(px(32.))
                 .px_3()
                 .gap_1p5()
@@ -543,7 +543,7 @@ impl SessionTab {
                 .children(time.map(|at_ms| div().pr_2().child(said_at(at_ms, now_ms()))))
                 .children(branches)
                 .child(
-                    tool(("copy", index), IconName::Copy, "Copy this message").on_click(
+                    tool(("copy", index), IconName::Copy, "Copy message").on_click(
                         move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                         },
@@ -551,20 +551,17 @@ impl SessionTab {
                 )
                 .when(saves, |buttons| {
                     buttons.child(
-                        tool(
-                            ("save", index),
-                            IconName::Save,
-                            "Save this answer as Markdown",
-                        )
-                        .on_click(move |_, _, cx| {
-                            this.update(cx, |this, cx| {
-                                let (title, text) = (this.title(cx), saved.clone());
-                                this.hub.update(cx, |hub, cx| {
-                                    hub.save_markdown(&title, move || Ok(text), cx);
-                                });
-                            })
-                            .ok();
-                        }),
+                        tool(("save", index), IconName::Save, "Save answer as Markdown").on_click(
+                            move |_, _, cx| {
+                                this.update(cx, |this, cx| {
+                                    let (title, text) = (this.title(cx), saved.clone());
+                                    this.hub.update(cx, |hub, cx| {
+                                        hub.save_markdown(&title, move || Ok(text), cx);
+                                    });
+                                })
+                                .ok();
+                            },
+                        ),
                     )
                 })
         };
@@ -661,7 +658,7 @@ impl SessionTab {
                 let shown = Folded {
                     glyph: IconName::ScrollText,
                     label: "Summary",
-                    first: "What the agent still knows of what was said before".to_owned(),
+                    first: "Summary of earlier messages kept in context".to_owned(),
                     text,
                 };
                 self.folded(wide, index, at, shown, window, cx)
@@ -1036,7 +1033,7 @@ impl SessionTab {
         h_flex().child(
             div()
                 .id(("picture", Arc::as_ptr(&picture) as usize))
-                .pressable("Open this picture", ink(cx))
+                .pressable("Open picture", ink(cx))
                 .max_w_full()
                 .cursor_pointer()
                 .child(

@@ -254,7 +254,7 @@ impl ScriptsPanel {
                 this.child(quiet(11., time, cx).flex_shrink_0())
             })
             .when_some(tab.clone().filter(|_| going), |this, tab| {
-                this.child(tool(("stop", index), IconName::Square, "Stop it").on_click(
+                this.child(tool(("stop", index), IconName::Square, "Stop").on_click(
                     move |_, _, cx| {
                         cx.stop_propagation();
                         tab.update(cx, |tab, cx| tab.stop(cx));
@@ -309,7 +309,7 @@ impl Render for ScriptsPanel {
                         )
                     })
                     .child(
-                        tool("refresh", IconName::RotateCw, "Look for scripts again")
+                        tool("refresh", IconName::RotateCw, "Refresh scripts")
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
                 cx,
@@ -318,7 +318,7 @@ impl Render for ScriptsPanel {
                 this.child(empty(
                     IconName::Play,
                     "No scripts here",
-                    "Lattice lists what package.json, Cargo, Make, just, VS Code tasks and similar files of the current folder can run.",
+                    "Lattice looks for scripts in the current folder, including package.json, Cargo, Make, just and VS Code tasks.",
                     None,
                     cx,
                 ))

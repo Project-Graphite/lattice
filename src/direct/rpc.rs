@@ -38,7 +38,7 @@ impl Out {
     }
 
     pub fn refuse(&mut self, id: &Value) {
-        let error = json!({"code": -32601, "message": "Lattice does not know this request"});
+        let error = json!({"code": -32601, "message": "Unknown request"});
         self.lines.push(json!({"id": id, "error": error}));
     }
 

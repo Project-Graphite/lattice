@@ -104,7 +104,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut(
         "lattice::AddToMessage",
-        "Add what is open or selected to your message",
+        "Add the open item or selection to your message",
         &["alt-k"],
     ),
     shortcut(
@@ -129,14 +129,10 @@ pub const SHORTCUTS: &[Shortcut] = &[
         "Close the tab",
         &["ctrl-w", "ctrl-shift-w"],
     ),
-    shortcut(
-        "lattice::RecentTab",
-        "Tab used before this one",
-        &["ctrl-tab"],
-    ),
+    shortcut("lattice::RecentTab", "Last used tab", &["ctrl-tab"]),
     shortcut(
         "lattice::EarlierTab",
-        "Back through the tabs used before",
+        "Cycle through recently used tabs",
         &["ctrl-shift-tab"],
     ),
     shortcut("lattice::NextTab", "Next tab", &["ctrl-pagedown"]),
@@ -202,7 +198,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
         &["ctrl-alt-down"],
     ),
     shortcut("lattice::MoveAcross", "Move the tab to the other side", &[]),
-    shortcut("lattice::EvenPanes", "Even out the panes", &[]),
+    shortcut("lattice::EvenPanes", "Equalise panes", &[]),
     shortcut("lattice::PinTab", "Pin or unpin the tab", &[]),
     shortcut("lattice::CloseOthers", "Close other tabs", &[]),
     shortcut("lattice::CloseRight", "Close tabs to the right", &[]),
@@ -251,12 +247,12 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::NewScratch", "New scratch workspace", &[]),
     shortcut(
         "lattice::QuitLattice",
-        "Quit Lattice and bring every window back next time",
+        "Quit and restore all windows next time",
         &[],
     ),
     shortcut(
         "lattice::ShowEverything",
-        "Show only this workspace's sessions, or every session",
+        "Show sessions from this workspace or all workspaces",
         &[],
     ),
     shortcut(
@@ -338,7 +334,7 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut(
         "editor::WriteNote",
-        "Write a note to the agent on these lines",
+        "Write a note to the agent on selected lines",
         &["shift-alt-k"],
     ),
     shortcut(
@@ -364,7 +360,7 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
         "Organise imports",
         &["shift-alt-o"],
     ),
-    shortcut("lattice::Suggest", "Suggest here", &["ctrl-space"]),
+    shortcut("lattice::Suggest", "Suggestions", &["ctrl-space"]),
     shortcut("lattice::NextProblem", "Next problem", &["f8"]),
     shortcut(
         "lattice::PreviousProblem",
@@ -428,12 +424,12 @@ pub const EDITOR_SHORTCUTS: &[Shortcut] = &[
     shortcut("editor::SelectLine", "Select the line", &["ctrl-l"]),
     shortcut(
         "editor::SelectMore",
-        "Select more around the cursor",
+        "Expand selection",
         &["shift-alt-right"],
     ),
     shortcut(
         "editor::SelectLess",
-        "Select less around the cursor",
+        "Shrink selection",
         &["shift-alt-left"],
     ),
     shortcut("editor::JoinLines", "Join lines", &[]),
@@ -453,12 +449,12 @@ pub const TERMINAL_SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut(
         "terminal::PreviousCommand",
-        "Go to the command above, or to your message above",
+        "Previous command or message from you",
         &["ctrl-up"],
     ),
     shortcut(
         "terminal::NextCommand",
-        "Go to the command below, or to your message below",
+        "Next command or message from you",
         &["ctrl-down"],
     ),
     shortcut(
@@ -469,7 +465,7 @@ pub const TERMINAL_SHORTCUTS: &[Shortcut] = &[
     shortcut("terminal::RunAgain", "Run the last command again", &[]),
     shortcut(
         "terminal::ShowProblems",
-        "Show the problems in the output",
+        "Show problems in terminal output",
         &["ctrl-shift-m"],
     ),
     shortcut(
@@ -643,9 +639,7 @@ pub fn bundle(settings: &Settings, folder: &Path) -> Result<Bundle, String> {
             .map(|(file, bytes)| {
                 String::from_utf8(bytes)
                     .map(|text| (file.clone(), text))
-                    .map_err(|_| {
-                        format!("{name}/{file} is not a text file, so it cannot be exported")
-                    })
+                    .map_err(|_| format!("{name}/{file} is not a text file and cannot be exported"))
             })
             .collect::<Result<_, _>>()?;
         found.insert(name, files);
@@ -708,13 +702,13 @@ pub fn read_bundle(text: &str) -> Result<Bundle, String> {
     let bundle = serde_json::from_str::<Bundle>(text)
         .map_err(|error| format!("This is not a Lattice customisation file: {error}"))?;
     if bundle.lattice_customisation != 1 {
-        return Err("This file comes from a newer Lattice".to_owned());
+        return Err("Requires a newer version of Lattice".to_owned());
     }
     for (name, files) in &bundle.mods {
         let inside = |file: &str| file.split('/').all(is_plain_name);
         if !is_plain_name(name) || !files.keys().all(|file| inside(file)) {
             return Err(format!(
-                "The mod \"{name}\" has a file path that leaves its folder"
+                "The mod \"{name}\" includes a path outside its folder"
             ));
         }
     }

@@ -147,14 +147,16 @@ impl BrowserSettings {
                 .child(pictured(addon.extension.name.clone(), addon.icon.clone()))
             });
             setting("Extensions")
-                .about("From your browsers. They start signed out, and stay out of private tabs.")
+                .about(
+                    "Extensions from your browsers start signed out and don't run in private tabs.",
+                )
                 .below()
                 .child(ticks(toggles))
         });
         section
             .child(
                 setting("Suggest addresses from")
-                    .about("Reads bookmarks and history only, and keeps no copy.")
+                    .about("Lattice reads bookmarks and history without saving a copy.")
                     .below()
                     .child(ticks(profiles)),
             )

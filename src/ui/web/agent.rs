@@ -303,7 +303,7 @@ impl WebTab {
                     tool(
                         "web-stop-agent",
                         IconName::CircleStop,
-                        "Stop it from using this page",
+                        "Stop agent from using page",
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.guests.stopped.push(id);

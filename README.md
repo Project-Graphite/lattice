@@ -18,7 +18,7 @@ All your sessions share one list. You can see who's still working and who needs 
 
 A session opens in its terminal. Press `Ctrl+Shift+I` to read it as a conversation. Everything the agent did along the way folds into one line, leaving the answer in full. Open a step to see exactly what changed or what a command printed.
 
-You can keep a file open beside the conversation and look through the Git changes as you go. Claude Code can also work with the board, terminals and web tabs inside Lattice, including Playwright's pages on Windows.
+You can keep a file open beside the conversation and look through the Git changes as you go. Claude Code can also work with a visual board, terminals and web tabs inside Lattice, including Playwright's pages on Windows.
 
 There's a round table where the agents sit as little characters and raise a hand when they need you. I can't defend this one, I just like it.
 

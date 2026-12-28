@@ -65,7 +65,7 @@ pub fn mark(plan: &Limits, model: &str, cx: &App) -> Option<Stateful<Div>> {
     Some(
         h_flex()
             .id("status-plan")
-            .pressable("What is left of the plan", ink)
+            .pressable("Remaining plan limits", ink)
             .flex_shrink_0()
             .cursor_pointer()
             .text_color(match window.used_at(now) {

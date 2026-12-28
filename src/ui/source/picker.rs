@@ -98,7 +98,7 @@ impl Render for Picker {
                 div()
                     .h(ROW)
                     .text_color(ink.muted)
-                    .child("No branch has that name")
+                    .child("Branch not found")
                     .into_any_element()
             } else {
                 uniform_list(

@@ -207,9 +207,9 @@ impl Workspace {
             .partition(|member| matches!(member, Member::Folder { .. }));
         if parked > 0 {
             let said = if parked == 1 {
-                "1 session of the group is open in another workspace".to_owned()
+                "1 group session open in another workspace".to_owned()
             } else {
-                format!("{parked} sessions of the group are open in other workspaces")
+                format!("{parked} group sessions open in other workspaces")
             };
             self.say(said.into(), false, cx);
         }
@@ -270,7 +270,7 @@ impl Workspace {
             .filter_map(|tab| self.tab_member(tab.id, cx))
             .collect::<Vec<_>>();
         if members.is_empty() {
-            self.hub.say("Nothing open can go in a group", cx);
+            self.hub.say("No open tabs can be grouped", cx);
             return;
         }
         self.new_group(members, window, cx);

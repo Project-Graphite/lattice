@@ -69,9 +69,7 @@ impl Hub {
         cx: &Context<Self>,
     ) -> Task<Result<String, String>> {
         let Some(session) = self.session(id).cloned() else {
-            return Task::ready(Err(
-                "Lattice has not read this session's history yet".to_owned()
-            ));
+            return Task::ready(Err("Session history not read yet".to_owned()));
         };
         let title = name_of(&session.title, |name| {
             let mut sessions = self.index.sessions.iter();
@@ -111,7 +109,7 @@ impl Hub {
                 }
                 cx.background_executor().timer(LOOKS_AGAIN).await;
             }
-            Err("The copy was made, but Lattice does not see it yet. Look for it in the list of sessions in a moment".to_owned())
+            Err("Session copied. Check the session list in a moment".to_owned())
         })
     }
 

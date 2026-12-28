@@ -97,7 +97,7 @@ impl NotesPanel {
                 if longer {
                     if made {
                         this.hub
-                            .say("Made a to-do and kept the whole draft as a note", cx);
+                            .say("Created a to-do and saved the full draft as a note", cx);
                     }
                 } else if this.turn == turn {
                     this.held = None;
@@ -209,7 +209,7 @@ impl NotesPanel {
                         if let Some(what) = keep {
                             let (panel, page) = (panel.clone(), page.clone());
                             menu = menu.separator().item(
-                                PopupMenuItem::new(format!("Keep with this {what}")).on_click(
+                                PopupMenuItem::new(format!("Keep with {what}")).on_click(
                                     move |_, _, cx| {
                                         panel.update(cx, |this, cx| this.keep_here(&page, cx));
                                     },
@@ -238,7 +238,7 @@ impl NotesPanel {
                     true => empty(
                         IconName::ListChecks,
                         "Nothing due today",
-                        "To-dos due today or earlier show up here.",
+                        "Due and overdue to-dos appear here.",
                         None,
                         cx,
                     )

@@ -2,78 +2,85 @@
 
 ## Windows
 
-Download `Lattice-Setup-<version>.exe` from the
-[newest release](https://github.com/Project-Graphite/lattice/releases/latest) and open it. It needs
-Windows 11 and no administrator rights. The setup file isn't code signed yet, so Windows may say it
-doesn't know the publisher; choose **More info**, then **Run anyway**. Each release also carries
-[proof of where it was built](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations):
-`gh attestation verify <file> --repo Project-Graphite/lattice --signer-repo Project-Graphite/actions`.
+1. Download `Lattice-Setup-<version>.exe` from the
+   [latest release](https://github.com/Project-Graphite/lattice/releases/latest) and open it. It needs Windows 11, and no
+   administrator rights.
+2. The installer isn't code signed yet, so if Windows warns you about the publisher, choose **More info**, then
+   **Run anyway**.
+
+To verify where a release
+[was built](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations),
+run `gh attestation verify <file> --repo Project-Graphite/lattice --signer-repo Project-Graphite/actions`.
 
 ## Linux
 
 Download `lattice-<version>-linux-x86_64.tar.gz` from the
-[newest release](https://github.com/Project-Graphite/lattice/releases/latest), then:
+[latest release](https://github.com/Project-Graphite/lattice/releases/latest), then:
 
 ```sh
 tar -xzf lattice-*-linux-x86_64.tar.gz
 sh lattice-*-linux-x86_64/install.sh
 ```
 
-It installs for you alone, without `sudo`, into `~/.local/lib/lattice`, adds Lattice to your applications
-and puts `lattice` in `~/.local/bin`. It needs glibc 2.36 or later (Debian 12, Ubuntu 24.04, Fedora 37),
-WebKitGTK 4.1 and a graphics driver with Vulkan or OpenGL, and says which library is missing.
+This installs Lattice for your user only, without `sudo`, in `~/.local/lib/lattice`. It adds Lattice to your applications
+and the `lattice` command to `~/.local/bin`.
 
-Most things work as on Windows. These don't:
+It needs glibc 2.36 or later (Debian 12, Ubuntu 24.04, Fedora 37), WebKitGTK 4.1 and a graphics driver with Vulkan or
+OpenGL. The installer names any library that is missing.
 
-- On a Wayland desktop Lattice runs through XWayland, and the shortcut that works in every program is not
-  available. Bind a key to `lattice` in your desktop's settings instead: it brings the open window forward.
-- Zoom applies the next time Lattice starts.
-- Web tabs run on WebKitGTK and can't be saved as a picture.
-- Files you copy in Lattice paste in Lattice, not in your file manager.
-- Beacon can't jump to an agent's own window and doesn't notice when you step away.
-- The tray icon needs a desktop that shows them. GNOME needs its AppIndicator extension.
-- WSL, Slate and Duet are for Windows only.
+Linux notes:
+
+- **Global shortcut.** On Wayland, Lattice runs through XWayland. Bind a shortcut to `lattice` in your desktop settings to
+  bring the window forward.
+- **Zoom.** Changes apply the next time Lattice starts.
+- **Web tabs.** Pages run on WebKitGTK (saving a page as an image is Windows-only).
+- **Copied files.** File copy and paste works within Lattice.
+- **Tray icon.** Requires a desktop that supports tray icons (on GNOME, install the AppIndicator extension).
+- **Windows-only features.** WSL, Slate, Duet, jumping to an external agent window and away-from-PC detection are Windows-only.
 
 ## Set up your agents
 
-The first time Lattice starts, it shows Claude Code, Codex and Antigravity and what each one still needs.
-**Install** shows the official command of its maker and runs it in a terminal in that window, only after you
-press **Run it**. **Sign in** opens the agent's own sign-in, and **Connect** is described below. Then pick a
-folder and start your first session. When everything is ready already, the window doesn't open. It opens once by
-itself. After that you find it under **Settings > Agents > Set up**, or as **Set up your agents** in the command
-palette.
+The first time Lattice starts, it lists Claude Code, Codex and Antigravity and what each one still needs:
 
-Then a short tour points at the main parts of the window, in five steps at most. You can keep working while it is open.
-**Skip** ends it, and it doesn't come back by itself. To see it again, press `Ctrl+K` and choose **Take the tour**.
+- **Install** shows the official install command and runs it in a built-in terminal when you choose **Run installer**.
+- **Sign in** opens the agent's sign-in flow.
+- **Connect** links the agent to Lattice, as described below.
 
-If you use Claude Code or Codex only through its extension in VS Code, VS Code Insiders, Cursor, Windsurf or
-Antigravity, there is nothing to install: Lattice uses the program inside the newest version of that extension. One you
-installed yourself comes first. In WSL the agent has to be installed in the distribution itself.
+Then pick a folder and start your first session. After setup, a short tour highlights the main parts of the window in up to
+five steps while you keep working. Choose **Skip** to end it. You can reopen setup under
+**Settings > Agents > Set up** (or **Set up your agents** in search), and replay the tour from search (`Ctrl+K`) with
+**Take the tour**.
+
+If you use Claude Code or Codex only through its extension in VS Code, VS Code Insiders, Cursor, Windsurf or Antigravity,
+there is nothing extra to install: Lattice uses the program inside the newest version of that extension. A standalone
+install takes priority. In WSL, install the agent inside the distribution.
 
 ## Connect your agents
 
-The start page lists the agents it found that aren't connected yet, with the file each one keeps its
-settings in. **Connect** connects them all, backs those files up first and has Codex trust the new hooks.
-**Show the changes** shows every line before anything is written, and **Not now** puts the list away.
+The start page lists agents that aren't connected yet, with the settings file of each one.
 
-**Settings > Agents** connects, repairs and disconnects each agent. If you already use the Beacon app, its
-connections work here as they are.
+- **Connect** backs up those files, connects every listed agent and marks the new hooks as trusted in Codex.
+- **Preview changes** shows every line before anything is written.
+- **Not now** hides the list.
 
-Lattice knows a Claude Code account by its folder: the usual one, the one `CLAUDE_CONFIG_DIR` points to,
-those in `~/.claude-profiles` and any you add under **Settings > Agents > Another Claude folder**. The past
-sessions of all of them are listed, and one goes on under the account it belongs to. For Codex, Lattice
-follows `CODEX_HOME`.
+Connect, repair or disconnect each agent later under **Settings > Agents**. Connections made by the Beacon app work here
+as they are.
+
+Lattice finds Claude Code accounts by their folder: the default one, the one in `CLAUDE_CONFIG_DIR`, those in
+`~/.claude-profiles` and any you add under **Settings > Agents > Another Claude folder**. Past sessions of every account
+are listed, and each one continues under its own account. For Codex, Lattice follows `CODEX_HOME`.
 
 ## Update
 
-When a new version is out, a bar at the bottom of the window offers it. **Update** downloads it, checks
-it and puts it in place while you keep working, and it starts the next time you open Lattice or when you
-choose **Restart now**. If the new version doesn't start, the one you had comes back. **Settings > About**
-looks for a new version straight away and switches the automatic look off.
+When a new version is available, a banner appears at the bottom of the window. **Update** downloads, verifies and installs
+it while you keep working. The new version runs when you choose **Restart now** or reopen Lattice. If it fails to start,
+Lattice rolls back to the previous version.
+
+Under **Settings > About**, you can choose **Check for updates** or turn off **Check automatically**.
 
 ## Remove
 
-Uninstall Lattice in Windows' settings. That also disconnects your agents, unless the Beacon app is
+On Windows, uninstall Lattice in **Settings > Apps**. This also disconnects your agents, unless the Beacon app is
 installed and still uses the connection. Your settings stay in `%LOCALAPPDATA%\Lattice` until you delete
 that folder.
 
@@ -91,8 +98,8 @@ Needs Rust 1.100 or later and Visual Studio Build Tools with the C++ workload.
 This builds the app and Beacon's helper, copies both to `%LOCALAPPDATA%\Programs\Lattice` and adds a
 Start menu shortcut. It can run while Lattice is open.
 
-On Linux it needs Rust 1.100 or later and the packages in `scripts/linux/packages.txt`, which are named as
-on Debian and Ubuntu. This makes the same archive a release has, in `dist`:
+On Linux, you need Rust 1.100 or later and the packages listed in `scripts/linux/packages.txt` (using Debian and Ubuntu
+package names). This builds the release archive in `dist`:
 
 ```sh
 sudo apt install $(cat scripts/linux/packages.txt)
@@ -101,16 +108,14 @@ sh scripts/linux/package.sh
 
 ## Connect Strata's notes
 
-Switch **Strata and notes** on in **Customise > Mods** first. The Strata tab uses its own sign-in. The notes panel needs an access token:
+Turn on **Strata and notes** in **Customise > Mods** first. The Strata tab uses its own sign-in. The notes panel needs an access token:
 
 1. Open the notes panel with `Ctrl+J` and choose **Create a token**.
 2. Give it `items:read`, `items:write`, `spaces:read` and `account:read`.
-3. Paste it into the panel. Windows Credential Manager, or your keyring on Linux, keeps it for that
-   address only.
+3. Paste it into the panel. Windows Credential Manager (or your Linux keyring) stores it for that address only.
 
-Your own copy of Strata works too: change the address in **Settings > Web**. It has to start with
-`https://`, unless it runs on this PC.
+To use a self-hosted Strata instance, change the address in **Settings > Web**. It must start with `https://` unless it runs
+locally.
 
-Strata gives and takes only plain text here, so pages and notes written elsewhere open read only. Choose
-**Edit as text** to change one. You don't see its formatting, images and tables here, but Strata keeps
-them. Your own copy of Strata needs version 2.1.1 or later for that.
+Lattice edits plain text, so formatted pages and notes open read-only. Choose **Edit as text** to change one. Strata
+keeps the formatting, images and tables. A self-hosted Strata needs version 2.1.1 or later for this.

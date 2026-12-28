@@ -93,7 +93,7 @@ impl Connect {
                     if !problems.is_empty() {
                         hub.fail(problems.join("\n"), cx);
                     } else if connect {
-                        hub.say("Connected. Restart the agents that are already open", cx);
+                        hub.say("Connected. Restart any agents already running", cx);
                     }
                 })
                 .ok();
@@ -219,14 +219,14 @@ pub fn card(connect: &Entity<Connect>, hub: &Hub, cx: &App) -> Option<Div> {
                             .child(
                                 quiet(
                                     12.5,
-                                    "See what they do live and answer them here. Lattice adds its hooks to these files and keeps a backup.",
+                                    "Track agent activity and respond here. Files are backed up before adding hooks.",
                                     cx,
                                 )
                                 .flex_1()
                                 .min_w(px(260.)),
                             )
                             .child(
-                                button("show-plans", if this.plans.is_some() { "Hide the changes" } else { "Show the changes" })
+                                button("show-plans", if this.plans.is_some() { "Hide changes" } else { "Preview changes" })
                                     .ghost()
                                     .disabled(this.changing)
                                     .on_click(move |_, _, cx| {

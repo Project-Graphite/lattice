@@ -17,7 +17,7 @@ use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use std::path::Path;
 
-const NO_TOKEN: &str = "Only if the address needs one";
+const NO_TOKEN: &str = "Only if the service requires one";
 
 pub struct BeaconSettings {
     hub: Entity<Hub>,
@@ -156,7 +156,7 @@ impl BeaconSettings {
         } else {
             next.save(&home)
                 .err()
-                .map(|error| format!("Could not save the away alerts: {error}"))
+                .map(|error| format!("Couldn't save away alerts: {error}"))
         };
         self.away = Ok(next);
         if let Some(problem) = failed.or_else(|| problem.map(str::to_owned)) {
@@ -184,7 +184,7 @@ impl BeaconSettings {
         spawn_then(cx, async move { away.send(&[]) }, |this, sent, cx| {
             this.testing = false;
             this.hub.update(cx, |hub, cx| match sent {
-                Ok(()) => hub.say("The test alert was sent", cx),
+                Ok(()) => hub.say("Test alert sent", cx),
                 Err(problem) => hub.fail(problem, cx),
             });
             cx.notify();
@@ -202,12 +202,12 @@ impl BeaconSettings {
         };
         let about = match agent.status.state {
             HooksState::Installed if !agent.is_trusted => {
-                "Connected, but Codex does not trust it yet".to_owned()
+                "Connected. Codex doesn't trust the hooks yet".to_owned()
             }
             HooksState::Installed => "Connected".to_owned(),
             HooksState::NotInstalled => "Not connected".to_owned(),
             HooksState::NeedsRepair if agent.turns_hooks_off() => {
-                "Its settings turn every hook off with disableAllHooks".to_owned()
+                "All hooks are disabled by disableAllHooks".to_owned()
             }
             HooksState::NeedsRepair => "Connected, but incomplete or out of date".to_owned(),
         };
@@ -230,7 +230,7 @@ impl BeaconSettings {
             .children(agent.added.clone().map(|folder| {
                 button(("forget", at), "Remove")
                     .ghost()
-                    .tooltip("Lattice forgets this folder. Nothing in it changes")
+                    .tooltip("Remove folder from list. Contents stay unchanged")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_folders(
                             |home| beacon_core::accounts::remove_custom(home, &folder),
@@ -259,7 +259,7 @@ impl BeaconSettings {
             .border_color(ink.outline_strong)
             .child(quiet(
                 12.5,
-                "This is what changes. The file is backed up first.",
+                "Review the changes below. Lattice backs up the file first.",
                 cx,
             ))
             .child(plan_box("plan", text.to_owned(), cx))
@@ -283,8 +283,9 @@ impl BeaconSettings {
     }
 
     pub fn away_section(&self, cx: &mut Context<Self>) -> Div {
-        let section = settings_section("Away from the PC", cx);
-        let switch = setting("When I am away").about("Send what needs me to my phone");
+        let section = settings_section("Away alerts", cx);
+        let switch =
+            setting("When I am away").about("Send requests needing my attention to my phone");
         let away = match &self.away {
             Ok(away) => away,
             Err(problem) => {
@@ -307,7 +308,7 @@ impl BeaconSettings {
         }
         section
             .child(
-                setting("Send it through")
+                setting("Service")
                     .child(segments(
                         &[("ntfy", Service::Ntfy), ("Webhook", Service::Webhook)],
                         away.service,
@@ -331,9 +332,9 @@ impl BeaconSettings {
                     .child(div().w(px(240.)).child(Input::new(&self.token).small())),
             )
             .child(
-                setting("Away means idle for")
+                setting("Mark as away after")
                     .child(
-                        button("test-away", "Send a test")
+                        button("test-away", "Send test")
                             .loading(self.testing)
                             .disabled(away.problem().is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.test_away(cx))),
@@ -360,7 +361,7 @@ impl BeaconSettings {
             0
         };
         settings_section("Beacon", cx)
-            .child(setting("Beacon runs").about(whereabouts).child(icon(
+            .child(setting("Beacon status").about(whereabouts).child(icon(
                 if running {
                     IconName::RadioTower
                 } else {
@@ -387,7 +388,7 @@ impl BeaconSettings {
             .child(
                 setting("Another Claude folder").child(
                     button("add-claude", "Add folder")
-                        .tooltip("One that CLAUDE_CONFIG_DIR points to")
+                        .tooltip("Folder specified by CLAUDE_CONFIG_DIR")
                         .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
                 ),
             )
@@ -397,11 +398,11 @@ impl BeaconSettings {
 fn whereabouts(live: &Live, settings: &Settings, home: &Path) -> String {
     match live.source {
         Source::Here if live.app_open => {
-            "Inside Lattice. The Beacon app is open too and raises the alerts".to_owned()
+            "In Lattice. The Beacon app handles alerts while open".to_owned()
         }
         Source::Here => "Inside Lattice".to_owned(),
         Source::Elsewhere if live.app_open => {
-            "In the Beacon app, which also raises the alerts".to_owned()
+            "In the Beacon app, which also sends alerts".to_owned()
         }
         Source::Elsewhere => "In another program on this PC".to_owned(),
         Source::Files => live.problem.clone().unwrap_or_else(|| {
@@ -410,7 +411,7 @@ fn whereabouts(live: &Live, settings: &Settings, home: &Path) -> String {
             } else if beacon::is_connected(home) {
                 "Starting".to_owned()
             } else {
-                "Waiting for an agent. Connect one below".to_owned()
+                "Connect an agent below to get started".to_owned()
             }
         }),
     }

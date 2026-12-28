@@ -393,9 +393,9 @@ impl Home {
             .when(nothing, |this| {
                 this.child(div().text_size(px(13.)).text_color(ink.muted).child(
                     if hub.index.reading.is_some() {
-                        "Reading your sessions"
+                        "Loading sessions…"
                     } else {
-                        "Your past sessions appear here"
+                        "Your recent sessions will appear here"
                     },
                 ))
             })
@@ -417,7 +417,7 @@ impl Home {
         let news = if !sitting.is_empty() {
             sitting.join(", ")
         } else if working.len() > 1 {
-            format!("{} agents are at work", working.len())
+            format!("{} agents working", working.len())
         } else {
             return None;
         };

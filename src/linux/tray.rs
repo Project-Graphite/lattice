@@ -40,7 +40,7 @@ impl Tray {
             .name("tray".to_owned())
             .spawn(move || {
                 if let Err(error) = block_on(run(outbox, &stopped)) {
-                    eprintln!("The tray icon could not be shown: {error}");
+                    eprintln!("Tray icon not shown: {error}");
                 }
             })
             .ok()?;

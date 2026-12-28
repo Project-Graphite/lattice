@@ -70,7 +70,7 @@ impl Hub {
     ) {
         let space = desk.read(cx).space;
         let (home, settings) = (self.paths.home.clone(), self.settings.clone());
-        self.say("Starting it in the background", cx);
+        self.say("Starting background session", cx);
         let starting = async move { background::start(&home, &start, &settings) };
         spawn_then(cx, starting, move |this, started, cx| match started {
             Ok(job) => {
@@ -129,7 +129,7 @@ impl Hub {
             move |this, removal, window, cx| match removal {
                 Removal::Removed => match then_delete {
                     Some(session) => this.delete_session(session, cx),
-                    None => this.say("Removed. The conversation is kept", cx),
+                    None => this.say("Removed. You can resume the conversation later", cx),
                 },
                 Removal::Refused {
                     why,
@@ -148,7 +148,7 @@ impl Hub {
                 ),
                 Removal::Refused { why, .. } => ask(
                     cx.entity(),
-                    "Claude Code kept it",
+                    "Claude Code couldn't remove session",
                     why,
                     "OK",
                     |_, _, _| {},
@@ -191,9 +191,9 @@ pub(super) fn ask(
 pub fn confirm_removal(hub: &Entity<Hub>, job: Job, window: &mut Window, cx: &mut App) {
     ask(
         hub.clone(),
-        "Remove this background session?",
+        "Remove background session?",
         format!(
-            "{} leaves the list. Its conversation is kept and can be continued later.",
+            "{} will be removed from the list. You can resume the conversation later.",
             hub.read(cx).job_name(&job)
         ),
         "Remove",

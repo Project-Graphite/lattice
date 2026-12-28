@@ -97,7 +97,7 @@ pub fn recycle(paths: &[PathBuf]) -> Result<(), String> {
     };
     let code = unsafe { SHFileOperationW(&mut operation) };
     if code != 0 || paths.iter().any(|path| path.exists()) {
-        return Err("Windows could not move everything to the recycle bin".to_owned());
+        return Err("Couldn't move everything to the recycle bin".to_owned());
     }
     Ok(())
 }

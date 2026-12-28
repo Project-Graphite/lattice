@@ -130,7 +130,7 @@ fn decoded(bytes: &[u8]) -> Option<String> {
 
 fn patch(name: &str, old: &str, new: &str) -> Result<String, &'static str> {
     if old == new {
-        return Err("The two are the same");
+        return Err("Versions are identical");
     }
     let body = similar::TextDiff::from_lines(old, new)
         .unified_diff()
@@ -146,19 +146,19 @@ fn pick(root: Option<&Path>, path: &Path, item: &Item, older: Option<&Item>, loo
         text: None,
     };
     let Some(bytes) = item.bytes(root) else {
-        return none("The file is not there in this version");
+        return none("File unavailable in this version");
     };
     if bytes.len() > COMPARED {
-        return none("This version is too large to show");
+        return none("Version too large to show");
     }
     let Some(text) = decoded(&bytes) else {
-        return none("This version is not text");
+        return none("Version is not text");
     };
     let changed = |before: Option<Vec<u8>>| match before
         .map_or(Some(String::new()), |bytes| decoded(&bytes))
     {
         Some(before) => patch(&name, &before, &text),
-        None => Err("The version before it is not text"),
+        None => Err("Previous version is not text"),
     };
     let patch = match (look, item) {
         (Look::Whole, _) => Err(""),
@@ -170,10 +170,10 @@ fn pick(root: Option<&Path>, path: &Path, item: &Item, older: Option<&Item>, loo
         },
         (Look::Change, Item::Copy(_)) => changed(older.and_then(|older| older.bytes(root))),
         (Look::Now, _) => match fs::read(path) {
-            Ok(now) if now.len() > COMPARED => Err("The file is now too large to compare"),
+            Ok(now) if now.len() > COMPARED => Err("File now too large to compare"),
             Ok(now) => match decoded(&now) {
                 Some(now) => patch(&name, &text, &now),
-                None => Err("The file is no longer text"),
+                None => Err("File is no longer text"),
             },
             Err(_) => patch(&name, &text, ""),
         },
@@ -291,7 +291,7 @@ impl HistoryTab {
                 DiffFile::parse(&patch)
                     .ok()
                     .filter(|files| !files.is_empty())
-                    .ok_or("There is no difference to show")
+                    .ok_or("No differences")
             });
             let language = language(&path, picked.text.as_deref().unwrap_or_default());
             (files, picked.text, language)
@@ -375,7 +375,8 @@ impl HistoryTab {
                 return;
             };
             if let Err(error) = files::write(&path, &bytes) {
-                self.hub.fail(format!("Not put back: {error}"), cx);
+                self.hub
+                    .fail(format!("Couldn't restore version: {error}"), cx);
                 return;
             }
         }
@@ -531,7 +532,7 @@ impl HistoryTab {
             )
             .child(div().flex_1().flex_shrink_0().child(detail))
             .child(
-                tool("history-refresh", IconName::RefreshCw, "Read it again")
+                tool("history-refresh", IconName::RefreshCw, "Refresh")
                     .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
             )
             .child(
@@ -556,7 +557,7 @@ impl HistoryTab {
             .child(segments(
                 &[
                     ("Change", Look::Change),
-                    ("Against now", Look::Now),
+                    ("Compare with current", Look::Now),
                     ("Whole file", Look::Whole),
                 ],
                 self.look,
@@ -577,17 +578,17 @@ impl HistoryTab {
             .child(
                 Button::new("put-back")
                     .xsmall()
-                    .label("Put this version back")
+                    .label("Restore version")
                     .disabled(missing)
                     .on_click(cx.listener(|this, _, _, cx| this.put_back(cx))),
             )
             .child(
-                tool("history-copy", IconName::Copy, "Copy this version")
+                tool("history-copy", IconName::Copy, "Copy version")
                     .disabled(missing)
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(text) = this.text.clone() {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            this.hub.say("Copied this version", cx);
+                            this.hub.say("Version copied", cx);
                         }
                     })),
             )
@@ -616,9 +617,11 @@ impl Render for HistoryTab {
             return base;
         }
         if count == 0 {
-            let why = self.timeline.problem.clone().unwrap_or_else(|| {
-                "Git has no commits for this file and Lattice has not kept a copy of it.".to_owned()
-            });
+            let why = self
+                .timeline
+                .problem
+                .clone()
+                .unwrap_or_else(|| "No Git commits or local copies.".to_owned());
             return base.child(empty(
                 IconName::RotateCcwClock,
                 "No history yet",

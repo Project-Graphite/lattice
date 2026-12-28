@@ -105,7 +105,7 @@ fn listen(heard: Mailbox<Heard>, _: &mut App) {
         }
         Event::Closed { tag } => heard.send(Heard::Closed { tag }),
         Event::Moved => heard.send(Heard::Moved),
-        Event::Failed { why } => eprintln!("A notification could not be shown: {why}"),
+        Event::Failed { why } => eprintln!("Notification not shown: {why}"),
     });
 }
 

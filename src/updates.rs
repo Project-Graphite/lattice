@@ -74,16 +74,16 @@ fn newer_at(address: &str, running: &str) -> Result<Option<Release>, String> {
         .get(address)
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|error| format!("GitHub is out of reach: {error}"))?;
+        .map_err(|error| format!("GitHub unavailable: {error}"))?;
     match answer.status().as_u16() {
         200 => {}
         404 => return Ok(None),
-        code => return Err(format!("GitHub answered with error {code}")),
+        code => return Err(format!("GitHub returned error {code}")),
     }
     let latest: Published = answer
         .body_mut()
         .read_json()
-        .map_err(|error| format!("GitHub sent something unexpected: {error}"))?;
+        .map_err(|error| format!("Couldn't read GitHub's release information: {error}"))?;
     let version = latest.tag_name.trim_start_matches('v').to_owned();
     if number(&version)
         .ok_or_else(|| format!("{} is not a version", latest.tag_name))?
@@ -101,7 +101,7 @@ fn newer_at(address: &str, running: &str) -> Result<Option<Release>, String> {
             let sha256 = asset.digest.as_ref()?.strip_prefix("sha256:")?.to_owned();
             Some((asset, sha256))
         })
-        .ok_or_else(|| format!("Lattice {version} has no setup file that can be checked"))?;
+        .ok_or_else(|| format!("No verifiable installer is available for Lattice {version}"))?;
     Ok(Some(Release {
         version,
         page: latest.html_url,
@@ -112,7 +112,7 @@ fn newer_at(address: &str, running: &str) -> Result<Option<Release>, String> {
 }
 
 fn download(release: &Release, folder: &Path, received: &AtomicU64) -> Result<PathBuf, String> {
-    let failed = |error: &dyn std::fmt::Display| format!("The download stopped: {error}");
+    let failed = |error: &dyn std::fmt::Display| format!("Download interrupted: {error}");
     let answer = agent(Duration::from_secs(30 * 60))
         .get(&release.setup)
         .call()
@@ -133,7 +133,7 @@ fn download(release: &Release, folder: &Path, received: &AtomicU64) -> Result<Pa
         }
     }
     if mods::sha256(&bytes) != release.sha256 {
-        return Err("The download does not match what was released, so it was not used".to_owned());
+        return Err("The download failed SHA-256 verification. Lattice didn't install it. Try downloading again".to_owned());
     }
     let setup = folder.join(setup_name(&release.version));
     fs::create_dir_all(folder)
@@ -198,13 +198,11 @@ pub fn install(
             })
         };
         set_up.map_err(|problem| {
-            format!("The setup did not finish, so nothing changed. {problem}")
+            format!("Installation didn't finish. Your version is unchanged. {problem}")
         })?;
         run(&install.exe, vec!["--self-check".to_owned()])
             .map(drop)
-            .map_err(|problem| {
-                format!("The new version does not start here, so the one you have stays. {problem}")
-            })
+            .map_err(|problem| format!("Couldn't start update. Current version kept. {problem}"))
     });
     let _ = fs::remove_dir_all(&folder);
     updated

@@ -180,7 +180,7 @@ pub fn workspace_edit(edit: &Value) -> Result<Vec<(PathBuf, Vec<TextEdit>)>, Str
     if let Some(changes) = edit["documentChanges"].as_array() {
         for change in changes {
             if change["kind"].is_string() {
-                return Err("This change also creates, renames or deletes files".to_owned());
+                return Err("Change also creates, renames or deletes files".to_owned());
             }
             add(
                 change["textDocument"]["uri"].as_str().unwrap_or_default(),

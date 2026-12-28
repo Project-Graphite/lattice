@@ -49,7 +49,7 @@ pub async fn carry_out(launch: Launch, orders: Vec<Order>) -> Result<(), String>
         problem: None,
     };
     let connection =
-        rpc::connect(launch, orders).map_err(|error| format!("Codex could not start: {error}"))?;
+        rpc::connect(launch, orders).map_err(|error| format!("Couldn't start Codex: {error}"))?;
     loop {
         for event in connection.told.receive().await {
             if let Event::Gone(problem) = event {

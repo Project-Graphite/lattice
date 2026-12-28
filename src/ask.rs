@@ -58,7 +58,7 @@ pub fn save(data: &Path, name: &str, brief: &str) -> Result<PathBuf, String> {
     let file = folder.join(name);
     fs::create_dir_all(&folder)
         .and_then(|()| fs::write(&file, brief))
-        .map_err(|error| format!("The brief could not be written: {error}"))?;
+        .map_err(|error| format!("Couldn't write brief: {error}"))?;
     Ok(file)
 }
 
@@ -115,14 +115,14 @@ fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
 pub fn prepare_source(folder: &Path, repository: &str) -> Result<(), String> {
     if !folder.join(".git").exists() {
         if fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some()) {
-            return Err(format!("{} is not a copy of the source", folder.display()));
+            return Err(format!("{} isn't a source checkout", folder.display()));
         }
         fs::create_dir_all(folder).map_err(|error| error.to_string())?;
         git(folder, &["clone", "--quiet", repository, "."])?;
     }
     if !is_source(folder) {
         return Err(format!(
-            "{} does not hold Lattice's source",
+            "{} doesn't contain the Lattice source code",
             folder.display()
         ));
     }

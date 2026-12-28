@@ -181,7 +181,7 @@ pub fn run(root: &Path, args: &[&str]) -> Result<String, String> {
         .args(["-c", "color.ui=false"])
         .args(args)
         .output()
-        .map_err(|error| format!("git could not start: {error}"))?;
+        .map_err(|error| format!("couldn't start git: {error}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -200,13 +200,13 @@ fn fed(folder: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("git could not start: {error}"))?;
+        .map_err(|error| format!("couldn't start git: {error}"))?;
     let stdin = child.stdin.take();
     let output = std::thread::scope(|scope| {
         scope.spawn(move || stdin.map(|mut stdin| stdin.write_all(input)));
         child.wait_with_output()
     })
-    .map_err(|error| format!("git could not run: {error}"))?;
+    .map_err(|error| format!("git failed: {error}"))?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
@@ -233,7 +233,7 @@ pub fn indexed(path: &Path) -> Option<Vec<u8>> {
 }
 
 pub fn stage_content(path: &Path, content: &[u8]) -> Result<(), String> {
-    let (folder, name) = beside(path).ok_or("This file has no folder")?;
+    let (folder, name) = beside(path).ok_or("File has no folder")?;
     let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).trim().to_owned();
     let listed = text(fed(
         folder,
@@ -247,9 +247,7 @@ pub fn stage_content(path: &Path, content: &[u8]) -> Result<(), String> {
         ],
         &[],
     )?);
-    let (head, full) = listed
-        .split_once('\t')
-        .ok_or("Git does not track this file")?;
+    let (head, full) = listed.split_once('\t').ok_or("File not tracked by Git")?;
     let mode = head.split(' ').next().unwrap_or_default();
     let written = text(fed(
         folder,
@@ -494,7 +492,7 @@ pub fn compare(left: &Path, right: &Path) -> Result<String, String> {
         .args(["diff", "--no-index", "--no-ext-diff", "--no-color", "--"])
         .args([left, right])
         .output()
-        .map_err(|error| format!("git could not start: {error}"))?;
+        .map_err(|error| format!("couldn't start git: {error}"))?;
     if matches!(output.status.code(), Some(0 | 1)) {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {

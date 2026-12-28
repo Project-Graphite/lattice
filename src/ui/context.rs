@@ -26,7 +26,7 @@ impl Fill {
             None => format!("{} in context", tokens(self.tokens)),
         };
         if self.percent().is_some_and(|percent| percent >= WARNS) {
-            format!("{held}. The agent will summarise older conversation soon")
+            format!("{held}. The agent will summarise earlier messages soon")
         } else {
             held
         }

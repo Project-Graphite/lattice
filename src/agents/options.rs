@@ -36,25 +36,25 @@ const CLAUDE: [Mode; 6] = [
     Mode {
         key: "acceptEdits",
         name: "Accept edits",
-        about: "Edits files without asking, asks before commands",
+        about: "Edits files without asking. Asks before running commands",
         flags: &[("--permission-mode", "acceptEdits")],
     },
     Mode {
         key: "plan",
         name: "Plan",
-        about: "Reads and makes a plan, changes nothing before you agree",
+        about: "Plans changes and waits for approval before making them",
         flags: &[("--permission-mode", "plan")],
     },
     Mode {
         key: "auto",
         name: "Auto",
-        about: "A safety check looks at each action instead of asking you",
+        about: "Automatically checks each action for safety without asking you",
         flags: &[("--permission-mode", "auto")],
     },
     Mode {
         key: "dontAsk",
         name: "Never ask",
-        about: "Refuses everything your rules don't already allow",
+        about: "Blocks actions your rules don't explicitly allow",
         flags: &[("--permission-mode", "dontAsk")],
     },
     Mode {
@@ -69,7 +69,7 @@ const CODEX: [Mode; 4] = [
     Mode {
         key: "read-only",
         name: "Read only",
-        about: "Reads files, asks before it changes anything",
+        about: "Reads files and asks before making changes",
         flags: &[
             ("--sandbox", "read-only"),
             ("--ask-for-approval", "on-request"),
@@ -78,7 +78,7 @@ const CODEX: [Mode; 4] = [
     Mode {
         key: "workspace-write",
         name: "Edit this folder",
-        about: "Edits and runs commands in the folder, asks for anything beyond it",
+        about: "Edits files and runs commands here. Asks before going beyond this folder",
         flags: &[
             ("--sandbox", "workspace-write"),
             ("--ask-for-approval", "on-request"),
@@ -87,7 +87,7 @@ const CODEX: [Mode; 4] = [
     Mode {
         key: "approve-for-me",
         name: "Auto",
-        about: "Edits the folder, and a review answers what goes beyond it",
+        about: "Edits this folder. Requests for wider access are reviewed automatically",
         flags: &[("--approve-for-me", "")],
     },
     Mode {
@@ -114,13 +114,13 @@ const ANTIGRAVITY: [Mode; 5] = [
     Mode {
         key: "plan",
         name: "Plan",
-        about: "Reads and makes a plan, changes nothing before you agree",
+        about: "Plans changes and waits for approval before making them",
         flags: &[("--mode", "plan")],
     },
     Mode {
         key: "auto",
         name: "Auto",
-        about: "A safety check looks at each command instead of asking you",
+        about: "Automatically checks each command for safety without asking you",
         flags: &[("--mode", "auto")],
     },
     Mode {
@@ -333,7 +333,7 @@ fn models(agent: Agent, said: &str) -> Vec<Choice> {
                 .captures_iter(section(said, "--model").unwrap_or_default())
                 .map(|found| {
                     let name = found[1][..1].to_uppercase() + &found[1][1..];
-                    model(&found[1], &name, "The latest one")
+                    model(&found[1], &name, "Latest")
                 })
                 .collect()
         }
@@ -387,7 +387,7 @@ pub fn offered(
         }
     };
     if choices.is_empty() {
-        return Err(format!("{} did not say what it offers", agent.name()));
+        return Err(format!("Couldn't load options from {}", agent.name()));
     }
     Ok(choices)
 }

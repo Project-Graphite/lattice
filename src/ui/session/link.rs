@@ -382,7 +382,7 @@ impl SessionTab {
         message: &Message,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let terminal = self.terminal.as_ref().ok_or("The terminal has ended")?;
+        let terminal = self.terminal.as_ref().ok_or("Terminal ended")?;
         type_into(terminal, message, cx)?;
         self.direct.question = None;
         self.direct.chose = None;
@@ -765,7 +765,7 @@ impl SessionTab {
                     if *ending == Ending::Failed {
                         self.direct
                             .failed
-                            .get_or_insert_with(|| "This turn failed".to_owned());
+                            .get_or_insert_with(|| "Turn failed".to_owned());
                     }
                     self.direct.over = Some(Over {
                         at: Instant::now(),
@@ -1343,7 +1343,7 @@ impl SessionTab {
         } else if let Some(terminal) = self.terminal.clone().filter(|_| !self.reading) {
             let has_draft = terminal.read(cx).unsent().is_some();
             let typed = if has_draft || !self.direct.picked.is_empty() {
-                Err("Your message is back in the conversation: you are writing in the terminal, or picked settings for it that the terminal does not have".to_owned())
+                Err("Message returned to conversation. Terminal has unsent text or doesn't support selected settings".to_owned())
             } else {
                 type_into(&terminal, &message, cx)
             };
@@ -1375,9 +1375,7 @@ impl SessionTab {
     }
 
     fn serve(&self, cx: &App) -> Result<(Launch, Status), String> {
-        let session = self
-            .record(cx)
-            .ok_or("Lattice has not read this session's history yet")?;
+        let session = self.record(cx).ok_or("Session history not read yet")?;
         let known = self.known(cx);
         let is_unchecked = known.mode.as_deref() == Some("skip");
         let hub = self.hub.read(cx);
@@ -1412,7 +1410,7 @@ impl SessionTab {
             }
         };
         let connection =
-            connected.map_err(|error| format!("{} could not start: {error}", agent.name()))?;
+            connected.map_err(|error| format!("Couldn't start {}: {error}", agent.name()))?;
         self.direct.is_unchecked = is_unchecked;
         self.work.since_ms = now_ms();
         self.connect(connection, true, window, cx);
@@ -1499,7 +1497,7 @@ impl SessionTab {
         let has_stayed = self.direct.is_ending();
         let joined = if has_stayed {
             Err(format!(
-                "{agent} did not end in its terminal, so this session could not move here. Try again in a moment"
+                "{agent} is still running in the terminal. Wait a moment and try switching again"
             ))
         } else {
             self.direct.ending = None;
@@ -1594,8 +1592,7 @@ impl SessionTab {
         cx.notify();
         let is_fixed = self.agent == Some(Agent::Antigravity) && self.direct.link.is_some();
         if is_fixed && (mode == "skip") != self.direct.is_unchecked {
-            self.direct.failed =
-                Some("Skipping all checks can only be turned on or off in the terminal".to_owned());
+            self.direct.failed = Some("Change Skip all checks in the terminal".to_owned());
         } else if self.agent != Some(Agent::Claude) {
             self.pick(Status {
                 mode: Some(mode),
@@ -1690,7 +1687,7 @@ impl SessionTab {
         }
         self.direct.wants_mode = None;
         self.hub.fail(
-            "Claude Code shows something else in its terminal. Finish that first",
+            "Finish the current step in the Claude Code terminal first",
             cx,
         );
     }
@@ -1706,7 +1703,7 @@ impl SessionTab {
         if tried == MODES_TRIED {
             return self
                 .hub
-                .fail("Claude Code does not offer that in this session", cx);
+                .fail("Not available in this Claude Code session", cx);
         }
         self.direct.wants_mode = Some((wanted, tried + 1, Instant::now()));
         self.step_mode(cx);

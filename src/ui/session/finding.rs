@@ -57,7 +57,7 @@ impl SessionTab {
     fn search(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
         let query = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Find in this conversation")
+                .placeholder("Find in conversation")
                 .default_value(query)
         });
         let typed = cx.subscribe_in(&query, window, |this, _, event, _, cx| match event {
@@ -371,17 +371,17 @@ impl SessionTab {
                 .child(step(
                     "earlier",
                     IconName::ArrowUp,
-                    "The one before. Enter",
+                    "Previous match. Enter",
                     -1,
                 ))
                 .child(step(
                     "later",
                     IconName::ArrowDown,
-                    "The next one. Shift+Enter",
+                    "Next match. Shift+Enter",
                     1,
                 ))
                 .child(
-                    tool("end-search", IconName::Close, "Stop looking. Esc")
+                    tool("end-search", IconName::Close, "Close search. Esc")
                         .small()
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 ),

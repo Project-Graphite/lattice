@@ -42,9 +42,9 @@ const fn sessions(agent: Agent, id: &'static str, name: &'static str, icon: Icon
     Feature {
         id,
         name,
-        about: "Its sessions in the list, in search, in usage and as a choice for new tabs.",
+        about: "Show sessions in the list, search and usage. Start new sessions in tabs.",
         icon,
-        needs: "The agent installed on this PC",
+        needs: "Agent installed on this PC",
         check: Check::Agent(agent),
         ..PLAIN
     }
@@ -62,7 +62,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         id: "files",
         name: "Files",
-        about: "Browse, search and edit the files of the folder you work in.",
+        about: "Browse, search and edit files in the current folder.",
         icon: IconName::FolderTree,
         actions: &[
             "lattice::ShowFiles",
@@ -88,7 +88,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         id: "scripts",
         name: "Scripts",
-        about: "Run the scripts and tests of the current folder, and ask an agent when one fails.",
+        about: "Run scripts and tests in the current folder. Ask an agent about failures.",
         icon: IconName::Play,
         actions: &["lattice::ShowScripts"],
         ..PLAIN
@@ -113,7 +113,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         id: "groups",
         name: "Groups",
-        about: "Keep sessions, terminals, files and pages together and open them in one go.",
+        about: "Group sessions, terminals, files and pages to open them together.",
         icon: IconName::Boxes,
         actions: &[
             "lattice::ShowGroups",
@@ -126,7 +126,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         id: "table",
         name: "Round table",
-        about: "Your agents as characters that work, wait for you and rest.",
+        about: "See which agents are working, waiting for you or resting.",
         icon: IconName::Users,
         actions: &["lattice::ShowTable"],
         ..PLAIN
@@ -159,7 +159,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         id: "usage",
         name: "Usage and limits",
-        about: "Tokens per day and model, and how much of each plan limit is left.",
+        about: "See token usage by day and model and check your remaining plan limits.",
         icon: IconName::ChartColumn,
         actions: &["lattice::ShowUsage"],
         ..PLAIN
@@ -178,7 +178,7 @@ pub const FEATURES: &[Feature] = &[
         name: "Slate",
         about: "See your sessions, usage and limits on a tablet, and open, continue or start a session from there.",
         icon: IconName::Tablet,
-        needs: "Slate on this PC with its Lattice mod switched on",
+        needs: "Slate installed with its Lattice mod enabled",
         check: Check::Slate,
         get: Some("https://github.com/Project-Graphite/slate/releases/latest"),
         is_mod: true,
@@ -189,7 +189,7 @@ pub const FEATURES: &[Feature] = &[
         name: "Duet",
         about: "Start, continue, message and stop your sessions from your phone.",
         icon: IconName::Smartphone,
-        needs: "Duet on this PC with its Agents mod switched on",
+        needs: "Duet installed with its Agents mod enabled",
         check: Check::Duet,
         get: Some("https://github.com/Project-Graphite/duet/releases/latest"),
         is_mod: true,
@@ -198,9 +198,9 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         id: "discord",
         name: "Discord",
-        about: "Show on your Discord profile that you use Lattice and what your agents are doing. You choose what others see.",
+        about: "Show Lattice and agent activity on your Discord profile. You choose what others see.",
         icon: IconName::Gamepad2,
-        needs: "The Discord app on this PC",
+        needs: "Discord on this PC",
         check: Check::Discord,
         is_mod: true,
         ..PLAIN

@@ -48,7 +48,7 @@ impl SessionTab {
         };
         (is_known && self.takes_messages(cx)).then(|| {
             small_button("compact", "Compact")
-                .tooltip("Summarises what was said so far to make room for more")
+                .tooltip("Summarises the conversation to free up context space")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.direct.glance = None;
                     this.order("compact", window, cx);
@@ -115,16 +115,16 @@ impl SessionTab {
         let mut rows = Vec::new();
         if self.was_cut_short(cx) {
             let agent = self.agent.map_or("the agent", Agent::name);
-            let words = format!("Lattice closed while {agent} was at work here");
+            let words = format!("Lattice closed while {agent} was working");
             rows.push(
                 self.bar("cut", IconName::CirclePause, ink.muted, words)
                     .child(
                         Button::new("pick-up")
-                            .label("Go on")
+                            .label("Resume")
                             .on_click(cx.listener(|this, _, window, cx| this.pick_up(window, cx))),
                     )
                     .child(
-                        tool("leave-it", IconName::Close, "Leave it")
+                        tool("leave-it", IconName::Close, "Dismiss")
                             .on_click(cx.listener(|this, _, _, cx| this.forget_cut(cx))),
                     ),
             );
@@ -140,13 +140,9 @@ impl SessionTab {
             .filter(|_| self.has_taken_over() && self.direct.now().mode.as_deref() != Some("skip"));
         let sandbox = sandbox.map(|sandbox| {
             let words = match sandbox {
-                Sandbox::Missing => {
-                    "The sandbox that keeps Codex inside your folder is not set up on this PC"
-                }
-                Sandbox::Outdated => {
-                    "The sandbox that keeps Codex inside your folder needs an update"
-                }
-                Sandbox::SettingUp => "Codex sets up its sandbox. This can take a few minutes",
+                Sandbox::Missing => "Set up the Codex sandbox to restrict access to your folder",
+                Sandbox::Outdated => "Update Codex sandbox restricting access to your folder",
+                Sandbox::SettingUp => "Setting up Codex sandbox. May take a few minutes",
             };
             (sandbox, words.to_owned())
         });

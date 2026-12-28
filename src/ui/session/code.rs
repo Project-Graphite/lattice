@@ -120,7 +120,7 @@ impl SessionTab {
                         tool(
                             "insert-code",
                             IconName::SquareTerminal,
-                            "Put this in a terminal, without running it",
+                            "Paste into a terminal without running",
                         )
                         .on_click(move |_, _, cx| {
                             this.update(cx, |_, cx| cx.emit(SessionEvent::Insert(code.clone())))
@@ -131,7 +131,7 @@ impl SessionTab {
                 .when(is_wide, |tools| {
                     let tip = match is_unwrapped {
                         true => "Wrap long lines",
-                        false => "Keep long lines on one line",
+                        false => "Turn off word wrap",
                     };
                     let wrap = tool("wrap-code", IconName::TextWrap, tip);
                     tools.child(shapes(wrap, Shape::Unwrapped))

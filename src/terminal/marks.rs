@@ -127,9 +127,9 @@ impl Terminal {
                     let shows = this.clone();
                     menu.action_context(terminal.focus.clone())
                         .label(said.clone())
-                        .item(item("Copy its output", IconName::Copy, Self::copy_output))
+                        .item(item("Copy output", IconName::Copy, Self::copy_output))
                         .item(
-                            item("Run it again", IconName::Play, Self::run_again)
+                            item("Run again", IconName::Play, Self::run_again)
                                 .disabled(!terminal.can_run()),
                         )
                         .when(problems > 0, |menu| {

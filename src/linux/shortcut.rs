@@ -30,13 +30,12 @@ fn locks(modifiers: ModMask) -> [ModMask; 4] {
 impl Shortcut {
     pub fn listen(keys: &str) -> Result<(Self, Mailbox<()>), String> {
         let (modifiers, key) =
-            parse(keys).ok_or_else(|| format!("{keys} cannot be a shortcut everywhere"))?;
+            parse(keys).ok_or_else(|| format!("{keys} can't be used as a global shortcut"))?;
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            return Err(
-                "A Wayland desktop does not let a program take a shortcut everywhere".to_owned(),
-            );
+            return Err("Global shortcuts unavailable on Wayland".to_owned());
         }
-        let failed = |error: &dyn std::fmt::Display| format!("The shortcut was not taken: {error}");
+        let failed =
+            |error: &dyn std::fmt::Display| format!("Couldn't register global shortcut: {error}");
         let (connection, screen) = x11rb::connect(None).map_err(|error| failed(&error))?;
         let setup = connection.setup();
         let root = setup.roots[screen].root;
@@ -51,7 +50,7 @@ impl Shortcut {
             .chunks(usize::from(known.keysyms_per_keycode).max(1))
             .position(|symbols| symbols.first() == Some(&key))
             .map(|at| first + at as u8)
-            .ok_or_else(|| format!("This keyboard has no key for {keys}"))?;
+            .ok_or_else(|| format!("Keyboard has no key for {keys}"))?;
         for modifiers in locks(modifiers) {
             connection
                 .grab_key(
@@ -64,7 +63,7 @@ impl Shortcut {
                 )
                 .map_err(|error| failed(&error))?
                 .check()
-                .map_err(|_| "Another program already uses this shortcut".to_owned())?;
+                .map_err(|_| "Shortcut already in use by another program".to_owned())?;
         }
         let connection = Arc::new(connection);
         let stopped = Arc::new(AtomicBool::new(false));

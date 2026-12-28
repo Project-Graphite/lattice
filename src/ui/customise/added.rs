@@ -190,11 +190,12 @@ impl Added {
         };
         let told = match listed.kind {
             Kind::Personal => format!(
-                "Lattice switches it off and forgets its settings. You put its folder there yourself, so it stays: {}",
+                "Lattice disables the mod and removes its settings. The folder you added manually stays at {}",
                 listed.folder.display()
             ),
             Kind::Got => {
-                "Its files, settings and data are deleted, unless another app has it on.".to_owned()
+                "Deletes the mod's files, settings and data unless enabled in another app."
+                    .to_owned()
             }
         };
         let id = id.to_owned();
@@ -265,7 +266,7 @@ impl Added {
                 }
                 let began = value.clone();
                 let hint = match setting.get("set") {
-                    Some(set) if *set == true => "Kept. Type a new one to change it".to_owned(),
+                    Some(set) if *set == true => "Saved. Type a new value to replace it".to_owned(),
                     _ => said_by(setting, "hint"),
                 };
                 let field = if ask == "lines" {
@@ -372,7 +373,7 @@ impl Added {
                     .text_size(px(12.5))
                     .child(title)
                     .when(is_kept, |this| {
-                        this.child(small_button(id, "Forget it").ghost().on_click(cx.listener(
+                        this.child(small_button(id, "Clear").ghost().on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.fields.remove(&place);
                                 this.set(&of, &changed, Value::Null, cx);
@@ -417,28 +418,25 @@ impl Added {
         let mut tools = Vec::<Button>::new();
         if listed.on {
             tools.push(
-                tool(
-                    id("more"),
-                    IconName::Info,
-                    "What it may do, and its settings",
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.open.remove(&more) {
-                        this.open.insert(more.clone());
-                    }
-                    cx.notify();
-                })),
+                tool(id("more"), IconName::Info, "Permissions and settings").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if !this.open.remove(&more) {
+                            this.open.insert(more.clone());
+                        }
+                        cx.notify();
+                    },
+                )),
             );
         }
         if !homepage.is_empty() {
             tools.push(
-                tool(id("page"), IconName::Globe, "Its page on the web")
+                tool(id("page"), IconName::Globe, "Mod website")
                     .on_click(move |_, _, cx| hub.open(Open::Web(homepage.clone()), cx)),
             );
         }
         if is_own {
             tools.push(
-                tool(id("folder"), IconName::FolderOpen, "Open its folder")
+                tool(id("folder"), IconName::FolderOpen, "Open folder")
                     .on_click(move |_, _, cx| cx.open_with_system(&folder)),
             );
         }
@@ -593,7 +591,7 @@ impl Added {
         let source = said_by(entry, "source");
         let source = source.strip_prefix("github.").map(|from| {
             let from = from.replacen('.', "/", 1);
-            format!("From github.com/{from}. Add it only when you trust who made it.")
+            format!("From github.com/{from}. Only add if you trust the author.")
         });
         let about = by(&said_by(entry, "author"), &said_by(entry, "version"));
         let inside = [

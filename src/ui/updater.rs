@@ -94,16 +94,16 @@ impl Update {
             .unwrap_or_default();
         match &self.step {
             Step::Unknown => String::new(),
-            Step::Looking => "Looking for a newer version".to_owned(),
-            Step::Current => "This is the newest version".to_owned(),
+            Step::Looking => "Checking for updates".to_owned(),
+            Step::Current => "Lattice is up to date".to_owned(),
             Step::Found if self.custom => {
-                format!("Lattice {version} is out. It replaces the version you built.")
+                format!("Lattice {version} is available. Updating will replace your local build.")
             }
-            Step::Found => format!("Lattice {version} is out"),
+            Step::Found => format!("Lattice {version} is available"),
             Step::Updating if self.is_installing() => format!("Putting Lattice {version} in place"),
-            Step::Updating => format!("Getting Lattice {version}"),
+            Step::Updating => format!("Downloading Lattice {version}"),
             Step::Installed => {
-                format!("Lattice {version} is in place and starts the next time you open Lattice")
+                format!("Lattice {version} is installed. Restart Lattice to use it")
             }
             Step::Failed(problem) => problem.clone(),
         }
@@ -304,7 +304,7 @@ pub fn bar(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
 }
 
 pub fn about(hub: &Entity<Hub>, cx: &mut App) -> Div {
-    let by_itself = hub.switch("Look by itself", |now| &mut now.check_updates, cx);
+    let by_itself = hub.switch("Check automatically", |now| &mut now.check_updates, cx);
     let (cx, update) = (&*cx, &hub.read(cx).update);
     settings_section("About", cx)
         .child(
@@ -312,10 +312,10 @@ pub fn about(hub: &Entity<Hub>, cx: &mut App) -> Div {
                 .about(if is_installed() {
                     update.says()
                 } else {
-                    "Only an installed Lattice can update itself".to_owned()
+                    "Install Lattice to enable updates".to_owned()
                 })
                 .child(next_step(hub, cx).unwrap_or_else(|| {
-                    button("look", "Look for updates")
+                    button("look", "Check for updates")
                         .disabled(
                             !is_installed()
                                 || matches!(update.step, Step::Looking | Step::Updating),
@@ -325,7 +325,7 @@ pub fn about(hub: &Entity<Hub>, cx: &mut App) -> Div {
                 .child(RUNNING),
         )
         .child(by_itself.about(
-            "Asks GitHub for the newest version twice a day and never installs on its own.",
+            "Check GitHub for updates automatically at startup and every 12 hours. You choose when to install them.",
         ))
         .when(wanted::setting("Licence", cx), |section| {
             section.child(

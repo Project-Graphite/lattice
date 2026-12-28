@@ -125,7 +125,7 @@ impl UsageTab {
             tool(
                 "refresh-limits",
                 IconName::RotateCcw,
-                "Ask Claude Code for the limits now. It uses none of them",
+                "Refresh Claude Code plan limits without using your quota",
             )
             .loading(asking)
             .on_click(cx.listener(|this, _, _, cx| {
@@ -230,7 +230,7 @@ impl UsageTab {
                     .text_color(ink.muted)
                     .children(ends.0.map(|(day, _)| label(*day)))
                     .when(highest == 0, |this| {
-                        this.child("Nothing recorded in these days")
+                        this.child("No usage for the selected dates")
                     })
                     .children(ends.1.map(|_| "Today")),
             )
@@ -412,7 +412,7 @@ impl Render for UsageTab {
                                 .child(headline(22., format!("{} tokens", tokens(total))))
                                 .child(quiet(
                                     12.5,
-                                    format!("{} of them read from cache", tokens(cached)),
+                                    format!("{} read from cache", tokens(cached)),
                                     cx,
                                 )),
                         )

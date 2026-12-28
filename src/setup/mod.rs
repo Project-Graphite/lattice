@@ -189,12 +189,12 @@ fn server_fields(has_secrets: bool) -> Vec<Field> {
         fields.extend([
             Field {
                 is_needed: false,
-                ..field("Name of a key", "API_KEY, or Authorization for an address")
+                ..field("Key name", "API_KEY, or Authorization for an address")
             },
             Field {
                 is_secret: true,
                 is_needed: false,
-                ..field("The key", "Kept by the agent, never shown again")
+                ..field("Key value", "Kept by the agent, never shown again")
             },
         ]);
     }
@@ -243,9 +243,7 @@ fn covered(said: &str) -> String {
 
 fn described(runs: &str, key: &str, value: &str, headers: &str) -> Result<Value, String> {
     if key.is_empty() != value.is_empty() {
-        return Err(
-            "A key needs its name and its value. Write both, or leave both empty".to_owned(),
-        );
+        return Err("Enter both the key name and value, or leave both blank".to_owned());
     }
     let keys = (!key.is_empty()).then(|| Map::from_iter([(key.to_owned(), value.into())]));
     let mut words = arguments(runs).into_iter();
@@ -365,8 +363,7 @@ fn change(
 ) -> Result<(), String> {
     let text = seen(path)?;
     let named = path.display();
-    let changed =
-        format!("{named} changed since this page read it. Look at it again, then change it");
+    let changed = format!("{named} changed since opening. Reload before editing");
     if known["seen"].as_u64() != Some(hashed(&text)) {
         return Err(changed);
     }
@@ -379,7 +376,7 @@ fn change(
     match files::swap(path, from, next.as_bytes()) {
         Ok(true) => Ok(()),
         Ok(false) => Err(changed),
-        Err(problem) => Err(format!("{named} could not be saved: {problem}")),
+        Err(problem) => Err(format!("{named} not saved: {problem}")),
     }
 }
 
@@ -397,7 +394,7 @@ impl Talk {
             command.current_dir(folder);
         }
         let (running, input, output) = start_command(command, Stdio::null())
-            .map_err(|problem| format!("{} could not start: {problem}", launch.program))?;
+            .map_err(|problem| format!("Couldn't start {}: {problem}", launch.program))?;
         let (says, heard) = channel();
         thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
@@ -418,14 +415,14 @@ impl Talk {
     fn say(&mut self, said: &Value) -> Result<(), String> {
         writeln!(self.input, "{said}")
             .and_then(|()| self.input.flush())
-            .map_err(|_| "It ended before it answered".to_owned())
+            .map_err(|_| "The program exited before responding".to_owned())
     }
 
     fn hear(&self, since: Instant) -> Result<Value, String> {
         let left = PATIENCE.saturating_sub(since.elapsed());
         self.heard
             .recv_timeout(left)
-            .map_err(|_| "It did not answer".to_owned())
+            .map_err(|_| "The program didn't respond".to_owned())
     }
 }
 
@@ -450,7 +447,7 @@ impl Place {
         let mut launch = launch::call(self.agent, owned.collect(), folder, &self.home)?;
         if launch.program == "cmd.exe" && !given.iter().all(|arg| is_safe_for_cmd(arg)) {
             return Err(format!(
-                "{} was installed as a script, which cannot be given these characters: & | < > ^ % ! \"",
+                "{} is a script and can't accept: & | < > ^ % ! \"",
                 self.agent.name()
             ));
         }
@@ -479,7 +476,7 @@ impl Place {
         }
         let name = self.agent.name();
         let (mut child, tree) = start_tree(&mut command)
-            .map_err(|problem| format!("{name} could not start: {problem}"))?;
+            .map_err(|problem| format!("Couldn't start {name}: {problem}"))?;
         let (input, said) = (child.stdin.take(), said.to_owned());
         let (ends, ended) = channel();
         thread::spawn(move || {

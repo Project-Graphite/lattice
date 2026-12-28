@@ -34,7 +34,7 @@ impl Reader<'_> {
             if left.starts_with("//") {
                 self.at += left.find('\n').unwrap_or(left.len());
             } else if let Some(inside) = left.strip_prefix("/*") {
-                let end = inside.find("*/").ok_or("a comment does not end")?;
+                let end = inside.find("*/").ok_or("unterminated comment")?;
                 self.at += end + 4;
             } else {
                 return Ok(());
@@ -50,13 +50,13 @@ impl Reader<'_> {
                 Some(b'\\') => self.at += 2,
                 Some(b'"') => break,
                 Some(_) => self.at += 1,
-                None => return Err("a text does not end".to_owned()),
+                None => return Err("unterminated string".to_owned()),
             }
         }
         self.at += 1;
         let text = self.text.get(from..self.at);
         text.and_then(|text| serde_json::from_str(text).ok())
-            .ok_or_else(|| "a text is not written the way JSON wants it".to_owned())
+            .ok_or_else(|| "invalid JSON string".to_owned())
     }
 
     fn node(&mut self, depth: usize) -> Result<Node, String> {
@@ -76,13 +76,13 @@ impl Reader<'_> {
                             let name = self.string()?;
                             self.skip()?;
                             if self.next() != Some(b':') {
-                                return Err(format!("nothing follows the name {name}"));
+                                return Err(format!("missing value after {name}"));
                             }
                             self.at += 1;
                             entries.push((name, self.node(depth + 1)?));
                         }
                         Some(_) if open == b'[' => items.push(self.node(depth + 1)?),
-                        _ => return Err("a bracket does not close".to_owned()),
+                        _ => return Err("missing closing bracket".to_owned()),
                     }
                     self.skip()?;
                     match self.next() {
@@ -108,7 +108,7 @@ impl Reader<'_> {
                     .find(|letter: char| ",]}/".contains(letter) || letter.is_whitespace())
                     .unwrap_or(left.len());
                 serde_json::from_str::<serde_json::Value>(&left[..end])
-                    .map_err(|_| "a value is not written the way JSON wants it")?;
+                    .map_err(|_| "invalid JSON value")?;
                 self.at += end;
                 Inside::Value
             }
@@ -128,7 +128,7 @@ fn read(text: &str) -> Result<Node, String> {
     let node = reader.node(0)?;
     reader.skip()?;
     if reader.at != text.len() {
-        return Err("something follows its end".to_owned());
+        return Err("unexpected content after the JSON value".to_owned());
     }
     Ok(node)
 }
@@ -260,7 +260,7 @@ pub fn add(text: &str, path: &[&str], item: &str) -> Result<String, String> {
 
 pub fn remove(text: &str, path: &[&str], item: &str) -> Result<String, String> {
     let root = read(text)?;
-    let gone = "It is not there any more";
+    let gone = "Item no longer exists";
     let Inside::List(items) = &at(&root, path).ok_or(gone)?.inside else {
         return Err(format!("{} is not a list", path.join(".")));
     };

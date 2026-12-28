@@ -73,7 +73,7 @@ fn throw_away(path: &Path) -> io::Result<()> {
         .file_name()
         .ok_or_else(|| io::Error::other("The whole disk cannot go to the trash"))?;
     let path = folder.join(name);
-    let bin = bin_for(&path).ok_or_else(|| io::Error::other("There is no trash folder"))?;
+    let bin = bin_for(&path).ok_or_else(|| io::Error::other("No trash folder"))?;
     let (files, notes) = (bin.join("files"), bin.join("info"));
     for folder in [&files, &notes] {
         fs::DirBuilder::new()

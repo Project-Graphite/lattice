@@ -1218,7 +1218,7 @@ impl SharedPanel {
                 .zip(most)
                 .is_some_and(|(kept, most)| both(&kept.text).chars().count() > most);
         if is_too_long {
-            let why = "It does not fit with what you have typed. Send or clear that first";
+            let why = "Combined text too long. Send or clear draft first";
             return self.hub.fail(why.to_owned(), cx);
         }
         let taken =
@@ -1234,7 +1234,7 @@ impl SharedPanel {
         let words = match &kept.standing {
             Standing::Sending => "Sending".to_owned(),
             Standing::Waiting(why) => format!("Waiting. {why}"),
-            Standing::Unsure => "Nobody can tell whether this arrived".to_owned(),
+            Standing::Unsure => "Delivery unconfirmed. Resending may send a duplicate".to_owned(),
             Standing::Failed(why) => format!("Not sent. {why}"),
             Standing::Sent => String::new(),
         };

@@ -56,7 +56,7 @@ pub fn begin(
             connect(launch::serve(session, false, settings, home)?, antigravity)
         }
     };
-    connected.map_err(|error| format!("{} could not start: {error}", session.agent.name()))
+    connected.map_err(|error| format!("Couldn't start {}: {error}", session.agent.name()))
 }
 
 pub async fn made(connection: Connection) -> Result<String, String> {
@@ -67,7 +67,7 @@ pub async fn made(connection: Connection) -> Result<String, String> {
                 Event::Session(id) => made = Some(id),
                 Event::Gone(problem) => {
                     return made.ok_or_else(|| {
-                        problem.unwrap_or_else(|| "The agent made no copy".to_owned())
+                        problem.unwrap_or_else(|| "Session copy failed".to_owned())
                     });
                 }
                 _ => {}

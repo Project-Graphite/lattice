@@ -88,8 +88,8 @@ impl Handles<FileTab> {
 
 pub fn palette_commands() -> Vec<Command> {
     let mut commands = vec![
-        command(IconName::Search, "Find in this file", Find),
-        command(IconName::Replace, "Replace in this file", Replace),
+        command(IconName::Search, "Find in file", Find),
+        command(IconName::Replace, "Replace in file", Replace),
         command(IconName::ArrowDown, "Next match", FindNext),
         command(IconName::ArrowUp, "Previous match", FindPrevious),
         command(IconName::Hash, "Go to line", GoToLine),
@@ -160,40 +160,20 @@ pub fn palette_commands() -> Vec<Command> {
         ),
         command(
             IconName::MessageSquareText,
-            "Write a note to the agent on these lines",
+            "Write a note to the agent on selected lines",
             WriteNote,
         ),
         command(IconName::Braces, "Format file", FormatJson),
         command(IconName::RotateCcwClock, "File history", FileHistory),
-        command(
-            IconName::RotateCcwClock,
-            "History of these lines",
-            LinesHistory,
-        ),
-        command(
-            IconName::Code,
-            "Edit snippets for this kind of file",
-            EditSnippets,
-        ),
-        command(
-            IconName::Maximize,
-            "Select more around the cursor",
-            SelectMore,
-        ),
-        command(
-            IconName::Minimize,
-            "Select less around the cursor",
-            SelectLess,
-        ),
+        command(IconName::RotateCcwClock, "Line history", LinesHistory),
+        command(IconName::Code, "Edit snippets for file type", EditSnippets),
+        command(IconName::Maximize, "Expand selection", SelectMore),
+        command(IconName::Minimize, "Shrink selection", SelectLess),
         command(IconName::CornerDownLeft, "Join lines", JoinLines),
-        command(
-            IconName::ArrowDown,
-            "Sort the selected lines, A to Z",
-            SortLines,
-        ),
+        command(IconName::ArrowDown, "Sort selected lines A to Z", SortLines),
         command(
             IconName::ArrowUp,
-            "Sort the selected lines, Z to A",
+            "Sort selected lines Z to A",
             SortLinesBackwards,
         ),
         command(IconName::ArrowUp, "Make uppercase", MakeUppercase),

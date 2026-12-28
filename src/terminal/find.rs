@@ -111,14 +111,10 @@ impl Terminal {
             (IconName::Search, "Find in the terminal", Box::new(Find)),
             (
                 IconName::ArrowUp,
-                "Go to the command above",
+                "Previous command",
                 Box::new(PreviousCommand),
             ),
-            (
-                IconName::ArrowDown,
-                "Go to the command below",
-                Box::new(NextCommand),
-            ),
+            (IconName::ArrowDown, "Next command", Box::new(NextCommand)),
             (
                 IconName::Copy,
                 "Select everything in the terminal",
@@ -127,7 +123,7 @@ impl Terminal {
             (IconName::Eraser, "Clear the terminal", Box::new(Clear)),
             (
                 IconName::TriangleAlert,
-                "Show the problems in the output",
+                "Show problems in terminal output",
                 Box::new(ShowProblems),
             ),
         ];
@@ -447,21 +443,21 @@ impl Terminal {
                         .px_1()
                         .text_color(ink.muted)
                         .child(match count {
-                            0 if !finder.valid => "Not valid".to_owned(),
+                            0 if !finder.valid => "Invalid".to_owned(),
                             0 => "No matches".to_owned(),
                             MOST => format!("{} of {count}+", finder.at + 1),
                             _ => format!("{} of {count}", finder.at + 1),
                         }),
                 )
                 .child(
-                    tool("older-match", IconName::ArrowUp, "Match above (Enter)")
+                    tool("older-match", IconName::ArrowUp, "Previous match (Enter)")
                         .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
                 )
                 .child(
                     tool(
                         "newer-match",
                         IconName::ArrowDown,
-                        "Match below (Shift+Enter)",
+                        "Next match (Shift+Enter)",
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
                 )

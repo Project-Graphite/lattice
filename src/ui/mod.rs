@@ -674,7 +674,7 @@ impl Hub {
             Ask::With { .. } => return Err("unknown request".to_owned()),
             Ask::Open { id, resume } => {
                 if self.session(&id).is_none() && self.live_session(&id).is_none() {
-                    return Err("Lattice does not have that session".to_owned());
+                    return Err("Session not found".to_owned());
                 }
                 if let Some(text) = text
                     && self.continue_with(&id, text, cx)?
@@ -834,7 +834,7 @@ impl Hub {
         self._asking_claude = Some(after(asking, cx, move |this, answers, cx| {
             this._asking_claude = None;
             if answers.is_empty() && older_than_ms == 0 {
-                this.fail("Claude Code did not say what is left of your plan", cx);
+                this.fail("Claude Code didn't report your remaining plan limits", cx);
             }
             this.claude_limits
                 .retain(|old| answers.iter().all(|new| new.account != old.account));
@@ -909,7 +909,7 @@ impl Hub {
 
     fn told(&mut self, saved: std::io::Result<()>, cx: &mut Context<Self>) {
         if let Err(error) = saved {
-            self.fail(format!("Could not save the recent alerts: {error}"), cx);
+            self.fail(format!("Couldn't save recent alerts: {error}"), cx);
         }
         cx.notify();
     }
@@ -964,7 +964,7 @@ impl Hub {
 
     pub fn save_state(&mut self, cx: &mut Context<Self>) {
         if let Err(error) = settings::save(&self.paths.state, &self.state) {
-            self.fail(format!("Could not save the window state: {error}"), cx);
+            self.fail(format!("Couldn't save window state: {error}"), cx);
         }
     }
 
@@ -1003,21 +1003,18 @@ impl Hub {
         if std::mem::take(&mut self.settings_mistaken) {
             match settings::set_aside(&self.paths.settings) {
                 Ok(aside) => self.say(
-                    format!(
-                        "The settings file with the mistake is now {}",
-                        aside.display()
-                    ),
+                    format!("Invalid settings file moved to {}", aside.display()),
                     cx,
                 ),
                 Err(error) => {
-                    self.fail(format!("Could not keep the old settings file: {error}"), cx);
+                    self.fail(format!("Couldn't keep old settings file: {error}"), cx);
                 }
             }
         }
         let mut next = self.settings.clone();
         change(&mut next);
         if let Err(error) = settings::save(&self.paths.settings, &next) {
-            self.fail(format!("Could not save the settings: {error}"), cx);
+            self.fail(format!("Couldn't save settings: {error}"), cx);
         }
         self.settings_read = Stamp::at(&self.paths.settings);
         self.use_settings(next, cx);
@@ -1035,7 +1032,7 @@ impl Hub {
             Ok(next) if next != self.settings => self.use_settings(next, cx),
             Ok(_) => {}
             Err(error) => self.fail(
-                format!("Your settings stay as they were, because the file has a mistake: {error}"),
+                format!("Settings unchanged. Fix the error in the settings file: {error}"),
                 cx,
             ),
         }

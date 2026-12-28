@@ -45,8 +45,7 @@ const SOURCES: [(&str, &str); 3] = [
     (PROJECT, "projectSettings"),
     (HERE, "localSettings"),
 ];
-const UNTRUSTED: &str =
-    "Claude Code does not trust this folder yet, so what the folder itself brings is left out";
+const UNTRUSTED: &str = "Folder not yet trusted by Claude Code. Project configuration excluded";
 
 static VARIABLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?i:(?:bearer|basic|digest|token|apikey) +)?\$\{[A-Za-z_][A-Za-z0-9_]*(?::-)?\}$")
@@ -241,10 +240,7 @@ pub fn read(place: &Place) -> Result<Setup, String> {
         Part {
             forms: vec![form(
                 "Add a marketplace",
-                vec![field(
-                    "Marketplace",
-                    "owner/repository, an address or a folder",
-                )],
+                vec![field("Marketplace", "owner/repository, URL or folder path")],
                 &[],
             )],
             has_more: list(&markets).next().is_some(),
@@ -257,7 +253,7 @@ pub fn read(place: &Place) -> Result<Setup, String> {
                 "Add a rule",
                 vec![
                     picked(
-                        "Then",
+                        "Action",
                         &[("allow", "Allow"), ("ask", "Ask"), ("deny", "Deny")],
                     ),
                     field("Rule", "Bash(npm test:*), or Read(./secrets/**)"),
@@ -453,8 +449,8 @@ fn skills(said: &Value, is_trusted: bool) -> Vec<Row> {
             let is_free = is_trusted && skill["locked_by"].is_null();
             let states = [
                 ("on", "On"),
-                ("name-only", "Only its name"),
-                ("user-invocable-only", "Only when you call it"),
+                ("name-only", "Name only"),
+                ("user-invocable-only", "Only when you run it"),
                 ("off", "Off"),
             ];
             let state = text(&skill["state"]);
@@ -573,7 +569,7 @@ fn remembered(said: &Value, place: &Place) -> Vec<Row> {
             from: match text(&one["kind"]) {
                 "user" => YOU,
                 "project" => PROJECT,
-                _ => "Read along",
+                _ => "Included",
             }
             .to_owned(),
             is_missing: one["exists"] == false,
@@ -607,7 +603,7 @@ fn styled(started: &Value, is_trusted: bool) -> Vec<Row> {
     }
     let row = Row {
         key: "output style".to_owned(),
-        name: "How it answers".to_owned(),
+        name: "Output style".to_owned(),
         ..Row::default()
     };
     let chosen = started["output_style"].as_str();
@@ -635,7 +631,7 @@ fn boxed(said: &Value, is_trusted: bool) -> Vec<Row> {
     };
     if said["supported"] != true {
         let about = match text(&said["unsupported_reason"]) {
-            "platform" => "Claude Code has no sandbox on this system".to_owned(),
+            "platform" => "Claude Code sandbox unavailable on this system".to_owned(),
             reason => format!("Claude Code cannot use it here: {reason}"),
         };
         return vec![Row { about, ..row }];
@@ -782,7 +778,7 @@ pub fn act(place: &Place, kind: Kind, row: &Row, act: &Act) -> Result<(), String
             let mode = if *on { "regular" } else { "disabled" };
             edit(place, "edit-sandbox-settings", &json!({"mode": mode}))
         }
-        _ => Err("Claude Code cannot do that".to_owned()),
+        _ => Err("Not supported by Claude Code".to_owned()),
     }
 }
 
@@ -792,7 +788,7 @@ pub fn add(place: &Place, kind: Kind, values: &[String], to: &str) -> Result<(),
         Kind::Servers
             if to == "project" && !value(3).is_empty() && !VARIABLE.is_match(value(3)) =>
         {
-            Err("A project's servers are in a file that others may get, so a key does not belong there. Add it for you, or write only ${NAME} to use a variable of that name".to_owned())
+            Err("Project MCP files may be shared, so secrets should not be saved there. Add the server for yourself, or use ${NAME} to reference an environment variable.".to_owned())
         }
         Kind::Servers => {
             let mut set = described(value(1), value(2), value(3), "headers")?;
@@ -813,7 +809,7 @@ pub fn add(place: &Place, kind: Kind, values: &[String], to: &str) -> Result<(),
             "edit-permission-rules",
             &json!({"op": "add", "behavior": value(0), "rules": [value(1)], "destination": to}),
         ),
-        _ => Err("Claude Code cannot do that".to_owned()),
+        _ => Err("Not supported by Claude Code".to_owned()),
     }
 }
 

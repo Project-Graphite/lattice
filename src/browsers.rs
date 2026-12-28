@@ -179,7 +179,7 @@ pub fn read_profile(folder: &Path, scratch: &Path) -> Result<Vec<Saved>, String>
     if marks.is_file() {
         let marks: Value = fs::read(&marks)
             .and_then(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other))
-            .map_err(|error| format!("The bookmarks could not be read: {error}"))?;
+            .map_err(|error| format!("Bookmarks unavailable: {error}"))?;
         for root in marks["roots"].as_object().into_iter().flatten() {
             bookmarks(root.1, &mut found);
         }
@@ -199,7 +199,7 @@ pub fn read_profile(folder: &Path, scratch: &Path) -> Result<Vec<Saved>, String>
             fs::remove_file(&copy)
                 .map_err(|error| format!("The temporary copy stayed behind: {error}"))?;
         }
-        found.append(&mut read.map_err(|error| format!("The history could not be read: {error}"))?);
+        found.append(&mut read.map_err(|error| format!("History unavailable: {error}"))?);
     }
     Ok(found)
 }

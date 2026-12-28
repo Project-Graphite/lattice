@@ -420,7 +420,7 @@ impl Workspace {
             .p_4()
             .text_size(px(13.))
             .text_color(ink.muted)
-            .child("Drop a tab here, or start something")
+            .child("Drop a tab here or open a new one")
             .child(
                 h_flex()
                     .flex_wrap()
@@ -587,7 +587,7 @@ impl Workspace {
             Section::Other,
             IconName::FlaskConical,
             "Scratch",
-            "A new empty folder to try things in",
+            "An empty folder for temporary work",
             Act::Dispatch(Box::new(NewScratch)),
         ));
         let aimed = choices

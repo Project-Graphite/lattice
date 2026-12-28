@@ -131,7 +131,7 @@ impl WebTab {
         let mut page = v_flex().w_full().max_w(px(720.)).gap_6().py_8().px_4();
         for (group, title, rows) in [
             ("local", "On this computer", local),
-            ("frequent", "Visited often", frequent),
+            ("frequent", "Frequently visited", frequent),
         ] {
             if !rows.is_empty() {
                 page = page.child(
@@ -151,7 +151,7 @@ impl WebTab {
                 div()
                     .text_size(px(13.))
                     .text_color(ink(cx).muted)
-                    .child("Type an address above. Pages you visit often show up here."),
+                    .child("Enter an address above. Frequently visited pages appear here."),
             );
         }
         div()

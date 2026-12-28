@@ -126,7 +126,7 @@ impl NotesPanel {
                 } else {
                     copy_away(text, cx);
                 }
-                self.hub.say("Your unsaved text is on the clipboard", cx);
+                self.hub.say("Unsaved text copied to clipboard", cx);
             }
         }
         self.turn += 1;
@@ -359,9 +359,9 @@ impl NotesPanel {
                                     "keep-here",
                                     IconName::Pin,
                                     match here.what {
-                                        "session" => "Keep with this session",
-                                        "file" => "Keep with this file",
-                                        _ => "Keep with this folder",
+                                        "session" => "Keep with session",
+                                        "file" => "Keep with file",
+                                        _ => "Keep with folder",
                                     },
                                 )
                                 .selected(kept)
@@ -388,7 +388,7 @@ impl NotesPanel {
                         })
                     })
                     .when(editing.note.is_none(), |this| {
-                        this.child(small_button("as-todo", "Make it a to-do").on_click(
+                        this.child(small_button("as-todo", "Make a to-do").on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.draft_as_todo(window, cx);
                             }),
@@ -409,8 +409,8 @@ impl NotesPanel {
                         .bg(ink.raised)
                         .text_size(px(12.))
                         .child(format!(
-                            "Only the text is shown here. Strata keeps the {}'s formatting, images \
-                             and tables when you save.",
+                            "Only text appears here. When you save, Strata preserves the {}'s formatting, \
+                             images and tables.",
                             if page { "page" } else { "note" }
                         ))
                         .child(h_flex().child(

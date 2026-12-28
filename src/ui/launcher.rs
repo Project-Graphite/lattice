@@ -64,7 +64,7 @@ impl Launcher {
         let hub = desk.read(cx).hub.clone();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a folder"));
         input.update(cx, |state, cx| state.focus(window, cx));
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name it (optional)"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name (optional)"));
         let naming = cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => this.start(this.tile, cx),
             InputEvent::Blur => this.left(window, cx),
@@ -383,7 +383,7 @@ impl Launcher {
                         .p_3()
                         .text_size(px(13.))
                         .text_color(ink.muted)
-                        .child("No folder has that name"),
+                        .child("No matching folders"),
                 )
             })
     }
@@ -470,7 +470,7 @@ impl Render for Launcher {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(title("Open a new"))
+                    .child(title("New tab"))
                     .when(self.hub.read(cx).has_no_agent(), |this| {
                         this.child(quiet(12., "No agent is installed yet", cx))
                     }),
@@ -555,7 +555,7 @@ impl Render for Launcher {
                     .border_color(ink.outline)
                     .text_size(px(11.5))
                     .text_color(ink.muted)
-                    .child("← → what    ↑ ↓ where    Enter opens it")
+                    .child("← → Tab type    ↑ ↓ Folder    Enter Open")
                     .children(self.who(cx)),
             )
     }

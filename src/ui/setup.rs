@@ -127,7 +127,7 @@ fn grouped(rows: Vec<Row>) -> Vec<(String, Vec<Row>)> {
 
 impl SetupPage {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find in this list"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find in list"));
         let known = hub.read(cx);
         let agent = known.agents().next().unwrap_or(Agent::Claude);
         let home = known.paths.home.clone();
@@ -344,20 +344,20 @@ impl SetupPage {
         let (title, told, ok) = match &act {
             Act::Remove => (
                 "Remove it?",
-                format!("{agent} forgets {name} and what was set for it."),
+                format!("{agent} removes {name} and its settings."),
                 "Remove",
             ),
             Act::Install => (
-                "Install this plugin?",
+                "Install plugin?",
                 format!(
-                    "{name} comes from {}. A plugin can run programs on this PC, so install only what you trust.",
+                    "{name} comes from {}. Plugins can run programs on this PC. Install only if you trust the source.",
                     row.from
                 ),
                 "Install",
             ),
             Act::Trust => (
-                "Trust this hook?",
-                format!("From now on {agent} runs it by itself: {}", row.about),
+                "Trust hook?",
+                format!("{agent} will run the hook automatically: {}", row.about),
                 "Trust",
             ),
             Act::SignOut => (
@@ -387,7 +387,7 @@ impl SetupPage {
             let folder = file.parent().map_or(Ok(()), fs::create_dir_all);
             folder
                 .and_then(|()| fs::File::create_new(&file))
-                .map_err(|problem| format!("{} could not be made: {problem}", file.display()))?;
+                .map_err(|problem| format!("Couldn't create {}: {problem}", file.display()))?;
             Ok(Some(file))
         };
         self.work(doing, work, |_| {}, cx);
@@ -484,7 +484,7 @@ impl SetupPage {
         let sent = self.hub.update(cx, |hub, cx| hub.send_to(&id, message, cx));
         match sent {
             Ok(false) => {}
-            Ok(true) => return self.hub.say("It waits until the agent is done", cx),
+            Ok(true) => return self.hub.say("Queued until the agent finishes", cx),
             Err(problem) => return self.hub.fail(problem, cx),
         }
         let tab = tab.downgrade();
@@ -555,7 +555,7 @@ impl SetupPage {
             })
             .child(div().flex_1())
             .child(
-                tool("setup-refresh", IconName::RotateCcw, "Read it again")
+                tool("setup-refresh", IconName::RotateCcw, "Refresh")
                     .loading(self._reading.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
@@ -650,7 +650,7 @@ impl SetupPage {
                     let row = row.clone();
                     menu = menu.item(menu_item(
                         &this,
-                        "Connect again",
+                        "Reconnect",
                         IconName::Plug,
                         move |this, _, cx| this.tell_session("reconnect", &row, cx),
                     ));
@@ -659,13 +659,13 @@ impl SetupPage {
                     menu = menu.item(match row.is_missing {
                         true => menu_item(
                             &this,
-                            "Create it",
+                            "Create",
                             IconName::Plus,
                             move |this: &mut Self, _, cx| this.create(file.clone(), cx),
                         ),
                         false => menu_item(
                             &this,
-                            "Open its file",
+                            "Open file",
                             IconName::SquarePen,
                             move |this: &mut Self, _, cx| {
                                 this.hub.open(Open::File(file.clone()), cx);
@@ -690,7 +690,7 @@ impl SetupPage {
         let is_busy = self.doing.is_some();
         let live = self.state_of(&row, rows, cx);
         let said = live.as_deref().map(standing).map(str::to_owned);
-        let missing = row.is_missing.then(|| "Not there yet".to_owned());
+        let missing = row.is_missing.then(|| "Missing file".to_owned());
         let state = said.or(missing).or_else(|| row.state.clone());
         let press = |label: &'static str, act: Act, cx: &mut Context<Self>| {
             let row = row.clone();
@@ -817,7 +817,7 @@ impl SetupPage {
             .gap_5()
             .children(groups.collect::<Vec<_>>())
             .children((left_out > 0).then(|| {
-                let words = format!("{left_out} more. Type a word to find them");
+                let words = format!("{left_out} more. Search to narrow the list");
                 quiet(12.5, words, cx)
             }))
     }
@@ -951,7 +951,7 @@ impl SetupPage {
         let nothing = rows.is_empty().then(|| match (problem, typed.is_empty()) {
             (Some(problem), _) => problem,
             (None, true) => "Nothing here yet".to_owned(),
-            (None, false) => "Nothing here has that name".to_owned(),
+            (None, false) => "No matches".to_owned(),
         });
         v_flex()
             .gap_5()
@@ -999,7 +999,7 @@ impl Render for SetupPage {
                     h_flex()
                         .gap_2()
                         .child(motion::working(ink(cx).muted))
-                        .child(quiet(13., format!("Asking {name}"), cx)),
+                        .child(quiet(13., format!("Loading {name} settings…"), cx)),
                 );
             }
             Some(Ok(read)) => Some(read),
@@ -1013,7 +1013,7 @@ impl Render for SetupPage {
         let page = page
             .children(notes)
             .when(sections.is_empty(), |this| {
-                this.child(quiet(13., format!("{name} has none of it"), cx))
+                this.child(quiet(13., format!("No matching settings for {name}"), cx))
             })
             .child(v_flex().gap_1().children(sections));
         self.read = read.map(Ok);

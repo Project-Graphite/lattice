@@ -37,7 +37,8 @@ pub fn commit(root: &Path, started: &str) -> Result<String, String> {
 }
 
 pub fn pull(root: &Path, title: &str, description: &str) -> Result<String, String> {
-    let base = base(root).ok_or("Lattice can't tell which branch this pull request goes into")?;
+    let base =
+        base(root).ok_or("Lattice couldn't identify the base branch for this pull request")?;
     let (own, both) = (format!("{base}..HEAD"), format!("{base}...HEAD"));
     let commits = messages(root, &["-n", "50", "--reverse", &own]);
     if commits.is_empty() {

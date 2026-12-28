@@ -119,7 +119,7 @@ fn said(output: &Output) -> String {
 
 fn run(program: &Path, root: &Path, args: &[&str], input: &str) -> Result<String, String> {
     let output = output(program, root, args, input)
-        .map_err(|error| format!("gh could not start: {error}"))?;
+        .map_err(|error| format!("couldn't start gh: {error}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {

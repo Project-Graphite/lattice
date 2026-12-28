@@ -10,8 +10,8 @@ use std::path::Path;
 
 const ASKS: [(&str, &str); 4] = [
     ("request-review", "Before it runs a command"),
-    ("proceed-in-sandbox", "Only to run one outside the sandbox"),
-    ("strict", "Before every tool"),
+    ("proceed-in-sandbox", "Before commands outside the sandbox"),
+    ("strict", "Before each tool"),
     ("always-proceed", "Never"),
 ];
 const LISTS: [(&str, &str); 3] = [("allow", "Allow"), ("ask", "Ask"), ("deny", "Deny")];
@@ -96,7 +96,7 @@ pub fn read(place: &Place) -> Result<Setup, String> {
                 ..form(
                     "Add a rule",
                     vec![
-                        picked("Then", &LISTS),
+                        picked("Action", &LISTS),
                         field("Rule", "command(git status), or read_file(.env)"),
                     ],
                     &[],
@@ -119,14 +119,14 @@ pub fn read(place: &Place) -> Result<Setup, String> {
                 Row {
                     key: "account".to_owned(),
                     name: "Your Google account".to_owned(),
-                    about: "Antigravity does not say which one is signed in".to_owned(),
+                    about: "Antigravity doesn't show which account is signed in".to_owned(),
                     acts: vec![Act::SignIn, Act::SignOut],
                     ..Row::default()
                 },
                 switch(
                     "useG1Credits",
-                    "Go on with AI credits",
-                    "When the plan's limit is reached",
+                    "Use AI credits",
+                    "After you reach your plan limit",
                 ),
             ],
         ),
@@ -141,10 +141,10 @@ fn ruled(set: &Value, handle: &Value, settings: &Path) -> Vec<Row> {
     let chosen = set["toolPermission"].as_str().map(str::to_owned);
     let asks = Row {
         key: "toolPermission".to_owned(),
-        name: "It asks you".to_owned(),
+        name: "Ask me".to_owned(),
         about: match chosen {
             Some(_) => String::new(),
-            None => "Nothing is set, so Antigravity decides".to_owned(),
+            None => "Uses Antigravity's default".to_owned(),
         },
         from: YOU.to_owned(),
         choices: ASKS
@@ -244,7 +244,7 @@ fn settings(
 
 pub fn act(place: &Place, kind: Kind, row: &Row, act: &Act) -> Result<(), String> {
     let run = |args: &[&str]| match row.name.starts_with('-') {
-        true => Err("Antigravity would read this name as an option".to_owned()),
+        true => Err("Antigravity would read the name as an option".to_owned()),
         false => place.run(args, &[&row.name], "").map(drop),
     };
     let verb = |on: &bool| if *on { "enable" } else { "disable" };
@@ -255,7 +255,7 @@ pub fn act(place: &Place, kind: Kind, row: &Row, act: &Act) -> Result<(), String
         (Kind::Plugins, Act::Switch(on)) => run(&["plugin", verb(on)]),
         (Kind::Plugins, Act::Remove) => run(&["plugin", "uninstall"]),
         (Kind::Hooks, Act::Switch(on)) => {
-            let file = row.file.as_deref().ok_or("Its file is not known")?;
+            let file = row.file.as_deref().ok_or("Couldn't locate file")?;
             change(file, known, |text| {
                 commented::set(text, &[&row.name, "enabled"], &json!(on))
             })
@@ -270,7 +270,7 @@ pub fn act(place: &Place, kind: Kind, row: &Row, act: &Act) -> Result<(), String
         (_, Act::Switch(on)) => settings(place, known, |text| {
             commented::set(text, &[&row.key], &json!(on))
         }),
-        _ => Err("Antigravity cannot do that".to_owned()),
+        _ => Err("Not supported by Antigravity".to_owned()),
     }
 }
 
@@ -295,7 +295,7 @@ pub fn add(place: &Place, kind: Kind, form: &Form, values: &[String]) -> Result<
         Kind::Rules => settings(place, &form.seen, |text| {
             commented::add(text, &["permissions", value(0)], value(1))
         }),
-        _ => Err("Antigravity cannot do that".to_owned()),
+        _ => Err("Not supported by Antigravity".to_owned()),
     }
 }
 

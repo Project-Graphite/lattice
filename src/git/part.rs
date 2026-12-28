@@ -162,7 +162,7 @@ pub fn stage(
 ) -> Result<(), String> {
     let text = patch
         .only(path, chosen, back)
-        .ok_or("These lines can't be moved on their own. Use the whole file instead")?;
+        .ok_or("Lines can't be moved on their own. Use the whole file instead")?;
     let mut args = vec!["apply", "--cached", "--recount", "--whitespace=nowarn"];
     if back {
         args.push("--reverse");

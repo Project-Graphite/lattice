@@ -279,7 +279,7 @@ fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> Nat
     };
     let menu = menu.separator().menu("File history", Box::new(FileHistory));
     if in_git {
-        menu.menu("History of these lines", Box::new(LinesHistory))
+        menu.menu("Line history", Box::new(LinesHistory))
             .menu("Compare with the last commit", Box::new(CompareWithCommit))
     } else {
         menu

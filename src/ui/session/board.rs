@@ -257,7 +257,7 @@ impl BoardView {
         };
         let picture = div()
             .id(("diagram", at))
-            .pressable("Open this picture", ink(cx))
+            .pressable("Open picture", ink(cx))
             .w(size.width)
             .max_w_full()
             .aspect_ratio(size.width / size.height)
@@ -429,8 +429,7 @@ impl SessionTab {
             board.kept.keep(&data, session)
         });
         if let Err(problem) = kept {
-            self.hub
-                .fail(format!("Could not keep the board: {problem}"), cx);
+            self.hub.fail(format!("Couldn't save board: {problem}"), cx);
         }
         cx.notify();
     }
@@ -441,7 +440,7 @@ impl SessionTab {
         let tip = match (is_closed, has_news) {
             (false, _) => "Close the board",
             (true, false) => "Show the board",
-            (true, true) => "Show the board, it has changed",
+            (true, true) => "Show updated board",
         };
         Some(
             div()

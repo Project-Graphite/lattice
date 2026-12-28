@@ -280,7 +280,7 @@ impl Hub {
                     });
                     self.discord = Some((discord, following));
                 }
-                Err(error) => fail_later(format!("Discord cannot be told: {error}"), cx),
+                Err(error) => fail_later(format!("Couldn't update Discord: {error}"), cx),
             }
         }
         if let Some((discord, _)) = &mut self.discord {
@@ -357,7 +357,7 @@ impl Hub {
     pub(super) fn watch_mods(&mut self, cx: &mut Context<Self>) {
         let folder = self.mods_folder();
         if let Err(error) = std::fs::create_dir_all(&folder) {
-            fail_later(format!("The mods folder could not be made: {error}"), cx);
+            fail_later(format!("Couldn't create mods folder: {error}"), cx);
             return;
         }
         self.reload_mods(cx);

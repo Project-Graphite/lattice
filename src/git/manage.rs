@@ -26,7 +26,7 @@ pub enum Removal {
 fn name_checked(root: &Path, name: &str) -> Result<(), String> {
     run(root, &["check-ref-format", "--branch", name])
         .map(drop)
-        .map_err(|_| format!("{name} is not a name Git accepts for a branch"))
+        .map_err(|_| format!("{name} isn't a valid Git branch name"))
 }
 
 pub fn create_branch(root: &Path, name: &str, from: Option<&str>) -> Result<(), String> {
@@ -81,7 +81,7 @@ fn stash_name(root: &Path, hash: &str) -> Result<String, String> {
         .iter()
         .position(|stash| stash.hash == hash)
         .map(|at| format!("stash@{{{at}}}"))
-        .ok_or_else(|| "That stash is gone".to_owned())
+        .ok_or_else(|| "Stash no longer exists".to_owned())
 }
 
 pub fn apply_stash(root: &Path, hash: &str) -> Result<(), String> {
@@ -127,7 +127,7 @@ pub fn told(folder: &Path) -> Result<String, String> {
         None => folder
             .to_str()
             .map(str::to_owned)
-            .ok_or_else(|| "That folder name cannot be used".to_owned()),
+            .ok_or_else(|| "Invalid folder name".to_owned()),
     }
 }
 
@@ -227,10 +227,10 @@ pub fn undo_last_commit(root: &Path) -> Result<(), String> {
             run(root, &["reset", "--soft", "HEAD^"]).map(drop)
         }
         1 => Err(
-            "The commit before this one is not in this shallow clone, so there is nothing to go back to"
+            "This shallow clone doesn't include the previous commit, so you can't undo this commit here"
                 .to_owned(),
         ),
-        _ => Err("The last commit is a merge, which cannot be undone here".to_owned()),
+        _ => Err("Last commit is a merge and cannot be undone here".to_owned()),
     }
 }
 

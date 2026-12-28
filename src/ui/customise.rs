@@ -206,7 +206,7 @@ impl Customise {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let request = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("For example: add a button that opens our team's build page")
+                .placeholder("Example: add a button to open our team's build page")
                 .auto_grow(3, 10)
         });
         let find =
@@ -328,9 +328,9 @@ impl Customise {
             Check::Discord => answer(hub.on_discord, "Connected", "Discord is not open"),
             Check::Slate | Check::Duet => match hub.is_watched_by(feature.id) {
                 Some(true) => (true, "Connected"),
-                Some(false) if found.has(feature.check) => (false, "Waiting for it to connect"),
+                Some(false) if found.has(feature.check) => (false, "Waiting for connection"),
                 Some(false) => (false, "Not installed"),
-                None => (false, "Could not start"),
+                None => (false, "Start failed"),
             },
             Check::Nothing => return None,
         })
@@ -342,11 +342,8 @@ impl Customise {
         let (label, address) = match feature.check {
             Check::Agent(agent) if !hub.is_installed(agent) => {
                 return Some(
-                    button(
-                        SharedString::from(format!("get-{}", feature.id)),
-                        "Set it up",
-                    )
-                    .on_click(dispatches(SetUpAgents)),
+                    button(SharedString::from(format!("get-{}", feature.id)), "Set up")
+                        .on_click(dispatches(SetUpAgents)),
                 );
             }
             Check::Git if !found.git => ("Get Git".to_owned(), feature.get?.to_owned()),
@@ -526,7 +523,7 @@ impl Customise {
                                 .p_3()
                                 .rounded(corner(8.))
                                 .bg(ink.surface)
-                                .child(profile.unwrap_or_else(|| note("Nothing, until an agent works.", cx))),
+                                .child(profile.unwrap_or_else(|| note("Nothing until an agent starts working.", cx))),
                         ),
                 )
                 .child(
@@ -537,7 +534,7 @@ impl Customise {
                         .child(note("What to show", cx))
                         .child(ticks(choices))
                         .child(note(
-                            "Folder, branch and session title can give away what you work on, so they are off until you choose them. Discord doesn't show you the link on your own profile.",
+                            "Folder names, branches and session titles can reveal your work, so they are off by default. Discord hides the link on your own profile.",
                             cx,
                         )),
                 ),
@@ -548,7 +545,7 @@ impl Customise {
         v_flex()
             .gap_3()
             .child(note(
-                "Turning something off removes its buttons, commands, shortcuts and background work at once. Nothing needs a restart.",
+                "Turning off a feature immediately removes its controls, shortcuts and commands and stops its background tasks.",
                 cx,
             ))
             .child(self.rows(false, cx))
@@ -583,7 +580,7 @@ impl Customise {
         tool(
             SharedString::from(format!("place-{now}-{key}")),
             IconName::Ellipsis,
-            "Choose its place",
+            "Set position",
         )
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             PLACES
@@ -744,7 +741,7 @@ impl Customise {
         v_flex()
             .gap_3()
             .child(note(
-                "Drag an icon to where you want it, or hide it. You can also drag and right-click the icons themselves. Settings stays, and opens this page when Customise is hidden.",
+                "Drag icons to rearrange or right-click to hide. Settings stays visible and opens here if Customise is hidden.",
                 cx,
             ))
             .child(h_flex().flex_wrap().items_stretch().gap_2().children(places))
@@ -855,14 +852,12 @@ impl Customise {
             placed[place(action)].extend(keys.iter().map(|keys| (label.to_string(), keys.clone())));
         }
         let bound = &mut placed[0];
-        bound.extend(FIXED.map(|keys| ("Go to a tab by its place".to_owned(), keys.to_owned())));
+        bound.extend(FIXED.map(|keys| ("Go to tab by position".to_owned(), keys.to_owned())));
         bound.extend(
-            WORKSPACES.map(|keys| ("Go to a workspace by its place".to_owned(), keys.to_owned())),
+            WORKSPACES.map(|keys| ("Go to workspace by position".to_owned(), keys.to_owned())),
         );
         if self.hub.read(cx).settings.custom.on("groups") {
-            bound.extend(
-                GROUPS.map(|keys| ("Open a group by its place".to_owned(), keys.to_owned())),
-            );
+            bound.extend(GROUPS.map(|keys| ("Open group by position".to_owned(), keys.to_owned())));
         }
         let clashes = placed.map(|bound| custom::clashes(&bound));
         let changed = self.hub.read(cx).settings.custom.shortcuts.clone();
@@ -928,7 +923,7 @@ impl Customise {
                                     this.child(tinted(
                                         12.,
                                         ink.warning,
-                                        "Press the new keys, or Esc",
+                                        "New keys or Esc to cancel",
                                     ))
                                 } else if keys.is_empty() {
                                     this.child(tinted(12., ink.faint, "None"))
@@ -953,7 +948,7 @@ impl Customise {
                                 )),
                             )
                             .child(
-                                tool(("reset-keys", at), IconName::RotateCcw, "Back to standard")
+                                tool(("reset-keys", at), IconName::RotateCcw, "Reset to default")
                                     .disabled(!altered)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_shortcut(&reset, None, cx);
@@ -966,7 +961,7 @@ impl Customise {
         v_flex()
             .gap_3()
             .child(note(
-                "Inside a terminal, a plain Ctrl and letter goes to the program there. Add Shift or Alt to reach Lattice from a terminal.",
+                "Terminals handle Ctrl+letter shortcuts. Add Shift or Alt to use a Lattice shortcut in a terminal.",
                 cx,
             ))
             .child(
@@ -977,7 +972,7 @@ impl Customise {
             )
             .map(|this| {
                 if lines.is_empty() {
-                    this.child(note("No shortcut matches. Try another word or its keys.", cx))
+                    this.child(note("No matches. Search by command name or shortcut.", cx))
                 } else {
                     this.child(columns("shortcuts", 460., size(px(40.), px(0.)), lines))
                 }
@@ -1000,7 +995,7 @@ impl Customise {
                     })
                     .when(!changed.is_empty(), |this| {
                         this.child(
-                            button("reset-all-keys", "Reset every shortcut")
+                            button("reset-all-keys", "Reset all shortcuts")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.hub
                                         .change_custom(|custom| custom.shortcuts.clear(), cx);
@@ -1023,7 +1018,7 @@ impl Customise {
             adding,
             title: field("Name"),
             value: field(value),
-            folder: field("Folder it runs in. Empty: the folder you work in"),
+            folder: field("Working folder. Leave blank for the current folder"),
             quietly: false,
             problem: None,
         });
@@ -1039,8 +1034,8 @@ impl Customise {
         let manifest = written(form.adding, &title, &value, &folder, form.quietly);
         let checked = mods::parse(&manifest);
         let problem = match (title.is_empty(), value.is_empty(), checked) {
-            (true, ..) => Some("Give it a name".to_owned()),
-            (_, true, _) => Some("The second field is empty".to_owned()),
+            (true, ..) => Some("Enter a name".to_owned()),
+            (_, true, _) => Some("Fill in the second field".to_owned()),
             (_, _, Err(problem)) => Some(problem),
             _ => None,
         };
@@ -1088,8 +1083,8 @@ impl Customise {
         let (id, folder) = (found.id.clone(), found.folder.clone());
         confirm(
             &self.hub,
-            "Remove this mod?",
-            format!("Its folder, {}, is deleted.", folder.display()),
+            "Remove mod?",
+            format!("Deletes the mod folder at {}.", folder.display()),
             "Remove it",
             move |hub, _, cx| {
                 let folder = folder.clone();
@@ -1116,9 +1111,9 @@ impl Customise {
     fn form(&self, form: &Form, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let name = match form.adding {
-            Adding::Page => "A web page with its own button",
-            Adding::Command => "A command in search",
-            Adding::Place => "A folder or file in search",
+            Adding::Page => "Add a web page button",
+            Adding::Command => "Add a search command",
+            Adding::Place => "Add a folder or file shortcut",
         };
         card(cx)
             .p_4()
@@ -1129,7 +1124,7 @@ impl Customise {
             .when(form.adding == Adding::Command, |this| {
                 this.child(Input::new(&form.folder).small())
                     .child(h_flex().child(segments(
-                        &[("In a terminal tab", false), ("Quietly", true)],
+                        &[("In a terminal tab", false), ("In background", true)],
                         form.quietly,
                         cx,
                         picks(cx, |this, quietly, cx| {
@@ -1149,7 +1144,7 @@ impl Customise {
                 h_flex()
                     .gap_2()
                     .child(
-                        button("add-mod", "Add and turn on")
+                        button("add-mod", "Add and enable")
                             .primary()
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     )
@@ -1198,7 +1193,7 @@ impl Customise {
                     this.hub.open(Open::File(edited.clone()), cx);
                 }))
                 .into_any_element(),
-            tool(("mod-folder", at), IconName::FolderOpen, "Open its folder")
+            tool(("mod-folder", at), IconName::FolderOpen, "Open folder")
                 .on_click(move |_, _, cx| cx.open_with_system(&opened))
                 .into_any_element(),
             tool(("mod-remove", at), IconName::Trash, "Remove")
@@ -1223,9 +1218,7 @@ impl Customise {
                 .into_any_element(),
         ]);
         let problem = found.manifest.as_ref().err();
-        let changed = changed.then_some(
-            "What it runs has changed since you turned it on. Read it again, then turn it back on.",
-        );
+        let changed = changed.then_some("Mod changed. Review what it can run before re-enabling.");
         let inside = problem
             .map(|problem| tinted(12., ink.danger, problem.clone()))
             .into_iter()
@@ -1234,7 +1227,7 @@ impl Customise {
                 boxed(cx)
                     .when(lines.is_empty(), |this| {
                         this.child(note(
-                            "It runs and opens nothing. It only changes how Lattice looks.",
+                            "Changes appearance only. Runs no commands and opens no pages.",
                             cx,
                         ))
                     })
@@ -1284,7 +1277,7 @@ impl Customise {
             .gap_3()
             .child(title_block(
                 "Built in",
-                "Lattice works without any of these. One that is off shows nothing and runs nothing.",
+                "Disabled mods don't appear or run.",
                 cx,
             ))
             .child(self.rows(true, cx))
@@ -1292,7 +1285,7 @@ impl Customise {
                 this.child(
                     title_block(
                         "Added",
-                        "Nothing in these runs until you turn it on. Each one says first what it may do.",
+                        "Each mod lists its permissions. Review them before enabling it.",
                         cx,
                     )
                     .pt_3(),
@@ -1303,7 +1296,7 @@ impl Customise {
                 this.child(
                     title_block(
                         "Add a mod",
-                        "It runs in every Graphite app that knows it, and each app asks you separately.",
+                        "Each compatible Graphite app asks for permission separately.",
                         cx,
                     )
                     .pt_3(),
@@ -1313,7 +1306,7 @@ impl Customise {
             .child(
                 title_block(
                     "Your own",
-                    "A folder with a mod.json file. It adds pages, commands, panels, tables at the round table, shortcuts to folders, or changes the look.",
+                    "A mod folder contains mod.json. Mods can add pages, commands, panels, round table entries or folder shortcuts, or change how Lattice looks.",
                     cx,
                 )
                 .pt_3(),
@@ -1357,7 +1350,7 @@ impl Customise {
             return;
         };
         if request.is_empty() {
-            self.hub.fail("Write what you want changed first", cx);
+            self.hub.fail("Describe the change you want first", cx);
             return;
         }
         let source = source_of(self.hub.read(cx));
@@ -1369,7 +1362,7 @@ impl Customise {
             &cx.entity(),
             "Copy Lattice's source?",
             format!(
-                "Lattice clones {} into {} and {} works on a branch there. Building it needs Rust and the Visual Studio Build Tools.",
+                "Lattice clones {} into {}. {} works on a branch there. Building requires Rust and Visual Studio Build Tools.",
                 ask::REPOSITORY,
                 source.display(),
                 agent.name()
@@ -1424,7 +1417,7 @@ impl Customise {
     }
 
     fn choose_source(&mut self, cx: &mut Context<Self>) {
-        ask_for_folders(cx, "Use this source", false, |this, folders, cx| {
+        ask_for_folders(cx, "Use source", false, |this, folders, cx| {
             let Some(folder) = folders.into_iter().next() else {
                 return;
             };
@@ -1433,7 +1426,7 @@ impl Customise {
                     hub.state.source = Some(folder);
                     hub.save_state(cx);
                 } else {
-                    hub.fail("That folder does not hold Lattice's source", cx);
+                    hub.fail("Choose a folder containing the Lattice source code", cx);
                 }
             });
             this.look_around(cx);
@@ -1458,7 +1451,7 @@ impl Customise {
                 folder: None,
             };
             mods::run_quietly(&check, &source).map_err(|problem| {
-                format!("The new build does not start, so nothing changed. {problem}")
+                format!("New build did not start. Your version is unchanged. {problem}")
             })?;
             let original = !install.is_custom();
             for file in &saved {
@@ -1470,7 +1463,7 @@ impl Customise {
         spawn_then(cx, switching, |this, switched, cx| {
             this.installing = false;
             this.hub.update(cx, |hub, cx| match switched {
-                Ok(()) => hub.say("Done. It starts the next time you open Lattice", cx),
+                Ok(()) => hub.say("The new build will run next time you open Lattice", cx),
                 Err(problem) => hub.fail(problem, cx),
             });
             this.look_around(cx);
@@ -1500,7 +1493,7 @@ impl Customise {
         let request = v_flex()
                     .gap_3()
                     .child(note(
-                        "Say what you want in your own words. A session opens in its own tab, where you see what the agent does and answer it.",
+                        "Describe the change you want. A new tab opens so you can follow the agent's work and reply.",
                         cx,
                     ))
                     .child(Textarea::new(&self.request).text_size(px(13.)))
@@ -1521,9 +1514,9 @@ impl Customise {
                     ))))
                     .child(note(
                         match self.level {
-                            Level::Decide => "The agent makes a mod if a mod can do it, and tells you if the app itself has to change.",
-                            Level::Mod => "Quick and safe. The new mod shows up under Mods, turned off, for you to read and turn on.",
-                            Level::App => "For what a mod cannot do. The agent changes a copy of Lattice's source and builds it, which takes a while.",
+                            Level::Decide => "The agent creates a mod if possible or tells you when Lattice itself needs to change.",
+                            Level::Mod => "The new mod starts disabled. Review it under Mods before turning it on.",
+                            Level::App => "The agent edits and builds a copy of Lattice for changes a mod can't make. May take a while.",
                         },
                         cx,
                     ))
@@ -1558,9 +1551,9 @@ impl Customise {
                     .child(title_block(
                         "Your version",
                         if self.custom_running {
-                            "You are using a version built on this PC. The original is kept beside it."
+                            "You're running a local build. The original version is saved alongside it."
                         } else {
-                            "When an agent has built a changed Lattice, you can switch to it here. The original is always kept."
+                            "Once an agent builds a custom version, you can switch to it here. Lattice keeps the original."
                         },
                         cx,
                     ))
@@ -1568,7 +1561,7 @@ impl Customise {
                         h_flex()
                             .gap_2()
                             .child(
-                                button("use-version", if self.installing { "Checking" } else { "Use this version" })
+                                button("use-version", if self.installing { "Checking" } else { "Use version" })
                                     .disabled(!self.ready || self.installing)
                                     .on_click(cx.listener(|this, _, _, cx| this.switch_version(false, cx))),
                             )
@@ -1578,7 +1571,7 @@ impl Customise {
                                     .on_click(cx.listener(|this, _, _, cx| this.switch_version(true, cx))),
                             )
                             .child(
-                                tool("check-build", IconName::RefreshCw, "Look for a new build")
+                                tool("check-build", IconName::RefreshCw, "Check for builds")
                                     .on_click(cx.listener(|this, _, _, cx| this.look_around(cx))),
                             ),
                     )
@@ -1643,9 +1636,9 @@ impl Customise {
                     let names = bundle.mods.keys().cloned().collect::<Vec<_>>().join(", ");
                     confirm(
                         &hub,
-                        "Import this customisation?",
+                        "Import customisation?",
                         format!(
-                            "It replaces your features, side bar, shortcuts and look. Mods with these names are replaced and arrive turned off: {}",
+                            "Replaces your feature settings, side bar, shortcuts and appearance. Mods replaced and disabled: {}",
                             if names.is_empty() { "none" } else { &names }
                         ),
                         "Import",
@@ -1678,8 +1671,8 @@ impl Customise {
     fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         confirm(
             &self.hub,
-            "Reset to standard?",
-            "Every feature goes back on, the side bar and shortcuts go back to standard and every mod is turned off. The look and the mod folders are kept.".to_owned(),
+            "Restore defaults?",
+            "Enables all features, resets the side bar and shortcuts, and disables all mods. Appearance settings and mod folders stay unchanged.".to_owned(),
             "Reset",
             |hub, _, cx| {
                 hub.change_settings(
@@ -1762,7 +1755,7 @@ impl Render for Customise {
                                             })),
                                     )
                                     .child(
-                                        tool_button("reset", "Reset to standard", IconName::RotateCcw)
+                                        tool_button("reset", "Restore defaults", IconName::RotateCcw)
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.reset(window, cx);
                                             })),
@@ -1777,7 +1770,7 @@ impl Render for Customise {
                                 .border_1()
                                 .border_color(ink.warning)
                                 .text_size(px(12.5))
-                                .child("Lattice started plain, with your customisation off. What you change here takes effect the next time you open it normally."),
+                                .child("Customisations are off for this launch. Changes apply when you next start Lattice normally."),
                         )
                     })
                     .child(h_flex().child(segments(
@@ -1803,7 +1796,7 @@ impl Render for Customise {
                     )))
                     .child(body)
                     .child(
-                        tinted(11.5, ink.faint, "If something goes wrong, hold Shift while Lattice starts, or start it with --plain: it opens with everything here switched off."),
+                        tinted(11.5, ink.faint, "To start without customisations, hold Shift while opening Lattice or start it with --plain."),
                     ),
             )
     }

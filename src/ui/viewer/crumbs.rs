@@ -122,7 +122,7 @@ impl FileTab {
         };
         self.hub.update(cx, |hub, cx| match made {
             Ok(()) => hub.open(Open::Kept(Box::new(Open::File(file))), cx),
-            Err(error) => hub.fail(format!("The snippets could not be opened: {error}"), cx),
+            Err(error) => hub.fail(format!("Couldn't open snippets: {error}"), cx),
         });
     }
 }

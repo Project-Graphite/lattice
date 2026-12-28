@@ -108,12 +108,12 @@ impl Kind {
             Self::Tab => ("Open tabs", "goes to the tab", 5),
             Self::Group => ("Groups", "opens all", 9),
             Self::Session => ("Sessions", "opens the session", 5),
-            Self::Action => ("Actions", "does it", ALONE),
-            Self::File => ("Files in this folder", "opens the file", 0),
-            Self::Folder => ("Folders", "makes it the current folder", 0),
+            Self::Action => ("Actions", "runs the action", ALONE),
+            Self::File => ("Files in folder", "opens the file", 0),
+            Self::Folder => ("Folders", "sets the current folder", 0),
             Self::Workspace => ("Layouts", "goes to the layout", 9),
             Self::Beside => ("Other workspaces", "goes to the workspace", 0),
-            Self::Closed => ("Closed recently", "opens it with its tabs", 9),
+            Self::Closed => ("Closed recently", "reopens the workspace with its tabs", 9),
         }
     }
 }

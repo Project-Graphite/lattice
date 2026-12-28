@@ -18,7 +18,7 @@ fn facts(spent: &Spent) -> String {
         format!("{} waiting for you", length(spent.waiting_ms)),
     ];
     if spent.tokens > 0 {
-        facts.push(format!("{} new and written", tokens(spent.tokens)));
+        facts.push(format!("{} input/output tokens", tokens(spent.tokens)));
     }
     if spent.cost > 0. {
         facts.push(dollars(spent.cost));
@@ -64,11 +64,7 @@ pub fn work(hub: &Hub, days: i64, only: Option<Agent>, cx: &App) -> Option<Div> 
             length(shown.total.waiting_ms),
             Some(ink.warning),
         ),
-        (
-            "Sessions that ended",
-            shown.total.sessions.to_string(),
-            None,
-        ),
+        ("Completed sessions", shown.total.sessions.to_string(), None),
     ];
     if shown.total.cost > 0. {
         tiles.push(("Reported cost", dollars(shown.total.cost), None));

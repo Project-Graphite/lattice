@@ -30,7 +30,7 @@ const SETTLE: Duration = Duration::from_millis(400);
 const ARMED: Duration = Duration::from_secs(4);
 
 const SCOPES: [(&str, &str, &str); 4] = [
-    ("session", "This session", "Kept until the session ends"),
+    ("session", "This session", "Until the session ends"),
     (
         "localSettings",
         "This project, only me",
@@ -44,7 +44,7 @@ const SCOPES: [(&str, &str, &str); 4] = [
     (
         "userSettings",
         "All my projects",
-        "Saved in settings.json in the folder of Claude Code",
+        "Saved in Claude Code's settings.json",
     ),
 ];
 
@@ -524,7 +524,7 @@ impl RequestCard {
     fn told_of_change(&self, cx: &App) -> Option<&'static str> {
         let proposal = self.proposal.as_ref()?.read(cx);
         match proposal.is_nothing() {
-            true => Some("Every part is refused"),
+            true => Some("All parts rejected"),
             false => proposal.altered().map(|_| "Changed by you"),
         }
     }
@@ -791,7 +791,7 @@ impl RequestCard {
             PermissionKind::Plan => v_flex()
                 .gap_2()
                 .child(if unread(&self.request) {
-                    self.quiet("The plan is still loading. Read it in the session", cx)
+                    self.quiet("Plan still loading. Read it in the session", cx)
                         .into_any_element()
                 } else {
                     div()
@@ -976,9 +976,9 @@ impl Render for RequestCard {
                                     IconName::EyeOff
                                 },
                                 if self.masked {
-                                    "Show the secrets in it"
+                                    "Show secrets"
                                 } else {
-                                    "Hide the secrets in it"
+                                    "Hide secrets"
                                 },
                             )
                             .on_click(cx.listener(|this, _, _, cx| this.turn_mask(cx))),
@@ -1000,7 +1000,7 @@ impl Render for RequestCard {
                     .text_size(self.small())
                     .text_color(ink.danger)
                     .child(icon(IconName::TriangleAlert, 12.))
-                    .child(format!("This can destroy something: {reason}"))
+                    .child(format!("Risk of data loss or damage: {reason}"))
             }))
             .map(|this| {
                 if self.is_only_shown {

@@ -24,7 +24,7 @@ pub fn now(home: &Path) -> Start {
 pub fn set(home: &Path, start: Start) -> Result<(), String> {
     let program = program().map_err(|error| error.to_string())?;
     if !is_installed() {
-        return Err("Only an installed Lattice can start by itself".to_owned());
+        return Err("Install Lattice to enable automatic startup".to_owned());
     }
     mark(home, start == Start::WithSession, &program)?;
     start_at_sign_in((start == Start::AtSignIn).then_some((&program, BACKGROUND_ARG)))
@@ -54,8 +54,7 @@ fn mark(home: &Path, wanted: bool, program: &Path) -> Result<(), String> {
     let changed = match (wanted, other(home)) {
         (true, Some(_)) => {
             return Err(
-                "The Beacon app already starts with your sessions. Turn that off in its settings first"
-                    .to_owned(),
+                "Turn off automatic startup with agent sessions in Beacon first".to_owned(),
             );
         }
         (true, None) => fs::create_dir_all(home)
@@ -63,7 +62,7 @@ fn mark(home: &Path, wanted: bool, program: &Path) -> Result<(), String> {
         (false, None) if marked(home).is_some() => fs::remove_file(home.join(AUTOSTART_FILE)),
         (false, _) => Ok(()),
     };
-    changed.map_err(|error| format!("Could not change how Lattice starts: {error}"))
+    changed.map_err(|error| format!("Couldn't change how Lattice starts: {error}"))
 }
 
 #[cfg(test)]

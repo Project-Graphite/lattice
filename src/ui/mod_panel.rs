@@ -240,7 +240,7 @@ impl Render for ModPanel {
                         this.child(super::motion::working(ink.muted))
                     })
                     .child(
-                        tool("mod-refresh", IconName::RefreshCw, "Run it again")
+                        tool("mod-refresh", IconName::RefreshCw, "Run again")
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
                 cx,
@@ -264,7 +264,7 @@ impl Render for ModPanel {
                             } else {
                                 "Nothing here"
                             },
-                            "What the command finds shows up here.",
+                            "Command results appear here.",
                             None,
                             cx,
                         ))
