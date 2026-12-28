@@ -39,6 +39,7 @@ pub struct Screen {
     pub desk: WeakEntity<Desk>,
     pub saved: SavedWindow,
     scopes: Vec<Scope>,
+    is_tall: bool,
 }
 
 impl Screen {
@@ -82,6 +83,16 @@ impl Screens {
 
     fn of_mut(&mut self, window: AnyWindowHandle) -> Option<&mut Screen> {
         self.list.iter_mut().find(|screen| screen.window == window)
+    }
+
+    pub fn is_tall(&self, window: AnyWindowHandle) -> bool {
+        self.of(window).is_some_and(|screen| screen.is_tall)
+    }
+
+    pub fn turn(&mut self, window: AnyWindowHandle, is_tall: bool) {
+        if let Some(screen) = self.of_mut(window) {
+            screen.is_tall = is_tall;
+        }
     }
 
     pub fn is_front(&self, window: AnyWindowHandle) -> bool {
@@ -168,6 +179,13 @@ impl Hub {
         desk.read(cx).folder.clone()
     }
 
+    pub fn is_tall(&self, window: &Window) -> bool {
+        let was_tall = self.screens.is_tall(window.window_handle());
+        let size = window.viewport_size();
+        let layout = self.settings.layout;
+        layout.is_tall(was_tall, size.width.into(), size.height.into())
+    }
+
     pub fn show_screen(
         &mut self,
         window: AnyWindowHandle,
@@ -180,6 +198,7 @@ impl Hub {
             desk,
             saved: SavedWindow::default(),
             scopes: Vec::new(),
+            is_tall: false,
         });
     }
 

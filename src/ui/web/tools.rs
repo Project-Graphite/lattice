@@ -2,6 +2,7 @@ use super::{Said, WebTab, page, theme, with_engine};
 use crate::engine::{self, DOCKS_TOOLS};
 use crate::theme::ink;
 use gpui_kit::component::ActiveTheme;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use gpui_webview::WebView;
 use std::time::Duration;
@@ -139,7 +140,7 @@ impl WebTab {
         })
     }
 
-    pub(super) fn with_beside(&self, shown: Div, cx: &mut Context<Self>) -> Div {
+    pub(super) fn with_beside(&self, shown: Div, window: &Window, cx: &mut Context<Self>) -> Div {
         let Some(beside) = &self.beside else {
             return shown;
         };
@@ -150,16 +151,23 @@ impl WebTab {
         };
         let ink = ink(cx);
         let own = cx.entity_id();
+        let is_tall = self.hub.read(cx).is_tall(window);
         div()
             .flex()
+            .when(is_tall, Styled::flex_col)
             .flex_1()
             .min_h_0()
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<Edge>, _, cx| {
                     if event.drag(cx).0 == own {
-                        let width = event.bounds.size.width;
-                        let least = (NARROWEST / width).min(0.5);
-                        let share = (event.bounds.right() - event.event.position.x) / width;
+                        let spot = event.bounds.bottom_right() - event.event.position;
+                        let (length, share) = if is_tall {
+                            (event.bounds.size.height, spot.y)
+                        } else {
+                            (event.bounds.size.width, spot.x)
+                        };
+                        let least = (NARROWEST / length).min(0.5);
+                        let share = share / length;
                         let share = share.clamp(least, 1. - least);
                         if this.has_tools() {
                             this.tools_share = share;
@@ -170,7 +178,10 @@ impl WebTab {
                     }
                 }),
             )
-            .child(shown.h_full().min_w_0())
+            .child(match is_tall {
+                true => shown.w_full(),
+                false => shown.h_full().min_w_0(),
+            })
             .child(
                 div()
                     .id("tools-edge")
@@ -178,18 +189,24 @@ impl WebTab {
                     .flex()
                     .flex_shrink_0()
                     .justify_center()
-                    .w(px(7.))
-                    .h_full()
-                    .cursor_col_resize()
+                    .map(|this| match is_tall {
+                        true => this.flex_col().h(px(7.)).cursor_row_resize(),
+                        false => this.w(px(7.)).h_full().cursor_col_resize(),
+                    })
                     .child(
                         div()
-                            .w(px(1.))
-                            .h_full()
+                            .map(|this| match is_tall {
+                                true => this.h(px(1.)).w_full(),
+                                false => this.w(px(1.)).h_full(),
+                            })
                             .bg(ink.outline)
                             .group_hover("tools-edge", |style| style.bg(ink.muted)),
                     )
                     .on_drag(Edge(own), |edge, _, _, cx| cx.new(|_| Edge(edge.0))),
             )
-            .child(side.flex_none().w(relative(share)).h_full())
+            .child(match is_tall {
+                true => side.flex_none().h(relative(share)).w_full(),
+                false => side.flex_none().w(relative(share)).h_full(),
+            })
     }
 }

@@ -20,6 +20,7 @@ const RANGES: [(i64, &str); 4] = [
     (365, "Year"),
 ];
 const CHART: f32 = 180.;
+const CHART_UPRIGHT: f32 = 420.;
 const SCALE: f32 = 58.;
 const FRESH_MS: u64 = 2 * 60_000;
 const MONTHS: [&str; 12] = [
@@ -134,7 +135,7 @@ impl UsageTab {
         })
     }
 
-    fn chart(&self, shown: &Shown, cx: &mut Context<Self>) -> Div {
+    fn chart(&self, shown: &Shown, height: f32, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let highest = shown
             .bars
@@ -153,7 +154,7 @@ impl UsageTab {
             .child(
                 h_flex()
                     .relative()
-                    .h(px(CHART))
+                    .h(px(height))
                     .mr(px(SCALE))
                     .items_end()
                     .gap(px(if self.days > 90 { 0. } else { 2. }))
@@ -200,7 +201,7 @@ impl UsageTab {
                                             .w_full()
                                             .flex_shrink_0()
                                             .min_h(px(1.))
-                                            .h(px(CHART * count as f32 / highest as f32))
+                                            .h(px(height * count as f32 / highest as f32))
                                             .bg(shade(at, ink))
                                     }),
                             )
@@ -389,9 +390,14 @@ pub fn limits(limits: Vec<Limits>, cx: &App) -> Vec<Stateful<Div>> {
 }
 
 impl Render for UsageTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
+        let height = if hub.is_tall(window) {
+            CHART_UPRIGHT
+        } else {
+            CHART
+        };
         let shown = summarise(&hub.index.usage, hub.index.today, self.days, self.agent);
         let limits = limits(hub.limits(), cx);
         let total = shown.agents.iter().map(Usage::total).sum::<u64>();
@@ -484,7 +490,7 @@ impl Render for UsageTab {
                                 }),
                         ),
                 )
-                .child(self.chart(&shown, cx))
+                .child(self.chart(&shown, height, cx))
                 .when(!limits.is_empty(), |this| {
                     this.child(
                         v_flex()

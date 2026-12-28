@@ -8,7 +8,8 @@ mod writing;
 
 use super::desk::{Desk, DeskEvent};
 use super::parts::{
-    HubExt, Pressed, chevron, confirm, one_line, quiet, spawn_then, spawn_then_in, tinted, tip,
+    HubExt, Pressed, chevron, confirm, follow_width, one_line, quiet, spawn_then, spawn_then_in,
+    tinted, tip,
 };
 use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::git::{self, Change, FileChange, Repository, graph::Row};
@@ -33,6 +34,7 @@ use std::time::{Duration, Instant};
 use writing::Writer;
 
 const ROW: Pixels = px(26.);
+const BROAD: Pixels = px(680.);
 const EVERY: Duration = Duration::from_secs(5);
 const AT_LATEST: Duration = Duration::from_secs(60);
 const DETACHED: &str = "(detached)";
@@ -98,6 +100,7 @@ pub struct SourcePanel {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     list_at: Rc<Cell<Point<Pixels>>>,
+    is_broad: Rc<Cell<bool>>,
     under_branch: Rc<Cell<Point<Pixels>>>,
     pulls: pulls::Pulls,
     busy: Option<&'static str>,
@@ -197,6 +200,7 @@ impl SourcePanel {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             list_at: Rc::default(),
+            is_broad: Rc::default(),
             under_branch: Rc::default(),
             pulls: pulls::Pulls::default(),
             busy: None,
@@ -1116,10 +1120,10 @@ fn names(refs: &[String], cx: &App) -> Vec<Div> {
 }
 
 impl Render for SourcePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let repository = self.repository.clone();
-        v_flex()
-            .size_full()
+        let has_columns = self.is_broad.get() && self.hub.read(cx).is_tall(window);
+        follow_width(v_flex().size_full(), BROAD, &self.is_broad, cx)
             .child(panel_header(
                 "Git",
                 h_flex().child(
@@ -1163,10 +1167,25 @@ impl Render for SourcePanel {
                     None,
                     cx,
                 )),
-                (Some(repository), _) => this
-                    .child(self.top(&repository, cx))
-                    .children(self.trouble(cx))
-                    .child(
+                (Some(repository), _) => {
+                    let top = v_flex()
+                        .child(self.top(&repository, cx))
+                        .children(self.trouble(cx));
+                    this.child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .map(|this| match has_columns {
+                                true => this.child(
+                                    top.w(px(380.))
+                                        .flex_shrink_0()
+                                        .border_r_1()
+                                        .border_color(ink(cx).outline),
+                                ),
+                                false => this.flex_col().child(top),
+                            })
+                            .child(
                         div()
                             .flex_1()
                             .min_h_0()
@@ -1194,7 +1213,8 @@ impl Render for SourcePanel {
                                 .size_full()
                                 .py_1(),
                             ),
-                    ),
+                    ))
+                }
                 (None, _) => this.children(self.trouble(cx)),
             })
     }

@@ -61,10 +61,19 @@ pub fn follow_width<V: 'static>(
     wide: &Rc<Cell<bool>>,
     cx: &Context<V>,
 ) -> Div {
-    let (wide, owner) = (wide.clone(), cx.entity_id());
+    follow_size(panel, move |size| size.width >= least, wide, cx)
+}
+
+pub fn follow_size<V: 'static>(
+    panel: Div,
+    fits: impl Fn(Size<Pixels>) -> bool + 'static,
+    held: &Rc<Cell<bool>>,
+    cx: &Context<V>,
+) -> Div {
+    let (held, owner) = (held.clone(), cx.entity_id());
     panel.on_prepaint(move |bounds, _, cx| {
-        let now = bounds.size.width >= least;
-        if wide.replace(now) != now {
+        let now = fits(bounds.size);
+        if held.replace(now) != now {
             cx.defer(move |cx| cx.notify(owner));
         }
     })

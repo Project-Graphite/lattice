@@ -73,6 +73,7 @@ mod status_line;
 mod strata;
 #[cfg_attr(target_os = "linux", path = "linux/system.rs")]
 mod system;
+mod tall;
 mod terminal;
 mod theme;
 mod tools;

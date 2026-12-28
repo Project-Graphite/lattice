@@ -592,7 +592,7 @@ fn destination(text: &str) -> String {
 }
 
 impl Render for WebTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let loading = self.loading;
         v_flex()
@@ -713,7 +713,7 @@ impl Render for WebTab {
                         |(at, saved)| self.row("suggestion", at, saved, *picked == Some(at), cx),
                     )))
                 } else if let Some(view) = &self.view {
-                    this.child(self.with_beside(page(view, cx), cx))
+                    this.child(self.with_beside(page(view, cx), window, cx))
                 } else if self.url == START {
                     this.child(self.start_page(cx))
                 } else {

@@ -168,9 +168,11 @@ impl Workspace {
     fn pack(&self, at: usize, cx: &App) -> Packed {
         Packed {
             space: self.saved_space(at, cx),
-            panes: self
-                .panes_of(at)
-                .filter_map(&mut |pane| Some(self.packed_pane(pane, cx))),
+            panes: self.widened(
+                self.panes_of(at)
+                    .filter_map(&mut |pane| Some(self.packed_pane(pane, cx))),
+                cx,
+            ),
             bottom: self.packed_pane(self.bottom_of(at), cx),
         }
     }

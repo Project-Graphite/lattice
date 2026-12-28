@@ -300,6 +300,8 @@ fn label(command: &dyn Action) -> &'static str {
     match command.name() {
         "lattice::SwitchFolder" => "Change folder",
         "lattice::ImportGroups" => "Import VS Code session groups",
+        "lattice::SplitRight" => "Split right",
+        "lattice::SplitDown" => "Split down",
         name => SHORTCUTS
             .iter()
             .find(|shortcut| shortcut.action == name)
@@ -362,10 +364,10 @@ const DEEDS: [(&dyn Action, Deed); 51] = [
     (&GoBack, |this, window, cx| this.travel(false, window, cx)),
     (&GoForward, |this, window, cx| this.travel(true, window, cx)),
     (&SplitRight, |this, window, cx| {
-        this.split(Side::Right, window, cx)
+        this.split(this.next_side(cx), window, cx)
     }),
     (&SplitDown, |this, window, cx| {
-        this.split(Side::Bottom, window, cx)
+        this.split(this.next_side(cx).turned(), window, cx)
     }),
     (&ShowOverview, |this, window, cx| {
         this.activate(None, window, cx)
@@ -1742,8 +1744,8 @@ impl Workspace {
             "bottom" => self.toggle_area(Area::Bottom, window, cx),
             "newbottom" => self.new_bottom_terminal(window, cx),
             "notes" => self.toggle_notes(window, cx),
-            "splitright" => self.split(Side::Right, window, cx),
-            "splitdown" => self.split(Side::Bottom, window, cx),
+            "splitright" => self.split(self.next_side(cx), window, cx),
+            "splitdown" => self.split(self.next_side(cx).turned(), window, cx),
             "focusleft" => self.focus_side(Side::Left, window, cx),
             "focusright" => self.focus_side(Side::Right, window, cx),
             "focusup" => self.focus_side(Side::Top, window, cx),
@@ -3282,7 +3284,15 @@ impl Workspace {
             }
             _ => Vec::new(),
         };
-        let actions = COMMANDS.map(|(glyph, action)| (glyph, label(action), action.boxed_clone()));
+        let is_tall = self.is_tall(cx);
+        let actions = COMMANDS.map(|(glyph, action)| {
+            let does: &dyn Action = match action.name() {
+                "lattice::SplitRight" if is_tall => &SplitDown,
+                "lattice::SplitDown" if is_tall => &SplitRight,
+                _ => action,
+            };
+            (glyph, label(action), does.boxed_clone())
+        });
         let actions = in_front
             .into_iter()
             .chain(actions)
@@ -3857,6 +3867,7 @@ impl Render for Workspace {
                 this.titled = title;
             }
         });
+        self.suit_window(window, cx);
         let switcher = self.has_switcher(cx).then(|| self.switcher_row(window, cx));
         let body = self.docked(window, cx);
         let tour_ring = self.tour_ring(window, cx);

@@ -1,7 +1,7 @@
 use super::packing::Packed;
 use super::saved::{self, SavedSpace, Spaces};
 use super::{BOTTOM, Pane, View, Workspace, bring_forward, fresh};
-use crate::docks::Docks;
+use crate::docks::{Docks, RAIL};
 use crate::groups::{Member, summary};
 use crate::live::Activity;
 use crate::panes::Tree;
@@ -179,6 +179,10 @@ impl Workspace {
         if let Some(panes) = packed.panes {
             self.load(panes, saved.focused_pane, window, cx);
         }
+        if self.is_tall(cx) {
+            let width = f32::from(window.viewport_size().width) - RAIL;
+            self.panes.suit(true, width);
+        }
         self.normalize();
         self.trade(&mut layout);
         Space {
@@ -295,7 +299,10 @@ impl Workspace {
                 .into_iter()
                 .position(|pane| pane.id == focused)
                 .unwrap_or(0),
-            panes: panes.filter_map(&mut |pane| Some(self.saved_pane(pane, cx))),
+            panes: self.widened(
+                panes.filter_map(&mut |pane| Some(self.saved_pane(pane, cx))),
+                cx,
+            ),
             docks: Some(docks.clone()),
             bottom: self.saved_pane(self.bottom_of(at), cx),
             arranged: space.arranged,
@@ -306,6 +313,13 @@ impl Workspace {
             everything: space.everything,
             layouts: Vec::new(),
         }
+    }
+
+    pub(super) fn widened<L>(&self, mut panes: Option<Tree<L>>, cx: &App) -> Option<Tree<L>> {
+        if let Some(panes) = panes.as_mut().filter(|_| self.is_tall(cx)) {
+            panes.suit(false, self.area.w);
+        }
+        panes
     }
 
     fn scopes(&self, cx: &App) -> Vec<Scope> {
@@ -1045,6 +1059,7 @@ pub(super) mod tests {
     use super::*;
     use crate::agents::{Agent, Origin, SessionRecord};
     use crate::docks::{Area, Dock};
+    use crate::panes::Rect;
     use crate::settings::{SavedPane, SavedTab, Settings};
     use crate::terminal::tests::waiting;
     use crate::theme;
@@ -1673,6 +1688,73 @@ pub(super) mod tests {
             this.open(Open::Workspace(rig.at("one")), window, cx);
             assert_eq!(this.shown, 0);
         });
+        drop(workspace);
+        shut(&mut window);
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn an_arrangement_is_saved_as_it_is_wide_and_turns_with_its_window(cx: &mut TestAppContext) {
+        let rig = Rig::new("spaces-tall", cx);
+        let leaf = |file: &str| pane(vec![rig.file(file)], 1).unwrap();
+        let state = State {
+            folder: Some(rig.at("one")),
+            panes: Some(Tree::Split {
+                across: true,
+                parts: vec![(0.6, leaf("one/a.md")), (0.4, leaf("one/b.md"))],
+                turned: None,
+            }),
+            ..State::default()
+        };
+        let (workspace, mut window) = rig.open(state.clone(), cx);
+        let directions = |window: &mut VisualTestContext| {
+            workspace.read_with(window, |this, _| {
+                let rects = this.panes.rects(Rect {
+                    w: 1_000.,
+                    h: 1_000.,
+                    ..Rect::default()
+                });
+                rects
+                    .into_iter()
+                    .map(|(_, rect)| (rect.x.round(), rect.y.round()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let wide = directions(&mut window);
+        assert_eq!(wide, [(0., 0.), (602., 0.)]);
+        window.simulate_resize(size(px(1_080.), px(1_870.)));
+        window.run_until_parked();
+        assert_eq!(directions(&mut window), [(0., 0.), (0., 602.)]);
+        window.simulate_keystrokes("ctrl-\\");
+        window.run_until_parked();
+        assert_eq!(directions(&mut window).len(), 3);
+        assert!(directions(&mut window).iter().all(|at| at.0 == 0.));
+        let saved = workspace.update(&mut window, |this, cx| {
+            this.remember(cx);
+            this.hub.read(cx).state.clone()
+        });
+        let kept = serde_json::to_value(&saved.panes).unwrap();
+        assert_eq!(kept["split"]["across"], true, "{kept}");
+        window.simulate_resize(size(px(1_600.), px(900.)));
+        window.run_until_parked();
+        let widened = directions(&mut window);
+        assert!(widened.iter().all(|at| at.1 == 0.), "{widened:?}");
+        drop(workspace);
+        shut(&mut window);
+
+        let (workspace, mut window) = rig.open(saved, cx);
+        let count = |window: &mut VisualTestContext| {
+            workspace.read_with(window, |this, _| {
+                let Tree::Split { across, parts, .. } = &this.panes else {
+                    panic!("the panes came back");
+                };
+                (*across, parts.len())
+            })
+        };
+        assert_eq!(count(&mut window), (true, widened.len()));
+        window.simulate_resize(size(px(1_080.), px(1_870.)));
+        window.run_until_parked();
+        assert_eq!(count(&mut window), (false, widened.len()));
         drop(workspace);
         shut(&mut window);
         rig.remove();

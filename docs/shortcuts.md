@@ -21,8 +21,8 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+Tab`, `Ctrl+Shift+Tab` | Go through tabs in the order you used them |
 | `Ctrl+PageDown`, `Ctrl+PageUp`, `Ctrl+1` to `Ctrl+9` | Move between tabs from left to right |
 | `Alt+Left`, `Alt+Right`, or the side buttons of the mouse | Go back and forward through the files and places you visited |
-| `Ctrl+\`, `Ctrl+Alt+\` | Split right |
-| `Ctrl+Shift+\` | Split down |
+| `Ctrl+\`, `Ctrl+Alt+\` | Split right, or down in a tall window |
+| `Ctrl+Shift+\` | Split down, or right in a tall window |
 | `Ctrl+Alt+Left`, `Right`, `Up`, `Down` | Move between panes |
 | `Ctrl+Alt+L` | Switch layouts, start a new one or go to another workspace |
 | `Ctrl+Alt+N` | Open a workspace, or choose any folder on this PC. `Ctrl+Enter` on a folder in search does the same |

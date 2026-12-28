@@ -1,6 +1,7 @@
 use super::changes::{Proposal, Rewritten, open_proposal};
+use super::controls::scroll_bar;
 use super::motion::arriving;
-use super::parts::{HubExt, Pressed, spawn_then};
+use super::parts::{HubExt, Pressed, follow_size, spawn_then};
 use super::plan::Plan;
 use super::request_body::{Body, facts, has_secrets, small};
 use super::viewer::media::linked;
@@ -17,16 +18,19 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{Disableable, Sizable, Size, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{Disableable, ElementExt, Sizable, Size, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const SETTLE: Duration = Duration::from_millis(400);
 const ARMED: Duration = Duration::from_secs(4);
+const LOW: Pixels = px(240.);
+const LOW_CHOOSING: Pixels = px(330.);
 
 const SCOPES: [(&str, &str, &str); 4] = [
     ("session", "This session", "Until the session ends"),
@@ -151,6 +155,9 @@ pub struct RequestCard {
     armed: Option<Instant>,
     came: Instant,
     keys: Option<Keys>,
+    is_low: Rc<Cell<bool>>,
+    scroll: ScrollHandle,
+    seen: Rc<Cell<(Pixels, bool, bool)>>,
     _feedback: Subscription,
     _altered: Option<[Subscription; 2]>,
 }
@@ -239,6 +246,9 @@ impl RequestCard {
                 .flatten(),
             armed: None,
             came: Instant::now(),
+            is_low: Rc::default(),
+            scroll: ScrollHandle::new(),
+            seen: Rc::default(),
             keys: None,
             here: None,
             text: 13.,
@@ -678,8 +688,8 @@ impl RequestCard {
 
     fn always(&self, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let permissions = self.permissions(cx);
         v_flex()
+            .flex_shrink_0()
             .gap_2()
             .p_3()
             .rounded(corner(8.))
@@ -730,35 +740,47 @@ impl RequestCard {
                     })),
             )
             .child(self.quiet(SCOPES[self.scope].2, cx))
+    }
+
+    fn always_buttons(&self, cx: &mut Context<Self>) -> Div {
+        let permissions = self.permissions(cx);
+        h_flex()
+            .gap_2()
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("always-allow")
-                            .label("Always allow")
-                            .with_size(self.size())
-                            .primary()
-                            .loading(self.sending)
-                            .disabled(permissions.is_none())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(permissions) = permissions.clone()
-                                    && this.allows_as_asked(cx)
-                                {
-                                    this.decide(Decision::AllowAlways { permissions }, cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("not-always")
-                            .label("Back")
-                            .with_size(self.size())
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.choosing = false;
-                                cx.notify();
-                            })),
-                    ),
+                Button::new("always-allow")
+                    .label("Always allow")
+                    .with_size(self.size())
+                    .primary()
+                    .loading(self.sending)
+                    .disabled(permissions.is_none())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(permissions) = permissions.clone()
+                            && this.allows_as_asked(cx)
+                        {
+                            this.decide(Decision::AllowAlways { permissions }, cx);
+                        }
+                    })),
             )
+            .child(
+                Button::new("not-always")
+                    .label("Back")
+                    .with_size(self.size())
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.choosing = false;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn asked_at(&self, cx: &App) -> usize {
+        let why = self.here.as_ref().and_then(|here| here.why.as_ref());
+        let before = [why.is_some(), self.is_choosing(cx)];
+        let is_low = self.is_low.get();
+        1 + before
+            .into_iter()
+            .filter(|is_there| *is_there && is_low)
+            .count()
     }
 
     fn hint(&self, key: String, cx: &App) -> Div {
@@ -939,62 +961,118 @@ impl Render for RequestCard {
         let kept = self.here.as_ref().and_then(|here| here.kept);
         let kept = kept.filter(|_| self.danger.is_none());
         let is_answered = answers(&self.questions, &self.all_picked(cx)).is_some();
-        arriving(v_flex(), self.came, window, cx)
+        let is_choosing = !self.is_only_shown && self.is_choosing(cx);
+        let has_feedback = !self.is_only_shown && !is_choosing && kind != PermissionKind::Question;
+        let is_low = self.is_low.get();
+        let lowest = if is_choosing { LOW_CHOOSING } else { LOW };
+        let card = follow_size(v_flex(), move |size| size.height < lowest, &self.is_low, cx);
+        let (scroll, seen, own) = (self.scroll.clone(), self.seen.clone(), cx.entity_id());
+        let asked_at = self.asked_at(cx);
+        let [form, form_below] =
+            [is_low, !is_low].map(|is_here| (is_choosing && is_here).then(|| self.always(cx)));
+        let why = why.map(|why| self.quiet(self.readable(&why), cx).flex_shrink_0());
+        let body = div().flex_shrink_0().child(self.body(cx));
+        arriving(card, self.came, window, cx)
             .min_h_0()
             .gap_3()
             .p_4()
             .child(
-                h_flex()
-                    .items_start()
-                    .gap_2()
-                    .child(
-                        div()
-                            .pt(px(4.))
-                            .child(super::state_mark(crate::live::Activity::NeedsYou, cx)),
-                    )
+                v_flex()
+                    .relative()
+                    .min_h_0()
+                    .mr(px(-12.))
                     .child(
                         v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().font_semibold().text_size(self.words()).child(title))
-                            .children(about.map(|about| self.quiet(about, cx).truncate()))
-                            .children(
-                                self.told_of_change(cx)
-                                    .map(|told| self.quiet(told, cx).truncate()),
-                            ),
-                    )
-                    .children(self.whole_change(cx))
-                    .children(self.whole_plan(cx))
-                    .when(self.secrets, |this| {
-                        this.child(
-                            tool(
-                                "secrets",
-                                if self.masked {
-                                    IconName::Eye
-                                } else {
-                                    IconName::EyeOff
-                                },
-                                if self.masked {
-                                    "Show secrets"
-                                } else {
-                                    "Hide secrets"
-                                },
+                            .id("read")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .pr(px(12.))
+                            .gap_3()
+                            .child(
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .items_start()
+                                    .gap_2()
+                                    .child(div().pt(px(4.)).child(super::state_mark(
+                                        crate::live::Activity::NeedsYou,
+                                        cx,
+                                    )))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .font_semibold()
+                                                    .text_size(self.words())
+                                                    .child(title),
+                                            )
+                                            .children(
+                                                about.map(|about| self.quiet(about, cx).truncate()),
+                                            )
+                                            .children(
+                                                self.told_of_change(cx)
+                                                    .map(|told| self.quiet(told, cx).truncate()),
+                                            ),
+                                    )
+                                    .children(self.whole_change(cx))
+                                    .children(self.whole_plan(cx))
+                                    .when(self.secrets, |this| {
+                                        this.child(
+                                            tool(
+                                                "secrets",
+                                                if self.masked {
+                                                    IconName::Eye
+                                                } else {
+                                                    IconName::EyeOff
+                                                },
+                                                if self.masked {
+                                                    "Show secrets"
+                                                } else {
+                                                    "Hide secrets"
+                                                },
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.turn_mask(cx)),
+                                            ),
+                                        )
+                                    }),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| this.turn_mask(cx))),
-                        )
+                            .map(|this| match is_low {
+                                true => this.children(why).child(body),
+                                false => this.child(
+                                    v_flex()
+                                        .id("asked")
+                                        .min_h(px(40.))
+                                        .overflow_y_scroll()
+                                        .gap_3()
+                                        .children(why)
+                                        .child(body),
+                                ),
+                            })
+                            .children(form)
+                            .when(has_feedback, |this| {
+                                this.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .child(Input::new(&self.feedback).with_size(self.size())),
+                                )
+                            }),
+                    )
+                    .child(scroll_bar(&self.scroll, cx))
+                    .on_prepaint(move |bounds, _, cx| {
+                        let now = (bounds.size.height, is_low, is_choosing);
+                        if seen.replace(now) != now {
+                            scroll.scroll_to_item(asked_at);
+                            cx.defer(move |cx| cx.notify(own));
+                        }
                     }),
             )
-            .child(
-                v_flex()
-                    .id("asked")
-                    .min_h(px(40.))
-                    .overflow_y_scroll()
-                    .gap_3()
-                    .children(why.map(|why| self.quiet(self.readable(&why), cx).flex_shrink_0()))
-                    .child(div().flex_shrink_0().child(self.body(cx))),
-            )
+            .children(form_below)
             .children(self.danger.clone().map(|reason| {
                 h_flex()
+                    .flex_shrink_0()
                     .gap_1p5()
                     .text_size(self.small())
                     .text_color(ink.danger)
@@ -1005,14 +1083,11 @@ impl Render for RequestCard {
                 if self.is_only_shown {
                     return this;
                 }
-                if self.is_choosing(cx) {
-                    return this.child(self.always(cx));
+                if is_choosing {
+                    return this.child(self.always_buttons(cx).flex_shrink_0());
                 }
-                this.when(kind != PermissionKind::Question, |this| {
-                    this.child(Input::new(&self.feedback).with_size(self.size()))
-                })
-                .child(self.buttons(kind, is_answered, cx))
-                .children(kept.map(|kept| self.quiet(kept, cx)))
+                this.child(self.buttons(kind, is_answered, cx).flex_shrink_0())
+                    .children(kept.map(|kept| self.quiet(kept, cx).flex_shrink_0()))
             })
     }
 }
@@ -1243,6 +1318,24 @@ pub mod tests {
             "tool_use_id": null,
         }))
         .unwrap()
+    }
+
+    pub fn shows_what_it_asks(card: &Entity<RequestCard>, cx: &App) -> bool {
+        let card = card.read(cx);
+        let at = card.asked_at(cx);
+        let (room, asked) = (
+            card.scroll.bounds(),
+            card.scroll.bounds_for_item(at).unwrap(),
+        );
+        let top = asked.top() + card.scroll.offset().y;
+        top >= room.top() - px(1.) && top + px(20.) <= room.bottom()
+    }
+
+    pub fn choose_always(card: &Entity<RequestCard>, chooses: bool, cx: &mut App) {
+        card.update(cx, |card, cx| {
+            card.choosing = chooses;
+            cx.notify();
+        });
     }
 
     pub fn always_allow(card: &Entity<RequestCard>, cx: &mut App) {

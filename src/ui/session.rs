@@ -6,7 +6,7 @@ use super::controls::scroll_bar;
 use super::list::counted_problems;
 use super::motion::Arrivals;
 use super::naming::Naming;
-use super::parts::{HubExt, Pressed, after, button, dispatches};
+use super::parts::{HubExt, Pressed, after, button, dispatches, follow_size};
 use super::requests::{RequestCard, press, sync};
 use super::saying::Message;
 use super::scripts::{Ending, Run, lasted};
@@ -37,8 +37,10 @@ use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod answers;
@@ -171,6 +173,7 @@ pub struct SessionTab {
     details: Option<Entity<SessionDetails>>,
     board: Option<Entity<BoardView>>,
     pulls_edge: bool,
+    is_squat: Rc<Cell<bool>>,
     _reading: Option<Task<()>>,
     _keeping_up: Option<Task<()>>,
     _ticking: Option<Task<()>>,
@@ -222,6 +225,7 @@ impl SessionTab {
             details: None,
             board: None,
             pulls_edge: false,
+            is_squat: Rc::default(),
             _observation: App::observe(cx, &hub, move |_, cx| {
                 Self::in_its_window(&observer, cx, Self::follow);
             }),
@@ -1737,8 +1741,7 @@ impl Render for SessionTab {
         let live = self.live(cx);
         let asks = live.and_then(|live| live.beacon.as_ref()?.asks.clone());
         let elsewhere = asks.is_none() && self.asks_in_terminal(cx);
-        v_flex()
-            .size_full()
+        follow_size(v_flex().size_full(), board::is_squat, &self.is_squat, cx)
             .relative()
             .track_focus(&self.focus)
             .when(self.reading, |this| {
@@ -1822,6 +1825,7 @@ impl Render for SessionTab {
             })
             .children(self.place_note(cx))
             .child({
+                let is_over = self.lies_over(window, cx);
                 let main = v_flex().flex_1().min_w_0().h_full().map(|this| {
                     if self.reading {
                         let this = this.children(self.helper_bar(cx));
@@ -1913,20 +1917,21 @@ impl Render for SessionTab {
                         this.child(screen.when(is_asleep, |this| this.opacity(0.6)))
                     })
                 });
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_start()
-                    .on_drag_move(cx.listener(Self::pull_edge))
-                    .child(main)
-                    .children(self.side(cx))
+                let side = self.side(is_over, cx);
+                let row = div().flex().flex_1().min_h_0();
+                let row = row.on_drag_move(cx.listener(Self::pull_edge));
+                if is_over {
+                    row.flex_col().children(side).child(main.min_h_0())
+                } else {
+                    row.items_start().child(main).children(side)
+                }
             })
             .when_some(asking.first(), |this, card| {
                 let more = asking.len() - 1;
                 this.child(
                     v_flex()
                         .id("requests")
-                        .flex_shrink_0()
+                        .min_h(px(96.))
                         .max_h(relative(if is_low { 0.7 } else { 0.6 }))
                         .overflow_y_scroll()
                         .border_t_1()

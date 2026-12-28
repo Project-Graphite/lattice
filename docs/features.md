@@ -68,6 +68,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - **Previews reuse one tab.** Files, diffs and links you only look at share a tab with an italic title until you edit or double-click it.
 - **Split panes.** Drag a tab to the edge of a pane to split it, or to the middle to move it there.
 - **Drag between windows.** Pull a tab, session, file or workspace out to open it in its own window. Whatever runs in it keeps running.
+- **Tall windows.** On an upright monitor the side panels move below your work, panes stack, and a board sits above its conversation. Everything goes back when the window is wide again. **Settings > Look > Window layout** can keep it wide or tall.
 - **Layouts.** Save several arrangements of panes and panels per workspace and switch with `Ctrl+Alt+L`.
 - **Groups.** Keep related sessions, terminals, files, folders and pages together with a layout of their own. Open one with `Ctrl+Shift+1` to `9`, or message every listening session in it at once. **Import VS Code session groups** copies the ones from Claude Code's panel.
 - **Side bar.** Drag icons to the top, bottom, left or right, or hide the ones you don't use. **Reset the layout** restores the default.
@@ -110,7 +111,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 ## Web tabs
 
 - Pages open on Microsoft Edge's engine on Windows and WebKitGTK on Linux, with find, zoom, downloads, private tabs and a start page.
-- Developer tools open beside the page with `F12`.
+- Developer tools open beside the page with `F12`, or below it in a tall window.
 - On Windows, extensions from Edge, Chrome or another Chromium browser can run in web tabs. Turn them on under **Settings > Web**.
 - Open one page, or every link, in any other installed browser and profile.
 - On Windows, the volume mixer shows the sound of Lattice, its pages and its agents as **Lattice**. SteelSeries Sonar does so for agents, and for pages when you turn on **Show page sound as Lattice in Sonar** under **Settings > Web**.

@@ -24,6 +24,7 @@ use std::sync::Arc;
 const ROW: f32 = 36.;
 const HEADING: f32 = 30.;
 const TALLEST: f32 = 430.;
+const TALLEST_UPRIGHT: f32 = 760.;
 const AROUND: f32 = 190.;
 const PINNED: f32 = ROW + 2. * EDGE;
 const EDGE: f32 = 6.;
@@ -492,10 +493,14 @@ impl Palette {
         }
     }
 
-    fn room(&self, window: &Window) -> f32 {
+    fn room(&self, window: &Window, cx: &App) -> f32 {
         let pinned = self.pinned.as_ref().map_or(0., |_| PINNED);
         self.height
-            .min(TALLEST)
+            .min(if self.hub.read(cx).is_tall(window) {
+                TALLEST_UPRIGHT
+            } else {
+                TALLEST
+            })
             .min(f32::from(window.viewport_size().height) - AROUND - pinned)
     }
 
@@ -510,7 +515,7 @@ impl Palette {
         };
         let above = if self.selected == 0 { y } else { HEADING };
         let hidden = -f32::from(self.scroll.offset().y);
-        let room = self.room(window);
+        let room = self.room(window, cx);
         let next = hidden.clamp((y + ROW + EDGE - room).max(0.), (y - above).max(0.));
         self.scroll.set_offset(point(px(0.), px(-next)));
     }
@@ -820,7 +825,7 @@ impl Render for Palette {
                     return this.child(quiet(13., words, cx).p_4());
                 }
                 let picked = self.shown.get(self.selected).map(|(_, y)| *y);
-                let room = self.room(window);
+                let room = self.room(window, cx);
                 let more = self.height + f32::from(self.scroll.offset().y) - room > EDGE;
                 let behind = cx.theme().popover;
                 this.child(

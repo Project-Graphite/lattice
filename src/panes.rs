@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 pub const GAP: f32 = 5.;
 const EDGE: f32 = 0.28;
+const ROOMY: f32 = 440.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Side {
@@ -14,6 +15,15 @@ pub enum Side {
 impl Side {
     pub fn across(self) -> bool {
         matches!(self, Self::Left | Self::Right)
+    }
+
+    pub fn turned(self) -> Self {
+        match self {
+            Self::Left => Self::Top,
+            Self::Right => Self::Bottom,
+            Self::Top => Self::Left,
+            Self::Bottom => Self::Right,
+        }
     }
 
     fn after(self) -> bool {
@@ -36,6 +46,8 @@ pub enum Tree<L> {
     Split {
         across: bool,
         parts: Vec<(f32, Tree<L>)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turned: Option<bool>,
     },
 }
 
@@ -60,8 +72,13 @@ impl<L> Tree<L> {
     pub fn map<M>(self, map: &mut impl FnMut(L) -> M) -> Tree<M> {
         match self {
             Self::Pane(leaf) => Tree::Pane(map(leaf)),
-            Self::Split { across, parts } => Tree::Split {
+            Self::Split {
                 across,
+                parts,
+                turned,
+            } => Tree::Split {
+                across,
+                turned,
                 parts: parts
                     .into_iter()
                     .map(|(share, part)| (share, part.map(map)))
@@ -73,8 +90,13 @@ impl<L> Tree<L> {
     pub fn filter_map<M>(&self, map: &mut impl FnMut(&L) -> Option<M>) -> Option<Tree<M>> {
         match self {
             Self::Pane(leaf) => map(leaf).map(Tree::Pane),
-            Self::Split { across, parts } => Tree::joined(
+            Self::Split {
+                across,
+                parts,
+                turned,
+            } => Tree::kept(
                 *across,
+                *turned,
                 parts
                     .iter()
                     .filter_map(|(share, part)| Some((*share, part.filter_map(map)?)))
@@ -83,7 +105,7 @@ impl<L> Tree<L> {
         }
     }
 
-    pub fn joined(across: bool, mut parts: Vec<(f32, Self)>) -> Option<Self> {
+    fn kept(across: bool, turned: Option<bool>, mut parts: Vec<(f32, Self)>) -> Option<Self> {
         if parts.len() < 2 {
             return parts.pop().map(|(_, part)| part);
         }
@@ -91,7 +113,41 @@ impl<L> Tree<L> {
         for (share, _) in &mut parts {
             *share /= whole;
         }
-        Some(Self::Split { across, parts })
+        Some(Self::Split {
+            across,
+            parts,
+            turned,
+        })
+    }
+
+    pub fn suit(&mut self, tall: bool, width: f32) {
+        self.face(tall, width, None);
+    }
+
+    fn face(&mut self, tall: bool, width: f32, around_turned: Option<bool>) {
+        let Self::Split {
+            across,
+            parts,
+            turned,
+        } = self
+        else {
+            return;
+        };
+        let was = *across;
+        let thinnest = parts.iter().map(|(share, _)| share * width);
+        let is_roomy = thinnest.fold(f32::MAX, f32::min) >= ROOMY;
+        *across = turned.unwrap_or(match (tall, was) {
+            (true, true) => around_turned == Some(false) && is_roomy,
+            (true, false) => around_turned == Some(true) && is_roomy,
+            (false, true) => around_turned != Some(true),
+            (false, false) => around_turned != Some(false),
+        });
+        *turned = Some(was);
+        let now = *across;
+        for (share, part) in parts {
+            let width = if now { width * *share } else { width };
+            part.face(tall, width, Some(now != was));
+        }
     }
 
     pub fn split(&mut self, at: &impl Fn(&L) -> bool, side: Side, new: L) -> bool {
@@ -106,6 +162,7 @@ impl<L> Tree<L> {
                     Self::Split {
                         across: side.across(),
                         parts: Vec::new(),
+                        turned: None,
                     },
                 ) else {
                     unreachable!()
@@ -119,7 +176,7 @@ impl<L> Tree<L> {
                 None
             }
             Self::Pane(_) => Some(new),
-            Self::Split { across, parts } => {
+            Self::Split { across, parts, .. } => {
                 if *across == side.across()
                     && let Some(found) = parts
                         .iter()
@@ -173,7 +230,7 @@ impl<L> Tree<L> {
     pub fn rects(&self, area: Rect) -> Vec<(&L, Rect)> {
         match self {
             Self::Pane(leaf) => vec![(leaf, area)],
-            Self::Split { across, parts } => {
+            Self::Split { across, parts, .. } => {
                 let length = if *across { area.w } else { area.h };
                 let room = length - GAP * (parts.len() - 1) as f32;
                 let mut from = 0.;
@@ -282,7 +339,7 @@ mod tests {
         assert_eq!(tree.leaves(), [&2, &1]);
         tree.split(&at(1), Side::Right, 3);
         assert_eq!(tree.leaves(), [&2, &1, &3]);
-        let Tree::Split { across, parts } = &tree else {
+        let Tree::Split { across, parts, .. } = &tree else {
             panic!("{tree:?}")
         };
         assert!(across);
@@ -317,6 +374,7 @@ mod tests {
             Tree::Split {
                 across: true,
                 parts: vec![(0.5, Tree::Pane(1)), (0.5, Tree::Pane(2))],
+                turned: None,
             }
         );
         assert_eq!(keep(&tree, |leaf| leaf == 2), Some(Tree::Pane(2)));
@@ -361,6 +419,81 @@ mod tests {
         assert_eq!(beside(&rects, 3, Side::Top), Some(2));
         assert_eq!(beside(&rects, 3, Side::Left), Some(1));
         assert_eq!(beside(&rects, 1, Side::Left), None);
+    }
+
+    fn drawn(tree: &Tree<u32>) -> String {
+        match tree {
+            Tree::Pane(leaf) => leaf.to_string(),
+            Tree::Split { across, parts, .. } => {
+                let parts = parts.iter().map(|(_, part)| drawn(part));
+                let between = if *across { "|" } else { "/" };
+                format!("({})", parts.collect::<Vec<_>>().join(between))
+            }
+        }
+    }
+
+    fn split(across: bool, parts: Vec<Tree<u32>>) -> Tree<u32> {
+        let share = 1. / parts.len() as f32;
+        let parts = parts.into_iter().map(|part| (share, part)).collect();
+        Tree::Split {
+            across,
+            parts,
+            turned: None,
+        }
+    }
+
+    #[test]
+    fn what_was_side_by_side_is_stacked_in_a_tall_window_and_comes_back_as_it_was() {
+        let pair = |across, a, b| split(across, vec![Tree::Pane(a), Tree::Pane(b)]);
+        let four = || split(false, vec![pair(true, 1, 2), pair(true, 3, 4)]);
+        let three = split(true, [1, 2, 3].map(Tree::Pane).to_vec());
+        for (wide, width, tall) in [
+            (pair(true, 1, 2), 1_036., "(1/2)"),
+            (pair(false, 1, 2), 1_036., "(1/2)"),
+            (three, 1_036., "(1/2/3)"),
+            (nested(), 1_036., "(1/(2|3))"),
+            (nested(), 716., "(1/(2/3))"),
+            (four(), 1_036., "((1|2)/(3|4))"),
+            (four(), 716., "((1/2)/(3/4))"),
+        ] {
+            let mut tree = wide.clone();
+            for _ in 0..3 {
+                tree.suit(true, width);
+                assert_eq!(drawn(&tree), tall);
+                tree.suit(false, width);
+                assert_eq!(drawn(&tree), drawn(&wide));
+                assert_eq!(placed(&tree), placed(&wide));
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_arranged_in_a_tall_window_stays_there_and_goes_beside_in_a_wide_one() {
+        let mut tree = Tree::Pane(1);
+        tree.split(&at(1), Side::Bottom, 2);
+        tree.split(&at(2), Side::Right, 3);
+        assert_eq!(drawn(&tree), "(1/(2|3))");
+        tree.suit(false, 1_876.);
+        assert_eq!(drawn(&tree), "(1|(2/3))");
+        tree.split(&at(3), Side::Right, 4);
+        assert_eq!(drawn(&tree), "(1|(2/(3|4)))");
+        tree.suit(true, 1_036.);
+        assert_eq!(drawn(&tree), "(1/(2|(3/4)))");
+        tree.suit(false, 1_876.);
+        assert_eq!(drawn(&tree), "(1|(2/(3|4)))");
+    }
+
+    #[test]
+    fn a_saved_tree_says_how_it_is_wide_and_older_ones_still_load() {
+        let mut tree = nested();
+        assert!(!serde_json::to_string(&tree).unwrap().contains("turned"));
+        tree.suit(true, 1_036.);
+        tree.suit(false, 1_036.);
+        let saved = serde_json::to_value(&tree).unwrap();
+        assert_eq!(saved["split"]["across"], true);
+        assert_eq!(saved["split"]["turned"], false);
+        let older = r#"{"split":{"across":true,"parts":[[0.5,{"pane":1}],[0.5,{"pane":2}]]}}"#;
+        assert_eq!(drawn(&serde_json::from_str(older).unwrap()), "(1|2)");
     }
 
     #[test]
