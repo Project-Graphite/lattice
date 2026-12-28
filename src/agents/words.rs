@@ -83,7 +83,7 @@ pub fn answer(agent: Agent, program: &Path, prompt: &str, asked: &Asked) -> Resu
     .collect::<Vec<_>>();
     let (mut running, mut input, output) =
         process::start_with(program, &args, &std::env::temp_dir(), Stdio::piped())
-            .map_err(|error| format!("{} could not start: {error}", agent.name()))?;
+            .map_err(|error| format!("Couldn't start {}: {error}", agent.name()))?;
     let errors = running.errors();
     {
         let mut turn = asked.turn();

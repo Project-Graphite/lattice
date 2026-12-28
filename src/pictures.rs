@@ -44,7 +44,7 @@ fn pixels(screen: HDC, bitmap: HBITMAP, width: i32, height: i32) -> io::Result<V
         )
     };
     if lines == 0 {
-        return Err(io::Error::other("The pixels could not be read"));
+        return Err(io::Error::other("Couldn't read pixels"));
     }
     Ok(found)
 }
@@ -82,7 +82,7 @@ pub fn window(window: isize) -> io::Result<Vec<u8>> {
     unsafe { GetClientRect(window, &mut area) };
     let (width, height) = (area.right - area.left, area.bottom - area.top);
     if width <= 0 || height <= 0 {
-        return Err(io::Error::other("The page has no size yet"));
+        return Err(io::Error::other("Page has no size yet"));
     }
     unsafe {
         let screen = GetDC(std::ptr::null_mut());

@@ -45,7 +45,7 @@ fn written(session: &SessionRecord, read: &Transcript) -> String {
 fn markdown(session: &SessionRecord) -> Result<String, String> {
     transcript::whole(session.agent, &session.transcript)
         .map(|read| written(session, &read))
-        .map_err(|error| format!("The conversation could not be read: {error}"))
+        .map_err(|error| format!("Couldn't read conversation: {error}"))
 }
 
 impl Hub {
@@ -75,7 +75,7 @@ impl Hub {
             let name = files::name(&path);
             let saving = async move {
                 fs::write(path, text()?)
-                    .map_err(|error| format!("Couldn't save the conversation: {error}"))
+                    .map_err(|error| format!("Couldn't save conversation: {error}"))
             };
             let saved = cx.background_spawn(saving).await;
             this.update(cx, |this, cx| match saved {

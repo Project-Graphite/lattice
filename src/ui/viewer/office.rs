@@ -424,7 +424,7 @@ impl Render for Page {
         match (&self.problem, &self.view) {
             (Some(problem), _) => whole.child(empty(
                 IconName::File,
-                "The document could not be shown",
+                "Document unavailable",
                 problem.clone(),
                 None,
                 cx,

@@ -194,7 +194,7 @@ impl Added {
                 listed.folder.display()
             ),
             Kind::Got => {
-                "This deletes the mod's files, settings and data unless another app has it enabled."
+                "Deletes the mod's files, settings and data unless enabled in another app."
                     .to_owned()
             }
         };
@@ -591,7 +591,7 @@ impl Added {
         let source = said_by(entry, "source");
         let source = source.strip_prefix("github.").map(|from| {
             let from = from.replacen('.', "/", 1);
-            format!("From github.com/{from}. Only add this mod if you trust its author.")
+            format!("From github.com/{from}. Only add if you trust the author.")
         });
         let about = by(&said_by(entry, "author"), &said_by(entry, "version"));
         let inside = [

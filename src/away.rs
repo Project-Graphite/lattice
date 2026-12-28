@@ -68,7 +68,7 @@ impl Settings {
             .or_else(|| self.url.strip_prefix("http://"))
             .is_some_and(|rest| !rest.is_empty() && !rest.contains(char::is_whitespace));
         if !reachable {
-            Some("Enter an address that starts with https://")
+            Some("Enter an https:// address")
         } else if self.service == Service::Ntfy && self.topic().is_none() {
             Some("Enter the full topic URL, such as https://ntfy.sh/my-topic")
         } else if !self.token.is_empty() && !keeps_token_private(&self.url) {
@@ -160,7 +160,7 @@ impl Settings {
                 ureq::Error::StatusCode(code) => {
                     format!("The alert service rejected the request: {code}")
                 }
-                _ => "Couldn't send the alert. Check the address and connection".to_owned(),
+                _ => "Couldn't send alert. Check the address and connection".to_owned(),
             })
     }
 }

@@ -275,7 +275,7 @@ pub fn run(roots: &[PathBuf], query: &Query, stop: &Stop) -> Result<Found, Strin
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| format!("git could not start: {error}"))?;
+            .map_err(|error| format!("couldn't start git: {error}"))?;
         let (Some(out), Some(mut errors)) = (child.stdout.take(), child.stderr.take()) else {
             continue;
         };
@@ -395,7 +395,7 @@ impl With {
             .case_insensitive(!query.case)
             .build()
             .map_err(|_| {
-                "Capture groups such as $1 aren't available with this expression".to_owned()
+                "Capture groups such as $1 are unavailable for the expression".to_owned()
             })?;
         Ok(Self {
             text: template(typed, pattern.captures_len()),

@@ -211,8 +211,7 @@ impl SessionTab {
         if let Some(held) = held.filter(|held| !held.trim().is_empty()) {
             let held = Message::new(held.trim().replace('\r', "\n"), Vec::new());
             self.put_in_box(vec![held], window, cx);
-            self.hub
-                .say("Your draft is in the conversation's message box", cx);
+            self.hub.say("Draft is in the message box", cx);
         }
         cx.notify();
     }

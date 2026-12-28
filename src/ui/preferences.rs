@@ -613,7 +613,7 @@ impl Preferences {
                     }),
             )
             .child(told(
-                "Edit advanced settings in this file. Changes apply when you save.",
+                "Edit advanced settings here. Changes apply on save.",
                 h_flex()
                     .gap_2()
                     .child(
@@ -950,7 +950,7 @@ impl Preferences {
                             ),
                     )
                     .child(
-                        tool(("forget", at), IconName::Close, "Remove from this list").on_click(
+                        tool(("forget", at), IconName::Close, "Remove from list").on_click(
                             cx.listener(move |this, _, _, cx| {
                                 this.hub.change_settings(
                                     |now| {

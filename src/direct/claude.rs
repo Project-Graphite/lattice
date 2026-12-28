@@ -344,7 +344,7 @@ pub fn asked(said: &Value) -> Asked {
         lasting: match tool {
             "AskUserQuestion" | "ExitPlanMode" => Vec::new(),
             "Edit" | "Write" | "NotebookEdit" => lasting(ACCEPT_EDITS, "Accept all edits"),
-            tool if tool.starts_with("mcp__") => lasting("tool", "Always allow this tool"),
+            tool if tool.starts_with("mcp__") => lasting("tool", "Always allow tool"),
             _ => lasting("same", "Always allow exactly this"),
         },
         offers: said["offers"].clone(),

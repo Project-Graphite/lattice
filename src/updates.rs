@@ -74,7 +74,7 @@ fn newer_at(address: &str, running: &str) -> Result<Option<Release>, String> {
         .get(address)
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|error| format!("Couldn't reach GitHub: {error}"))?;
+        .map_err(|error| format!("GitHub unavailable: {error}"))?;
     match answer.status().as_u16() {
         200 => {}
         404 => return Ok(None),
@@ -202,9 +202,7 @@ pub fn install(
         })?;
         run(&install.exe, vec!["--self-check".to_owned()])
             .map(drop)
-            .map_err(|problem| {
-                format!("The update couldn't start. Lattice kept your current version. {problem}")
-            })
+            .map_err(|problem| format!("Couldn't start update. Current version kept. {problem}"))
     });
     let _ = fs::remove_dir_all(&folder);
     updated

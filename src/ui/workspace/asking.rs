@@ -434,7 +434,7 @@ impl Workspace {
                     .timer(Duration::from_millis(100))
                     .await;
             }
-            let problem = "Nothing pasted. This terminal would run the code immediately";
+            let problem = "Nothing pasted. Terminal would run the code immediately";
             this.update(cx, |this, cx| this.say(problem.into(), true, cx))
                 .ok();
         })

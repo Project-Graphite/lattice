@@ -79,7 +79,7 @@ impl SessionTab {
                     cx.notify();
                 }
                 Err(error) => {
-                    this.problem = Some(format!("Couldn't read the changes: {error}"));
+                    this.problem = Some(format!("Couldn't read changes: {error}"));
                 }
             }
             this.count_answers(cx);
@@ -267,7 +267,7 @@ impl SessionTab {
             match record.read_all(agent, &path, &earlier) {
                 Ok(()) => review::undo_answer(agent, &record, place, &data),
                 Err(error) => {
-                    let problem = format!("Couldn't read the changes: {error}");
+                    let problem = format!("Couldn't read changes: {error}");
                     (Vec::new(), 0, Some(problem))
                 }
             }

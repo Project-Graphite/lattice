@@ -95,7 +95,7 @@ pub fn delete(session: &SessionRecord, home: &Path) -> Result<(), String> {
                 return Ok(());
             }
             Err(format!(
-                "{} couldn't delete the session. {}",
+                "{} couldn't delete session. {}",
                 agent.name(),
                 plain(&said)
             ))

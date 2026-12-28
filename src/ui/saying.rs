@@ -16,9 +16,9 @@ const PICTURE_LANDS: Duration = Duration::from_millis(600);
 const PASTE_LANDS: Duration = Duration::from_millis(150);
 const TURN_STARTS: Duration = Duration::from_secs(10);
 pub const COMMAND_ENDS: Duration = Duration::from_millis(1500);
-const NOT_HERE: &str = "This session does not run in Lattice";
+const NOT_HERE: &str = "Session not running in Lattice";
 pub const NOT_READY: &str = "This agent is not ready for a message yet";
-const HAS_DRAFT: &str = "Send or clear the text in this session's terminal first";
+const HAS_DRAFT: &str = "Send or clear the terminal text first";
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -469,9 +469,9 @@ impl Hub {
                 Ok(())
             }
             Activity::NeedsYou => {
-                Err("The session wasn't interrupted. Answer the pending request first".to_owned())
+                Err("Session not interrupted. Answer the pending request first".to_owned())
             }
-            _ => Err("No turn is running in this session".to_owned()),
+            _ => Err("No turn running".to_owned()),
         }
     }
 
@@ -501,14 +501,12 @@ impl Hub {
         if self.runs_here(id, cx) || self.is_asleep(id) {
             return self.say_to(id, text, cx);
         }
-        let session = self
-            .session(id)
-            .ok_or("Lattice has not read this session's history yet")?;
+        let session = self.session(id).ok_or("Session history not read yet")?;
         if self.job(id).is_some() {
-            return Err("This session runs in the background. Open it first".to_owned());
+            return Err("Session runs in the background. Open it first".to_owned());
         }
         if self.live_session(id).is_some() {
-            return Err("This session is running outside Lattice".to_owned());
+            return Err("Session running outside Lattice".to_owned());
         }
         if let Some(problem) = launch::keeps_from_going_on(session) {
             return Err(problem.to_owned());

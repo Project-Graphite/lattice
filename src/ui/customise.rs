@@ -206,7 +206,7 @@ impl Customise {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let request = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("For example: add a button that opens our team's build page")
+                .placeholder("Example: add a button to open our team's build page")
                 .auto_grow(3, 10)
         });
         let find =
@@ -330,7 +330,7 @@ impl Customise {
                 Some(true) => (true, "Connected"),
                 Some(false) if found.has(feature.check) => (false, "Waiting for connection"),
                 Some(false) => (false, "Not installed"),
-                None => (false, "Could not start"),
+                None => (false, "Start failed"),
             },
             Check::Nothing => return None,
         })
@@ -534,7 +534,7 @@ impl Customise {
                         .child(note("What to show", cx))
                         .child(ticks(choices))
                         .child(note(
-                            "Folder names, branches and session titles can reveal your work, so sharing is off by default for these details. Discord hides the link from you on your own profile.",
+                            "Folder names, branches and session titles can reveal your work, so they are off by default. Discord hides the link on your own profile.",
                             cx,
                         )),
                 ),
@@ -741,7 +741,7 @@ impl Customise {
         v_flex()
             .gap_3()
             .child(note(
-                "Drag icons to rearrange them or right-click to hide them. Settings always stays visible and opens this page if you hide Customise.",
+                "Drag icons to rearrange or right-click to hide. Settings stays visible and opens here if Customise is hidden.",
                 cx,
             ))
             .child(h_flex().flex_wrap().items_stretch().gap_2().children(places))
@@ -1083,8 +1083,8 @@ impl Customise {
         let (id, folder) = (found.id.clone(), found.folder.clone());
         confirm(
             &self.hub,
-            "Remove this mod?",
-            format!("This deletes the mod folder at {}.", folder.display()),
+            "Remove mod?",
+            format!("Deletes the mod folder at {}.", folder.display()),
             "Remove it",
             move |hub, _, cx| {
                 let folder = folder.clone();
@@ -1218,8 +1218,7 @@ impl Customise {
                 .into_any_element(),
         ]);
         let problem = found.manifest.as_ref().err();
-        let changed = changed
-            .then_some("This mod has changed. Review what it can run before turning it back on.");
+        let changed = changed.then_some("Mod changed. Review what it can run before re-enabling.");
         let inside = problem
             .map(|problem| tinted(12., ink.danger, problem.clone()))
             .into_iter()
@@ -1228,7 +1227,7 @@ impl Customise {
                 boxed(cx)
                     .when(lines.is_empty(), |this| {
                         this.child(note(
-                            "This mod only changes Lattice's appearance. It runs no commands and opens no pages.",
+                            "Changes appearance only. Runs no commands and opens no pages.",
                             cx,
                         ))
                     })
@@ -1418,7 +1417,7 @@ impl Customise {
     }
 
     fn choose_source(&mut self, cx: &mut Context<Self>) {
-        ask_for_folders(cx, "Use this source", false, |this, folders, cx| {
+        ask_for_folders(cx, "Use source", false, |this, folders, cx| {
             let Some(folder) = folders.into_iter().next() else {
                 return;
             };
@@ -1452,7 +1451,7 @@ impl Customise {
                 folder: None,
             };
             mods::run_quietly(&check, &source).map_err(|problem| {
-                format!("The new build failed to start. Your version is unchanged. {problem}")
+                format!("New build did not start. Your version is unchanged. {problem}")
             })?;
             let original = !install.is_custom();
             for file in &saved {
@@ -1517,7 +1516,7 @@ impl Customise {
                         match self.level {
                             Level::Decide => "The agent creates a mod if possible or tells you when Lattice itself needs to change.",
                             Level::Mod => "The new mod starts disabled. Review it under Mods before turning it on.",
-                            Level::App => "The agent edits and builds a copy of Lattice for changes a mod can't make. This may take a while.",
+                            Level::App => "The agent edits and builds a copy of Lattice for changes a mod can't make. May take a while.",
                         },
                         cx,
                     ))
@@ -1562,7 +1561,7 @@ impl Customise {
                         h_flex()
                             .gap_2()
                             .child(
-                                button("use-version", if self.installing { "Checking" } else { "Use this version" })
+                                button("use-version", if self.installing { "Checking" } else { "Use version" })
                                     .disabled(!self.ready || self.installing)
                                     .on_click(cx.listener(|this, _, _, cx| this.switch_version(false, cx))),
                             )
@@ -1637,9 +1636,9 @@ impl Customise {
                     let names = bundle.mods.keys().cloned().collect::<Vec<_>>().join(", ");
                     confirm(
                         &hub,
-                        "Import this customisation?",
+                        "Import customisation?",
                         format!(
-                            "This replaces your feature settings, side bar, shortcuts and appearance. These mods will be replaced and disabled: {}",
+                            "Replaces your feature settings, side bar, shortcuts and appearance. Mods replaced and disabled: {}",
                             if names.is_empty() { "none" } else { &names }
                         ),
                         "Import",
@@ -1673,7 +1672,7 @@ impl Customise {
         confirm(
             &self.hub,
             "Restore defaults?",
-            "This enables all features, resets the side bar and shortcuts, and disables all mods. Your appearance settings and mod folders stay unchanged.".to_owned(),
+            "Enables all features, resets the side bar and shortcuts, and disables all mods. Appearance settings and mod folders stay unchanged.".to_owned(),
             "Reset",
             |hub, _, cx| {
                 hub.change_settings(

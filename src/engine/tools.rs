@@ -181,7 +181,7 @@ impl Link {
     fn tell(&self, message: &str) {
         let script = HSTRING::from(format!("latticeHear({})", json!(message)));
         if let Err(error) = unsafe { self.tools.ExecuteScript(&script, None) } {
-            eprintln!("The developer tools were not told: {error}");
+            eprintln!("Developer tools not notified: {error}");
         }
     }
 

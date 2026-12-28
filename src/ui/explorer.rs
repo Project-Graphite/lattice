@@ -700,7 +700,7 @@ impl Explorer {
             this.done = Some((done.clone(), when));
             this.confirm(
                 title,
-                format!("This also moves any later changes to the {BIN}."),
+                format!("Also moves any later changes to the {BIN}."),
                 format!("Move to {BIN}"),
                 move |this, cx| {
                     this.done = None;
@@ -1126,7 +1126,7 @@ impl Explorer {
                     let project = place.clone();
                     menu.item(entry(
                         &hub,
-                        "Work in this folder",
+                        "Work in folder",
                         IconName::FolderOpen,
                         move |hub, _, cx| hub.set_folder(project.clone(), cx),
                     ))
@@ -1137,7 +1137,7 @@ impl Explorer {
                     ))
                     .item(entry(
                         &this,
-                        "Find in this folder",
+                        "Find in folder",
                         IconName::Search,
                         |this, _, cx| this.find_in(cx),
                     ))

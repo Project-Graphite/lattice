@@ -141,10 +141,8 @@ impl SessionTab {
         let sandbox = sandbox.map(|sandbox| {
             let words = match sandbox {
                 Sandbox::Missing => "Set up the Codex sandbox to restrict access to your folder",
-                Sandbox::Outdated => {
-                    "Update the Codex sandbox that restricts access to your folder"
-                }
-                Sandbox::SettingUp => "Setting up the Codex sandbox. This can take a few minutes",
+                Sandbox::Outdated => "Update Codex sandbox restricting access to your folder",
+                Sandbox::SettingUp => "Setting up Codex sandbox. May take a few minutes",
             };
             (sandbox, words.to_owned())
         });

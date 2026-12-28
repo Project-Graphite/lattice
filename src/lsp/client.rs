@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 const LARGEST_MESSAGE: usize = 64 * 1024 * 1024;
-const GONE: &str = "The language server has stopped";
+const GONE: &str = "Language server stopped";
 
 #[derive(Debug)]
 pub enum Event {

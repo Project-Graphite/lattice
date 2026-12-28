@@ -84,7 +84,7 @@ impl Host {
                 Ok(())
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(error) => Err(format!("Beacon could not start: {error}")),
+            Err(error) => Err(format!("Couldn't start Beacon: {error}")),
         }
     }
 
@@ -177,14 +177,14 @@ pub fn show_window(home: &Path, session: &str, prompt: Option<&str>) -> Result<(
         .into_iter()
         .flat_map(|snapshot| snapshot.sessions)
         .find(|known| known.session_id == session)
-        .ok_or("This session has ended")?;
+        .ok_or("Session ended")?;
     let outcome = match prompt {
         Some(prompt) => focus::jump_with_prompt(&session, prompt),
         None => focus::jump(&session),
     }
-    .map_err(|error| format!("Couldn't show the session window: {error}"))?;
+    .map_err(|error| format!("Couldn't show session window: {error}"))?;
     if outcome.result == JumpResult::NoWindow {
-        return Err("This session has no window to show".to_owned());
+        return Err("Session has no window".to_owned());
     }
     Ok(())
 }

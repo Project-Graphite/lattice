@@ -221,7 +221,7 @@ fn self_check() -> Result<(), String> {
 fn main() {
     #[cfg(windows)]
     if let Err(error) = system::load_only_known_libraries() {
-        return system::tell(&format!("Lattice could not start safely: {error}"));
+        return system::tell(&format!("Couldn't start safely: {error}"));
     }
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let first = args.first().and_then(|arg| arg.to_str());
@@ -308,12 +308,10 @@ fn main() {
         [] => Ok(()),
         _ => handed::leave(&handed, &paths.data),
     }) {
-        system::tell(&format!(
-            "Lattice couldn't open the requested item: {error}"
-        ));
+        system::tell(&format!("Couldn't open requested item: {error}"));
     }
     if let Err(error) = std::env::set_current_dir(&paths.home) {
-        return system::tell(&format!("Lattice could not use your folder: {error}"));
+        return system::tell(&format!("Couldn't use your folder: {error}"));
     }
     let Some(held) = frame::only_one(&paths.data, background) else {
         return;
@@ -332,9 +330,7 @@ fn main() {
         }
         Ok(Ok(start)) => start == Start::Trying,
         Ok(Err(error)) => {
-            return system::tell(&format!(
-                "Lattice couldn't restore the previous version: {error}"
-            ));
+            return system::tell(&format!("Couldn't restore previous version: {error}"));
         }
         Err(_) => false,
     };
@@ -359,7 +355,7 @@ fn main() {
         Err(error) if !trying && error.kind() == ErrorKind::InvalidData => {
             match settings::set_aside(&paths.state) {
                 Ok(aside) => system::tell(&format!(
-                    "Lattice couldn't restore the saved tabs and window. Starting fresh. Previous file: {}",
+                    "Couldn't restore tabs and window. Starting fresh. Previous file: {}",
                     aside.display()
                 )),
                 Err(error) => return system::tell(&error.to_string()),
@@ -398,7 +394,7 @@ fn main() {
                     let install = std::rc::Rc::new(install);
                     let proven = move || {
                         if let Err(error) = install.confirm() {
-                            eprintln!("The new version could not be confirmed: {error}");
+                            eprintln!("New version not confirmed: {error}");
                         }
                     };
                     let closing = proven.clone();
@@ -426,7 +422,7 @@ fn main() {
             .and_then(|()| versions::program())
             .and_then(|program| Command::new(program).spawn());
         if let Err(error) = started {
-            system::tell(&format!("Could not restart Lattice: {error}"));
+            system::tell(&format!("Couldn't restart Lattice: {error}"));
         }
     }
 }

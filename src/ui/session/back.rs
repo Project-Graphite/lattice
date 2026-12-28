@@ -96,15 +96,15 @@ impl SessionTab {
             tool(
                 ("back", index),
                 IconName::CornerUpLeft,
-                "Rewind to before this message",
+                "Rewind before the message",
             )
             .on_click(cx.listener(move |this, _, window, cx| this.look_back(index, window, cx)))
         });
         let copy = (!is_yours || !self.is_first(index)).then(|| {
             let tip = if is_yours {
-                "Copy the session up to this point, excluding this message"
+                "Copy session up to here, excluding the message"
             } else {
-                "Copy the session up to this answer"
+                "Copy session up to the answer"
             };
             tool(("branch", index), IconName::GitFork, tip)
                 .on_click(cx.listener(move |this, _, _, cx| this.branch(index, cx)))
@@ -138,10 +138,8 @@ impl SessionTab {
     }
 
     fn not_found(&self, cx: &mut App) {
-        self.hub.fail(
-            "Lattice can't return to this point in the saved conversation",
-            cx,
-        );
+        self.hub
+            .fail("Can't return to this point in the saved conversation", cx);
     }
 
     fn look_back(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -159,9 +157,7 @@ impl SessionTab {
             |this, looked, window, cx| match looked {
                 Ok(Some(asked)) => this.ask_to_go_back(Rc::new(asked), window, cx),
                 Ok(None) => this.not_found(cx),
-                Err(error) => this
-                    .hub
-                    .fail(format!("The session could not be read: {error}"), cx),
+                Err(error) => this.hub.fail(format!("Couldn't read session: {error}"), cx),
             },
         ));
     }
@@ -185,7 +181,7 @@ impl SessionTab {
             };
             let has_files = !files.back.is_empty();
             dialog
-                .title("Rewind to before this message?")
+                .title("Rewind before the message?")
                 .width(px(560.))
                 .child(body(point, files, (is_lost, stops), cx))
                 .footer(
@@ -225,7 +221,7 @@ impl SessionTab {
         };
         if self.is_mid_turn(cx) {
             return self.hub.fail(
-                "The agent has resumed work. Nothing changed. Try again when it finishes",
+                "Agent resumed work. Nothing changed. Try again when finished",
                 cx,
             );
         }

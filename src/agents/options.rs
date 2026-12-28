@@ -387,10 +387,7 @@ pub fn offered(
         }
     };
     if choices.is_empty() {
-        return Err(format!(
-            "Couldn't load the available options from {}",
-            agent.name()
-        ));
+        return Err(format!("Couldn't load options from {}", agent.name()));
     }
     Ok(choices)
 }

@@ -156,7 +156,7 @@ impl BeaconSettings {
         } else {
             next.save(&home)
                 .err()
-                .map(|error| format!("Could not save the away alerts: {error}"))
+                .map(|error| format!("Couldn't save away alerts: {error}"))
         };
         self.away = Ok(next);
         if let Some(problem) = failed.or_else(|| problem.map(str::to_owned)) {
@@ -184,7 +184,7 @@ impl BeaconSettings {
         spawn_then(cx, async move { away.send(&[]) }, |this, sent, cx| {
             this.testing = false;
             this.hub.update(cx, |hub, cx| match sent {
-                Ok(()) => hub.say("The test alert was sent", cx),
+                Ok(()) => hub.say("Test alert sent", cx),
                 Err(problem) => hub.fail(problem, cx),
             });
             cx.notify();
@@ -202,7 +202,7 @@ impl BeaconSettings {
         };
         let about = match agent.status.state {
             HooksState::Installed if !agent.is_trusted => {
-                "Connected. Codex doesn't trust these hooks yet".to_owned()
+                "Connected. Codex doesn't trust the hooks yet".to_owned()
             }
             HooksState::Installed => "Connected".to_owned(),
             HooksState::NotInstalled => "Not connected".to_owned(),
@@ -230,7 +230,7 @@ impl BeaconSettings {
             .children(agent.added.clone().map(|folder| {
                 button(("forget", at), "Remove")
                     .ghost()
-                    .tooltip("Remove this folder from the list. Its contents stay unchanged")
+                    .tooltip("Remove folder from list. Contents stay unchanged")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_folders(
                             |home| beacon_core::accounts::remove_custom(home, &folder),
@@ -285,7 +285,7 @@ impl BeaconSettings {
     pub fn away_section(&self, cx: &mut Context<Self>) -> Div {
         let section = settings_section("Away alerts", cx);
         let switch =
-            setting("When I am away").about("Send requests that need my attention to my phone");
+            setting("When I am away").about("Send requests needing my attention to my phone");
         let away = match &self.away {
             Ok(away) => away,
             Err(problem) => {

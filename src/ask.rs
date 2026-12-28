@@ -58,7 +58,7 @@ pub fn save(data: &Path, name: &str, brief: &str) -> Result<PathBuf, String> {
     let file = folder.join(name);
     fs::create_dir_all(&folder)
         .and_then(|()| fs::write(&file, brief))
-        .map_err(|error| format!("The brief could not be written: {error}"))?;
+        .map_err(|error| format!("Couldn't write brief: {error}"))?;
     Ok(file)
 }
 

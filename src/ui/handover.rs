@@ -78,7 +78,7 @@ fn write_down(
     };
     let so_far = transcript::read(session.agent, &session.transcript, 0)
         .and_then(|read| so_far(session, &read, data, shown))
-        .map_err(|error| format!("The conversation could not be read: {error}"))?;
+        .map_err(|error| format!("Couldn't read conversation: {error}"))?;
     let name = format!("{}-{}.md", now_ms(), session.agent.key());
     Ok(shown(&ask::save(data, &name, &so_far)?))
 }

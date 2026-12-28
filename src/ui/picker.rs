@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 pub const ROW: f32 = 32.;
 pub const MOST_ROWS: usize = 7;
-pub const NO_FILE: &str = "No file or folder has that name";
+pub const NO_FILE: &str = "File or folder not found";
 const LISTED: usize = 50;
 
 #[derive(Clone, Debug, PartialEq)]

@@ -46,7 +46,7 @@ impl SourcePanel {
             repository.status.upstream.is_some() && repository.status.ahead == 0
         });
         if pushed {
-            " It has already been pushed, so the next push will be refused."
+            " Already pushed; the next push will be refused."
         } else {
             ""
         }
@@ -181,7 +181,7 @@ impl SourcePanel {
                         ))
                         .item(act_on(
                             &this,
-                            "Revert this commit",
+                            "Revert commit",
                             ("Reverting", "Commit reverted"),
                             combine::revert,
                             commit.hash,
@@ -278,14 +278,14 @@ impl SourcePanel {
                 })
                 .item(entry(
                     &this,
-                    "Ask for a review of this branch…",
+                    "Ask for branch review…",
                     |this, window, cx| this.review_branch(window, cx),
                 ))
                 .separator()
                 .when(free, |menu| {
                     menu.item(entry(
                         &this,
-                        "Merge a branch into this one…",
+                        "Merge branch into current…",
                         |this, window, cx| this.merge(window, cx),
                     ))
                     .item(entry(
@@ -399,8 +399,8 @@ impl SourcePanel {
         };
         confirm(
             &cx.entity(),
-            "Delete this branch?",
-            format!("This deletes {name} locally. Remote branches are unchanged."),
+            "Delete branch?",
+            format!("Deletes {name} locally. Remote branches are unchanged."),
             "Delete",
             move |this, window, cx| {
                 this.delete_checked(root.clone(), name.clone(), false, window, cx);
@@ -471,7 +471,7 @@ impl SourcePanel {
             "Create",
             move |typed| {
                 Some(if typed[0].is_empty() {
-                    "Create a separate folder for this repository on its own branch beside the original folder."
+                    "Create a separate folder for the repository on its own branch beside the original."
                         .to_owned()
                 } else {
                     format!(
@@ -513,11 +513,8 @@ impl SourcePanel {
         };
         confirm(
             &cx.entity(),
-            "Remove this worktree?",
-            format!(
-                "This deletes the folder {} and keeps its branch.",
-                folder.display()
-            ),
+            "Remove worktree?",
+            format!("Deletes folder {} and keeps its branch.", folder.display()),
             "Remove",
             move |this, window, cx| {
                 this.remove_checked(root.clone(), folder.clone(), false, window, cx);
@@ -545,10 +542,7 @@ impl SourcePanel {
                     Removal::Done => return this.hub.say("Worktree removed", cx),
                     Removal::WouldLose(count) => (
                         "Lose uncommitted changes?",
-                        format!(
-                            "{} with changes that are not committed",
-                            plural(count, "file")
-                        ),
+                        format!("{} with uncommitted changes", plural(count, "file")),
                     ),
                     Removal::WouldLeave(count) => (
                         "Lose commits without a branch?",
@@ -619,8 +613,8 @@ impl SourcePanel {
         };
         confirm(
             &cx.entity(),
-            "Drop this stash?",
-            "This discards the changes saved in this stash.".to_owned(),
+            "Drop stash?",
+            "Discards changes saved in the stash.".to_owned(),
             "Drop",
             move |this, _, cx| {
                 let (hash, root) = (hash.clone(), root.clone());
@@ -648,7 +642,7 @@ impl SourcePanel {
 
     fn amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(root), Some(subject)) = (self.root.clone(), self.head_subject()) else {
-            self.hub.fail("There is no commit to amend", cx);
+            self.hub.fail("No commit to amend", cx);
             return;
         };
         let message = self.message.read(cx).value().trim().to_owned();
@@ -689,7 +683,7 @@ impl SourcePanel {
 
     fn undo_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(root), Some(subject)) = (self.root.clone(), self.head_subject()) else {
-            self.hub.fail("There is no commit to undo", cx);
+            self.hub.fail("No commit to undo", cx);
             return;
         };
         confirm(

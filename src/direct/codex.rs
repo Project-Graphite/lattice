@@ -65,7 +65,7 @@ const COMMANDS: [(&str, &str); 5] = [
         "review",
         "Reviews what is not committed, or what you add: branch main, commit 1a2b3c4 or your own words",
     ),
-    ("init", "Creates an AGENTS.md guide for this project"),
+    ("init", "Creates an AGENTS.md project guide"),
     ("rename", "Renames the session using the name you enter"),
     ("stop", "Stops background commands"),
 ];
@@ -264,10 +264,7 @@ fn command(params: &Value) -> Request {
         let words = &decision["acceptWithExecpolicyAmendment"]["execpolicy_amendment"];
         let network = &decision["applyNetworkPolicyAmendment"]["network_policy_amendment"];
         let (key, label) = if decision == "acceptForSession" {
-            (
-                "session",
-                "Allow this for the rest of the session".to_owned(),
-            )
+            ("session", "Allow for this session".to_owned())
         } else if words.is_array() {
             let words = list(words).filter_map(Value::as_str).collect::<Vec<_>>();
             (
@@ -302,7 +299,7 @@ fn permissions(params: &Value) -> Request {
         allow: given("turn"),
         lasting: vec![(
             "session".to_owned(),
-            "Allow this for the rest of the session".to_owned(),
+            "Allow for this session".to_owned(),
             given("session"),
         )],
         deny: denied.clone(),
@@ -455,8 +452,8 @@ pub(super) fn form(params: &Value) -> Option<Request> {
         |persist: Value| json!({"action": "accept", "content": {}, "_meta": {"persist": persist}});
     let lasting = list(&meta["persist"]).filter_map(|persist| {
         let label = match persist.as_str()? {
-            "session" => "Allow this tool for the rest of the session",
-            "always" => "Always allow this tool",
+            "session" => "Allow tool for this session",
+            "always" => "Always allow tool",
             _ => return None,
         };
         Some((text(persist), label.to_owned(), given(persist.clone())))
@@ -711,7 +708,7 @@ impl Codex {
                 out.tell(Event::Problem(if problem.contains("NotSteerable") {
                     "This step takes no messages. Send it again when the step is done".to_owned()
                 } else {
-                    format!("The message was not sent: {problem}")
+                    format!("Message not sent: {problem}")
                 }));
                 out.events.extend(id.map(Event::Refused));
                 self.no_turn(Ending::Failed, out);
@@ -720,7 +717,7 @@ impl Codex {
                 for id in stops {
                     self.end(id, false, out);
                 }
-                out.tell(Event::Problem(format!("This did not work: {problem}")));
+                out.tell(Event::Problem(format!("Action failed: {problem}")));
                 out.tell(Event::Refused(id));
                 self.no_turn(Ending::Failed, out);
             }
@@ -977,9 +974,7 @@ impl Codex {
                 if let Some(wanted) = self.wants.take() {
                     let is_applied = wanted.mode.as_ref().is_none_or(|mode| self.has(mode));
                     if !is_applied {
-                        out.tell(Event::Problem(
-                            "The permissions could not be changed".to_owned(),
-                        ));
+                        out.tell(Event::Problem("Couldn't change permissions".to_owned()));
                         self.give_back(Ending::Failed, out);
                     }
                     applied(&wanted, is_applied, out);
@@ -1228,8 +1223,8 @@ impl Codex {
             },
             why,
             kept: is_kept.then_some(match method {
-                "mcpServer/elicitation/request" => "Codex saves this permission in config.toml",
-                _ => "Codex saves this permission for all projects in rules/default.rules",
+                "mcpServer/elicitation/request" => "Codex saves the permission in config.toml",
+                _ => "Codex saves the permission for all projects in rules/default.rules",
             }),
             lasting: lasting
                 .iter()
@@ -1301,7 +1296,7 @@ impl Codex {
         let why = why.collect::<Vec<_>>().join("\n");
         let lasting = vec![(
             "session".to_owned(),
-            "Allow changes to these files for the rest of the session".to_owned(),
+            "Allow changes to the files for this session".to_owned(),
             json!({"decision": "acceptForSession"}),
         )];
         let why = Some(why).filter(|why| !why.is_empty());

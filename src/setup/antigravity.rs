@@ -244,7 +244,7 @@ fn settings(
 
 pub fn act(place: &Place, kind: Kind, row: &Row, act: &Act) -> Result<(), String> {
     let run = |args: &[&str]| match row.name.starts_with('-') {
-        true => Err("Antigravity would read this name as an option".to_owned()),
+        true => Err("Antigravity would read the name as an option".to_owned()),
         false => place.run(args, &[&row.name], "").map(drop),
     };
     let verb = |on: &bool| if *on { "enable" } else { "disable" };
@@ -255,7 +255,7 @@ pub fn act(place: &Place, kind: Kind, row: &Row, act: &Act) -> Result<(), String
         (Kind::Plugins, Act::Switch(on)) => run(&["plugin", verb(on)]),
         (Kind::Plugins, Act::Remove) => run(&["plugin", "uninstall"]),
         (Kind::Hooks, Act::Switch(on)) => {
-            let file = row.file.as_deref().ok_or("Couldn't locate the file")?;
+            let file = row.file.as_deref().ok_or("Couldn't locate file")?;
             change(file, known, |text| {
                 commented::set(text, &[&row.name, "enabled"], &json!(on))
             })
@@ -270,7 +270,7 @@ pub fn act(place: &Place, kind: Kind, row: &Row, act: &Act) -> Result<(), String
         (_, Act::Switch(on)) => settings(place, known, |text| {
             commented::set(text, &[&row.key], &json!(on))
         }),
-        _ => Err("Antigravity cannot do that".to_owned()),
+        _ => Err("Not supported by Antigravity".to_owned()),
     }
 }
 
@@ -295,7 +295,7 @@ pub fn add(place: &Place, kind: Kind, form: &Form, values: &[String]) -> Result<
         Kind::Rules => settings(place, &form.seen, |text| {
             commented::add(text, &["permissions", value(0)], value(1))
         }),
-        _ => Err("Antigravity cannot do that".to_owned()),
+        _ => Err("Not supported by Antigravity".to_owned()),
     }
 }
 

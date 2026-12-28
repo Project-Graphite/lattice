@@ -151,12 +151,8 @@ pub fn call(
             .collect();
         return Ok(in_wsl(args, image_paste(agent)));
     }
-    let program = binary(agent, home).ok_or_else(|| {
-        format!(
-            "Lattice couldn't find {}. Check your installation",
-            agent.name()
-        )
-    })?;
+    let program = binary(agent, home)
+        .ok_or_else(|| format!("{} not found. Check your installation", agent.name()))?;
     let script = program.extension().is_some_and(|end| end == "cmd");
     let program = program.to_string_lossy().into_owned();
     let program = if script {
@@ -193,7 +189,7 @@ pub fn run(
         .current_dir(home)
         .quietly()
         .output()
-        .map_err(|error| format!("{} could not start: {error}", agent.name()))?;
+        .map_err(|error| format!("Couldn't start {}: {error}", agent.name()))?;
     let said = [output.stdout, output.stderr].concat();
     Ok((output.status, String::from_utf8_lossy(&said).into_owned()))
 }
@@ -383,9 +379,9 @@ pub fn can_resume(session: &SessionRecord) -> bool {
 
 pub fn keeps_from_going_on(session: &SessionRecord) -> Option<&'static str> {
     if session.archived {
-        Some("Unarchive this session in Codex to continue")
+        Some("Unarchive the session in Codex to continue")
     } else if session.agent == Agent::Antigravity && session.origin == Origin::App {
-        Some("Continue this session in the Antigravity app")
+        Some("Continue in the Antigravity app")
     } else {
         None
     }

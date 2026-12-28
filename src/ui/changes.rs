@@ -405,7 +405,7 @@ impl ChangesTab {
         let saving = async move {
             let place = file.on_disk(&root);
             if fs::read_to_string(&place).ok() != Some(known) {
-                return Err("The file has changed. Review it again before saving".to_owned());
+                return Err("File changed. Review again before saving".to_owned());
             }
             files::write(&place, text.as_bytes())
                 .map_err(|error| format!("{}: {error}", place.display()))?;
@@ -454,9 +454,9 @@ impl Render for ChangesTab {
         let chosen = self.chosen(cx);
         let staged = matches!(self.what, What::File { staged: true, .. });
         let (sign, one, several) = if staged {
-            (IconName::Minus, "Unstage this change", "Unstage lines")
+            (IconName::Minus, "Unstage change", "Unstage lines")
         } else {
-            (IconName::Plus, "Stage this change", "Stage lines")
+            (IconName::Plus, "Stage change", "Stage lines")
         };
         let view = cx.entity().downgrade();
         let markers = self

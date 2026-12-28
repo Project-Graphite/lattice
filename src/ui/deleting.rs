@@ -105,7 +105,7 @@ impl Hub {
         self.jobs.retain(|job| job.session_id != id);
         self.first_words.remove(id);
         if let Err(problem) = board::forget(&self.paths.data, id) {
-            self.fail(format!("Could not delete its board: {problem}"), cx);
+            self.fail(format!("Couldn't delete its board: {problem}"), cx);
         }
         let about_it = self.log.entries.iter();
         let about_it = about_it
@@ -144,18 +144,16 @@ fn told(session: &SessionRecord, in_background: bool) -> String {
             format!("The conversation goes to the {BIN}, and {agent} can no longer continue it.")
         }
         Fate::Destroyed => {
-            format!(
-                "This permanently deletes the conversation. {agent} won't be able to resume it."
-            )
+            format!("Permanently deletes the conversation. {agent} won't be able to resume it.")
         }
         Fate::LeftInItsApp => {
             return format!(
-                "{title}\n\nThis permanently removes the session from Lattice. The conversation stays in the {agent} app. Only that app can delete it."
+                "{title}\n\nPermanently removes the session from Lattice. The conversation stays in {agent} and can only be deleted there."
             );
         }
     };
     let job = if in_background {
-        " This also removes the background session and its worktree, if present."
+        " Also removes the background session and its worktree, if present."
     } else {
         ""
     };
@@ -207,7 +205,7 @@ pub fn confirm(
                 Some(job) => hub.remove_job(job, None, Some(session.clone()), window, cx),
                 None => hub.delete_session(session.clone(), cx),
             };
-        return ask(hub, "Delete this session?", text, delete, window, cx);
+        return ask(hub, "Delete session?", text, delete, window, cx);
     }
     let asked = sessions.len();
     sessions.retain(|session| !known.has_copies(&session.id));
@@ -228,7 +226,7 @@ pub fn confirm(
     let delete = move |hub: &mut Hub, _: &mut Window, cx: &mut Context<Hub>| {
         hub.delete_sessions(sessions.clone(), cx);
     };
-    ask(hub, "Delete these sessions?", text, delete, window, cx);
+    ask(hub, "Delete sessions?", text, delete, window, cx);
 }
 
 fn ask(

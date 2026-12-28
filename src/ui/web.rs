@@ -686,7 +686,7 @@ impl Render for WebTab {
                 if let Some(problem) = &self.problem {
                     this.child(empty(
                         IconName::Globe,
-                        "Couldn't open this page",
+                        "Couldn't open page",
                         problem.clone(),
                         None,
                         cx,
@@ -728,7 +728,7 @@ pub fn page(view: &Entity<WebView>, cx: &App) -> Div {
                         bounds.map(|length| length * zoom),
                         clip.map(|length| length * zoom),
                     ) {
-                        eprintln!("The page could not be placed: {error}");
+                        eprintln!("Page not placed: {error}");
                     }
                     window.insert_hitbox(bounds.intersect(&clip), HitboxBehavior::BlockMouse);
                 },

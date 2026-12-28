@@ -587,7 +587,7 @@ impl SourcePanel {
                 let current = current.clone();
                 menu.item(manage::entry(
                     &this,
-                    "Rename this branch…",
+                    "Rename branch…",
                     move |this, window, cx| this.rename_branch(current.clone(), window, cx),
                 ))
             } else {
@@ -625,7 +625,7 @@ impl SourcePanel {
         });
         let (title, told) = if file.change == Change::Untracked {
             (
-                "Delete this new file?",
+                "Delete new file?",
                 format!("{} goes to the {BIN}.", file.path),
             )
         } else {
@@ -635,7 +635,7 @@ impl SourcePanel {
                 "the last committed version"
             };
             (
-                "Discard this change?",
+                "Discard change?",
                 format!("Restore {} to {state}? This cannot be undone.", file.path),
             )
         };
@@ -1137,8 +1137,8 @@ impl Render for SourcePanel {
                 (_, None) if self.folder.is_some() && !self.has_looked() => this,
                 (_, None) if self.nearby.held_back.is_some() => this.child(empty(
                     IconName::ShieldAlert,
-                    "This repository can start programs",
-                    "Git settings in this repository can run programs. Trust it only if you know its source. Code help may also start automatically.",
+                    "Repository can start programs",
+                    "Git settings here can run programs. Trust only if you know the source. Code help may also start automatically.",
                     Some(
                         small_button("trust-repository", "Trust")
                             .outline()
@@ -1159,7 +1159,7 @@ impl Render for SourcePanel {
                 (_, None) => this.child(empty(
                     IconName::GitBranch,
                     "Not a Git repository",
-                    "This folder isn't in a Git repository and contains no repositories.",
+                    "Folder is not in a Git repository and contains none.",
                     None,
                     cx,
                 )),

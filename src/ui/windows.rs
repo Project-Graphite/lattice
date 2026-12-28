@@ -278,7 +278,7 @@ impl Hub {
             match settings::save(&self.spaces_file(), &file) {
                 Ok(()) => self.screens.written = file,
                 Err(error) => {
-                    self.fail(format!("Could not save the workspaces: {error}"), cx);
+                    self.fail(format!("Couldn't save workspaces: {error}"), cx);
                 }
             }
         }
@@ -466,7 +466,7 @@ pub fn open(
                 Err(problem) => problem,
             };
             let screen = hub.update(cx, |hub, cx| {
-                hub.fail(format!("The window could not open: {problem}"), cx);
+                hub.fail(format!("Window did not open: {problem}"), cx);
                 hub.screens.front().cloned()
             });
             if let Some((screen, contents)) = screen.zip(kept.borrow_mut().take()) {

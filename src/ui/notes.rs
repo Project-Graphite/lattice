@@ -212,7 +212,7 @@ impl NotesPanel {
             Ok(token) => self.client = token.map(|token| Client::new(&url, &token)),
             Err(error) => {
                 self.problem = Some(format!(
-                    "{} couldn't retrieve the access token: {error}",
+                    "Access token unavailable from {}: {error}",
                     system::NAME
                 ))
             }
@@ -249,7 +249,7 @@ impl NotesPanel {
                     Ok(notes) => {
                         if let Err(error) = credentials::write(CREDENTIAL, &url, &token) {
                             this.problem = Some(format!(
-                                "{} couldn't save the access token: {error}",
+                                "Access token not saved in {}: {error}",
                                 system::NAME
                             ));
                         }

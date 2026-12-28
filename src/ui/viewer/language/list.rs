@@ -55,12 +55,12 @@ pub enum Kind {
 impl Kind {
     fn title(self) -> &'static str {
         match self {
-            Self::Outline => "Go to a symbol in this file",
+            Self::Outline => "Go to symbol in file",
             Self::References => "References",
             Self::Types => "Type definitions",
             Self::Implementations => "Implementations",
             Self::Problems => "Problems",
-            Self::Symbols => "Go to a symbol in this project",
+            Self::Symbols => "Go to symbol in project",
             Self::Rename => "These lines change",
         }
     }

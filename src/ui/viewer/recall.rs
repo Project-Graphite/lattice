@@ -42,7 +42,7 @@ impl FileTab {
                 },
                 cx,
             ),
-            None => hub.fail("These lines have not been committed yet", cx),
+            None => hub.fail("Uncommitted lines", cx),
         });
     }
 
@@ -60,7 +60,7 @@ impl FileTab {
         let refused = if self.conflict.is_some() {
             Some("Resolve the file conflict first")
         } else if self.editor().is_none() {
-            Some("This file cannot be changed here")
+            Some("File cannot be changed here")
         } else {
             None
         };
@@ -72,7 +72,7 @@ impl FileTab {
                 let (this, text) = (this.clone(), text.clone());
                 dialog
                     .title("Replace your unsaved text?")
-                    .description("Restoring this version replaces your unsaved edits. Use Undo to get them back.")
+                    .description("Restoring replaces your unsaved edits. Use Undo to recover them.")
                     .show_cancel(true)
                     .on_ok(move |_, window, cx| {
                         this.update(cx, |this, cx| this.replace_with(&text, window, cx));
@@ -94,7 +94,7 @@ impl FileTab {
         self.shown = Shown::Source;
         text::replace_text(&editor, text, window, cx);
         self.focus(window, cx);
-        self.hub.say("Restore this version. Use Undo to revert", cx);
+        self.hub.say("Restore version. Use Undo to revert", cx);
         cx.notify();
     }
 

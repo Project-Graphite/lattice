@@ -148,7 +148,7 @@ impl Hub {
                 ),
                 Removal::Refused { why, .. } => ask(
                     cx.entity(),
-                    "Claude Code couldn't remove the session",
+                    "Claude Code couldn't remove session",
                     why,
                     "OK",
                     |_, _, _| {},
@@ -191,7 +191,7 @@ pub(super) fn ask(
 pub fn confirm_removal(hub: &Entity<Hub>, job: Job, window: &mut Window, cx: &mut App) {
     ask(
         hub.clone(),
-        "Remove this background session?",
+        "Remove background session?",
         format!(
             "{} will be removed from the list. You can resume the conversation later.",
             hub.read(cx).job_name(&job)

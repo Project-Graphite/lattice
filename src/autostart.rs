@@ -62,7 +62,7 @@ fn mark(home: &Path, wanted: bool, program: &Path) -> Result<(), String> {
         (false, None) if marked(home).is_some() => fs::remove_file(home.join(AUTOSTART_FILE)),
         (false, _) => Ok(()),
     };
-    changed.map_err(|error| format!("Could not change how Lattice starts: {error}"))
+    changed.map_err(|error| format!("Couldn't change how Lattice starts: {error}"))
 }
 
 #[cfg(test)]

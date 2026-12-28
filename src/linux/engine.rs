@@ -87,11 +87,11 @@ pub fn run(
 }
 
 pub fn shoot(_: &WebView, _: Mailbox<Result<String, String>>) -> Result<(), String> {
-    Err("Lattice cannot take pictures of a page on Linux".to_owned())
+    Err("Page screenshots unavailable on Linux".to_owned())
 }
 
 pub fn target(_: &WebView, _: Mailbox<Result<String, String>>) -> Result<(), String> {
-    Err("Playwright cannot use the pages of Lattice on Linux".to_owned())
+    Err("Playwright cannot use Lattice pages on Linux".to_owned())
 }
 
 pub fn picture(_: &WebView) -> io::Result<Vec<u8>> {

@@ -304,7 +304,7 @@ impl SessionsPanel {
                     Ok(found) => this.found = found,
                     Err(error) => this
                         .hub
-                        .fail(format!("Could not search the messages: {error}"), cx),
+                        .fail(format!("Couldn't search messages: {error}"), cx),
                 }
                 this.changed(cx);
             })
@@ -1384,7 +1384,7 @@ impl Render for SessionsPanel {
                             let (title, text) = if reading.is_some() {
                                 (
                                     "Reading your sessions",
-                                    "After this first scan, Lattice reads only new messages.",
+                                    "After the first scan, Lattice reads only new messages.",
                                 )
                             } else {
                                 (

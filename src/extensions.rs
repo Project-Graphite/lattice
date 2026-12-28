@@ -164,7 +164,7 @@ pub fn keep(wanted: &BTreeSet<PathBuf>, kept: &Path) -> (Kept, Option<String>) {
                 result.fresh.insert(id.clone());
             }
             Ok(false) => {}
-            Err(error) => problem = Some(format!("An extension could not be copied: {error}")),
+            Err(error) => problem = Some(format!("Couldn't copy an extension: {error}")),
         }
         result
             .on

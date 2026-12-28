@@ -334,7 +334,7 @@ pub const FILE_SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut(
         "editor::WriteNote",
-        "Write a note to the agent on these lines",
+        "Write a note to the agent on selected lines",
         &["shift-alt-k"],
     ),
     shortcut(
@@ -639,9 +639,7 @@ pub fn bundle(settings: &Settings, folder: &Path) -> Result<Bundle, String> {
             .map(|(file, bytes)| {
                 String::from_utf8(bytes)
                     .map(|text| (file.clone(), text))
-                    .map_err(|_| {
-                        format!("{name}/{file} is not a text file, so it cannot be exported")
-                    })
+                    .map_err(|_| format!("{name}/{file} is not a text file and cannot be exported"))
             })
             .collect::<Result<_, _>>()?;
         found.insert(name, files);
@@ -704,7 +702,7 @@ pub fn read_bundle(text: &str) -> Result<Bundle, String> {
     let bundle = serde_json::from_str::<Bundle>(text)
         .map_err(|error| format!("This is not a Lattice customisation file: {error}"))?;
     if bundle.lattice_customisation != 1 {
-        return Err("This file requires a newer version of Lattice".to_owned());
+        return Err("Requires a newer version of Lattice".to_owned());
     }
     for (name, files) in &bundle.mods {
         let inside = |file: &str| file.split('/').all(is_plain_name);

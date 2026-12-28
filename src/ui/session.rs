@@ -584,7 +584,7 @@ impl SessionTab {
         if self.is_busy(cx) {
             Some(match self.agent {
                 Some(_) => "The agent is still working.",
-                None => "Something is still running in this terminal.",
+                None => "Something still running in terminal.",
             })
         } else {
             let runs_on = self.is_running(cx) && self.job(cx).is_none() && self.still_runs(cx);
@@ -780,9 +780,7 @@ impl SessionTab {
             )),
             (_, Some(id)) if let Some(job) = hub.job(id) => jobs::attach(home, job),
             (_, Some(id)) => {
-                let session = hub
-                    .session(id)
-                    .ok_or("Lattice has not read this session's history yet")?;
+                let session = hub.session(id).ok_or("Session history not read yet")?;
                 let mut launch = match words {
                     Some(words) => launch::resume_with(session, words, &settings, home),
                     None => launch::resume(session, &settings, home),
@@ -836,7 +834,7 @@ impl SessionTab {
             self.let_playwright_in(&mut launch, cx);
             let settings = self.hub.read(cx).settings.clone();
             Terminal::open(launch, &settings, cx)
-                .map_err(|error| format!("The terminal could not start: {error}"))
+                .map_err(|error| format!("Couldn't start terminal: {error}"))
         });
         match opened {
             Ok(terminal) => {
@@ -1286,7 +1284,7 @@ impl SessionTab {
                 }
             }
             Err(error) => {
-                self.problem = Some(format!("Couldn't read the session history: {error}"));
+                self.problem = Some(format!("Couldn't read session history: {error}"));
             }
         }
     }
@@ -1555,7 +1553,7 @@ impl SessionTab {
                     .xsmall()
                     .primary()
                     .label("Unarchive")
-                    .tooltip("Unarchive this Codex session to resume it")
+                    .tooltip("Unarchive Codex session to resume")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.hub
                             .update(cx, |hub, cx| hub.set_archived(&id, false, cx));
@@ -1572,11 +1570,11 @@ impl SessionTab {
                             "Resume here"
                         })
                         .tooltip(match (&job, elsewhere) {
-                            (Some(_), _) => "Open this background session's terminal",
+                            (Some(_), _) => "Open background session terminal",
                             (_, true) => {
                                 "Open this session in this tab too. Close it in the other place first, so only one of them writes to it"
                             }
-                            _ => "Resume this session in this tab where you left off",
+                            _ => "Resume session here where you left off",
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.resume(window, cx))),
                 )
@@ -1616,7 +1614,7 @@ impl SessionTab {
         Some(
             foot(cx)
                 .child(div().flex_1().text_color(ink.muted).child(if stopped {
-                    "You stopped this".to_owned()
+                    "Stopped by you".to_owned()
                 } else if code == 0 {
                     format!("{what} has ended")
                 } else {

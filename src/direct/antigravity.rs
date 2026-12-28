@@ -109,9 +109,8 @@ pub(super) fn outdated(message: &Value) -> Option<String> {
         .split('.')
         .filter_map(|number| number.parse().ok())
         .collect::<Vec<u32>>();
-    (numbers[..] < OLDEST[..]).then(|| {
-        format!("Update the agent and try again. Version {version} doesn't support this action")
-    })
+    (numbers[..] < OLDEST[..])
+        .then(|| format!("Unsupported in agent version {version}. Update the agent and try again"))
 }
 
 pub(super) fn trouble(error: &Value) -> String {
@@ -549,7 +548,7 @@ impl Antigravity {
         let (ending, problem) = match message["result"]["stopReason"].as_str() {
             _ if message["error"].is_object() => failed(&trouble(&message["error"])),
             Some("cancelled") => (Ending::Stopped, None),
-            Some("max_tokens") => failed("The answer got too long and was cut off"),
+            Some("max_tokens") => failed("Answer too long and cut off"),
             Some("max_turn_requests") => {
                 failed("The turn ended because it exceeded the request limit")
             }

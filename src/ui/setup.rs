@@ -127,7 +127,7 @@ fn grouped(rows: Vec<Row>) -> Vec<(String, Vec<Row>)> {
 
 impl SetupPage {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find in this list"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Find in list"));
         let known = hub.read(cx);
         let agent = known.agents().next().unwrap_or(Agent::Claude);
         let home = known.paths.home.clone();
@@ -348,7 +348,7 @@ impl SetupPage {
                 "Remove",
             ),
             Act::Install => (
-                "Install this plugin?",
+                "Install plugin?",
                 format!(
                     "{name} comes from {}. Plugins can run programs on this PC. Install only if you trust the source.",
                     row.from
@@ -356,8 +356,8 @@ impl SetupPage {
                 "Install",
             ),
             Act::Trust => (
-                "Trust this hook?",
-                format!("{agent} will run this hook automatically: {}", row.about),
+                "Trust hook?",
+                format!("{agent} will run the hook automatically: {}", row.about),
                 "Trust",
             ),
             Act::SignOut => (

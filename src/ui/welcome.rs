@@ -198,7 +198,7 @@ impl Welcome {
         self.shows_command = None;
         let opened = launch.and_then(|launch| {
             Terminal::open(launch, &self.hub.read(cx).settings.clone(), cx)
-                .map_err(|error| format!("The terminal could not start: {error}"))
+                .map_err(|error| format!("Couldn't start terminal: {error}"))
         });
         let terminal = match opened {
             Ok(terminal) => terminal,

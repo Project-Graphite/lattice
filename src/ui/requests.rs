@@ -791,7 +791,7 @@ impl RequestCard {
             PermissionKind::Plan => v_flex()
                 .gap_2()
                 .child(if unread(&self.request) {
-                    self.quiet("The plan is still loading. Read it in the session", cx)
+                    self.quiet("Plan still loading. Read it in the session", cx)
                         .into_any_element()
                 } else {
                     div()

@@ -95,7 +95,7 @@ impl Install {
 
     pub fn install(&self, build: &Path) -> io::Result<()> {
         if fs::canonicalize(build)? == fs::canonicalize(&self.exe)? {
-            return Err(io::Error::other("This build is already running"));
+            return Err(io::Error::other("Build already running"));
         }
         if !self.is_custom() {
             fs::rename(self.ready(&self.exe)?, self.original())?;
@@ -131,7 +131,7 @@ impl Install {
 
     pub fn go_back(&self) -> io::Result<()> {
         if !self.has_original() {
-            return Err(io::Error::other("The original version wasn't saved"));
+            return Err(io::Error::other("Original version not saved"));
         }
         self.roll_back(&self.original())
     }

@@ -122,7 +122,7 @@ impl NotesPanel {
             };
             spawn_then(cx, changing, |hub, changed, cx| match changed {
                 Ok(()) => cx.emit(HubEvent::PagesKept),
-                Err(error) => hub.fail(format!("Could not keep that: {error}"), cx),
+                Err(error) => hub.fail(format!("Couldn't keep: {error}"), cx),
             })
             .detach();
         });

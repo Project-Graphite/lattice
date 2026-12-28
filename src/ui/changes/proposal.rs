@@ -98,7 +98,7 @@ impl Proposal {
         let mut seen = self.seen.iter();
         if !seen.all(|(path, now)| now_in(path).as_ref() == Ok(now)) {
             self.change(cx);
-            return Err("The file has changed. Review the full change before approving");
+            return Err("File changed. Review the full change before approving");
         }
         Ok(match &self.altered {
             None => Decision::Allow,
@@ -235,8 +235,7 @@ impl Side {
         let name = short(&placed.path);
         let now = now_in(&placed.path)?;
         let wanted = placed.change.on(&now);
-        let wanted = wanted
-            .ok_or_else(|| format!("The lines it wants to change are not in {name} any more"))?;
+        let wanted = wanted.ok_or_else(|| format!("Target lines no longer in {name}"))?;
         Ok(Self {
             to: placed.to.as_deref().map_or_else(|| name.clone(), short),
             parts: lines::hunks(&now, &wanted),
@@ -412,7 +411,7 @@ impl ChangesTab {
         self.problem = preview
             .files
             .is_empty()
-            .then(|| "No changes left in this edit".to_owned());
+            .then(|| "No changes left".to_owned());
         if looked.patch.as_ref() != Some(&preview.patch) {
             looked.patch = Some(preview.patch);
             self.display(preview.files, cx);
@@ -634,7 +633,7 @@ impl ChangesTab {
         let this = cx.weak_entity();
         let draw: Draw = Rc::new(move |note, _, _| {
             let (this, id) = (this.clone(), note.id().clone());
-            let refuse = small_button("refuse", "Reject this part").outline();
+            let refuse = small_button("refuse", "Reject part").outline();
             let refuse = refuse.on_click(move |_, _, cx| {
                 if let ElementId::NamedInteger(_, at) = &id {
                     this.update(cx, |this, cx| this.refuse(*at as usize, cx))

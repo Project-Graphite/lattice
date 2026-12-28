@@ -144,7 +144,7 @@ impl Gallery {
         after(writing, cx, |this, written, cx| {
             if let Err(problem) = written {
                 this.hub
-                    .fail(format!("The picture could not be saved: {problem}"), cx);
+                    .fail(format!("Couldn't save picture: {problem}"), cx);
             }
         })
         .detach();
@@ -229,7 +229,7 @@ impl Render for Gallery {
                             .children((count > 1).then(|| format!("{} of {count}", self.at + 1))),
                     )
                     .child(
-                        tool("save-picture", IconName::Save, "Save this picture")
+                        tool("save-picture", IconName::Save, "Save picture")
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     )
                     .child(

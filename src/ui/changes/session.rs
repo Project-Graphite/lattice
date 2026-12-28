@@ -101,7 +101,7 @@ impl ChangesTab {
         });
         let hub = self.hub.read(cx);
         let Some(known) = hub.session(id) else {
-            self.problem = Some("Lattice can no longer find this session".to_owned());
+            self.problem = Some("Session not found".to_owned());
             return;
         };
         let (agent, transcript, title) =
@@ -127,7 +127,7 @@ impl ChangesTab {
             let nothing = if record.edits.is_empty() {
                 "No file edits recorded yet. Changes made by commands aren't tracked"
             } else if matches!(showing, Showing::Answer(_)) {
-                "Changes from this reply were undone or couldn't be located reliably"
+                "Changes from the reply were undone or not reliably located"
             } else {
                 "Every change is kept, undone or can't be found for certain"
             };
@@ -237,8 +237,8 @@ impl ChangesTab {
         let chosen = session.chosen(which);
         let this = cx.entity().downgrade();
         dialogs::confirm(
-            "Undo these changes?",
-            format!("Undo changes in {told}? {own}. You can redo the changes from this tab."),
+            "Undo changes?",
+            format!("Undo changes in {told}? {own}. Changes can be redone here."),
             "Undo",
             move |_, cx| {
                 this.update(cx, |this, cx| this.undo_chosen(chosen.clone(), cx))
@@ -454,30 +454,24 @@ impl Session {
                 })
                 .when(can_undo, |this| {
                     this.child(
-                        tool(
-                            "undo-file",
-                            IconName::Undo2,
-                            "Undo every change in this file",
-                        )
-                        .on_click(move |_, window, cx| {
-                            undo.update(cx, |this, cx| {
-                                this.undo_after_asking(Which::File(at), window, cx);
-                            })
-                            .ok();
-                        }),
+                        tool("undo-file", IconName::Undo2, "Undo all changes in file").on_click(
+                            move |_, window, cx| {
+                                undo.update(cx, |this, cx| {
+                                    this.undo_after_asking(Which::File(at), window, cx);
+                                })
+                                .ok();
+                            },
+                        ),
                     )
                 })
                 .when(can_keep, |this| {
                     this.child(
-                        tool(
-                            "keep-file",
-                            IconName::Check,
-                            "Keep every change in this file",
-                        )
-                        .on_click(move |_, _, cx| {
-                            keep.update(cx, |this, cx| this.keep(Which::File(at), cx))
-                                .ok();
-                        }),
+                        tool("keep-file", IconName::Check, "Keep all changes in file").on_click(
+                            move |_, _, cx| {
+                                keep.update(cx, |this, cx| this.keep(Which::File(at), cx))
+                                    .ok();
+                            },
+                        ),
                     )
                 })
         }

@@ -30,7 +30,7 @@ pub fn read(home: &Path) -> Result<Vec<Found>, String> {
                 )
                 .optional()
         })
-        .map_err(|error| format!("VS Code's session groups could not be read: {error}"))?;
+        .map_err(|error| format!("VS Code session groups unavailable: {error}"))?;
     Ok(kept.as_deref().map(groups).unwrap_or_default())
 }
 

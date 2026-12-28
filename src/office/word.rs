@@ -228,7 +228,7 @@ impl<'a> Word<'a> {
                     self.inner(node);
                 }
                 "altChunk" => self.out.push_str(
-                    r#"<div class="absent">Another document is embedded here. Open this file in Word to see it.</div>"#,
+                    r#"<div class="absent">Embedded document. Open in Word to view.</div>"#,
                 ),
                 _ => self.mark(node),
             }

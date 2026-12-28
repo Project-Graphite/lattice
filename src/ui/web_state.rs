@@ -200,7 +200,7 @@ impl Browsing {
             hub.in_background(
                 move || {
                     extensions::forget(&off, &folder)
-                        .map_err(|error| format!("An extension was not deleted: {error}"))
+                        .map_err(|error| format!("Couldn't delete extension: {error}"))
                 },
                 cx,
             )

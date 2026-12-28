@@ -363,7 +363,7 @@ fn change(
 ) -> Result<(), String> {
     let text = seen(path)?;
     let named = path.display();
-    let changed = format!("{named} changed since you opened this page. Reload before editing");
+    let changed = format!("{named} changed since opening. Reload before editing");
     if known["seen"].as_u64() != Some(hashed(&text)) {
         return Err(changed);
     }
@@ -376,7 +376,7 @@ fn change(
     match files::swap(path, from, next.as_bytes()) {
         Ok(true) => Ok(()),
         Ok(false) => Err(changed),
-        Err(problem) => Err(format!("{named} could not be saved: {problem}")),
+        Err(problem) => Err(format!("{named} not saved: {problem}")),
     }
 }
 
@@ -394,7 +394,7 @@ impl Talk {
             command.current_dir(folder);
         }
         let (running, input, output) = start_command(command, Stdio::null())
-            .map_err(|problem| format!("{} could not start: {problem}", launch.program))?;
+            .map_err(|problem| format!("Couldn't start {}: {problem}", launch.program))?;
         let (says, heard) = channel();
         thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
@@ -447,7 +447,7 @@ impl Place {
         let mut launch = launch::call(self.agent, owned.collect(), folder, &self.home)?;
         if launch.program == "cmd.exe" && !given.iter().all(|arg| is_safe_for_cmd(arg)) {
             return Err(format!(
-                "{} is installed as a script and can't accept these characters: & | < > ^ % ! \"",
+                "{} is a script and can't accept: & | < > ^ % ! \"",
                 self.agent.name()
             ));
         }
@@ -476,7 +476,7 @@ impl Place {
         }
         let name = self.agent.name();
         let (mut child, tree) = start_tree(&mut command)
-            .map_err(|problem| format!("{name} could not start: {problem}"))?;
+            .map_err(|problem| format!("Couldn't start {name}: {problem}"))?;
         let (input, said) = (child.stdin.take(), said.to_owned());
         let (ends, ended) = channel();
         thread::spawn(move || {

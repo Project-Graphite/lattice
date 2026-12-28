@@ -126,7 +126,7 @@ impl NotesPanel {
                 } else {
                     copy_away(text, cx);
                 }
-                self.hub.say("Your unsaved text is on the clipboard", cx);
+                self.hub.say("Unsaved text copied to clipboard", cx);
             }
         }
         self.turn += 1;
@@ -359,9 +359,9 @@ impl NotesPanel {
                                     "keep-here",
                                     IconName::Pin,
                                     match here.what {
-                                        "session" => "Keep with this session",
-                                        "file" => "Keep with this file",
-                                        _ => "Keep with this folder",
+                                        "session" => "Keep with session",
+                                        "file" => "Keep with file",
+                                        _ => "Keep with folder",
                                     },
                                 )
                                 .selected(kept)

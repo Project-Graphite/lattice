@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::time::Instant;
 
-const UNTRUSTED: &str = "Codex doesn't trust this folder yet. Project configuration is excluded";
+const UNTRUSTED: &str = "Folder not yet trusted by Codex. Project configuration excluded";
 const APPROVALS: [(&str, &str); 3] = [
     ("untrusted", "Before actions not known to be safe"),
     ("on-request", "When extra permissions are needed"),
@@ -328,7 +328,7 @@ fn skilled(said: &Value, place: &Place) -> Vec<Row> {
                     .parent()
                     .map_or_else(|| path.to_owned(), files::name),
                 about: first_line(text(&error["message"])),
-                state: Some("Codex cannot read it".to_owned()),
+                state: Some("Unreadable by Codex".to_owned()),
                 file: Some(place.outside(path)),
                 ..Row::default()
             }
@@ -544,7 +544,7 @@ pub fn act(place: &Place, kind: Kind, row: &Row, act: &Act) -> Result<(), String
             write(place, row, &row.key, value, "replace")
         }
         (_, Act::Switch(on)) => write(place, row, &row.key, json!(on), "replace"),
-        _ => Err("Codex cannot do that".to_owned()),
+        _ => Err("Not supported by Codex".to_owned()),
     }
 }
 
@@ -556,7 +556,7 @@ fn untrusted(hooks: &Value, helper: &Path) -> Result<Map<String, Value>, String>
         .filter(|hook| hook["source"] == "user" && bare(text(&hook["command"])).contains(&helper))
         .collect::<Vec<_>>();
     if own.is_empty() {
-        return Err("Codex does not list the hooks that were added".to_owned());
+        return Err("Codex does not list the added hooks".to_owned());
     }
     Ok(own
         .into_iter()

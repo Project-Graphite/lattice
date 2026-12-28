@@ -635,7 +635,7 @@ pub fn may_run(manifest: &Manifest, files: &[String]) -> Vec<(String, String)> {
         if !panel.allows.is_empty() {
             lines.push((
                 format!(
-                    "Buttons in \"{}\" may run these programs, with any arguments",
+                    "Buttons in \"{}\" may run the listed programs with any arguments",
                     panel.title
                 ),
                 panel.allows.join(", "),
@@ -663,7 +663,7 @@ pub fn may_run(manifest: &Manifest, files: &[String]) -> Vec<(String, String)> {
     }
     if !manifest.only_in.is_empty() {
         lines.push((
-            "Shows only in workspaces with these folders".to_owned(),
+            "Only in workspaces with the listed folders".to_owned(),
             manifest.only_in.join(", "),
         ));
     }

@@ -81,7 +81,7 @@ fn stash_name(root: &Path, hash: &str) -> Result<String, String> {
         .iter()
         .position(|stash| stash.hash == hash)
         .map(|at| format!("stash@{{{at}}}"))
-        .ok_or_else(|| "This stash no longer exists".to_owned())
+        .ok_or_else(|| "Stash no longer exists".to_owned())
 }
 
 pub fn apply_stash(root: &Path, hash: &str) -> Result<(), String> {
@@ -127,7 +127,7 @@ pub fn told(folder: &Path) -> Result<String, String> {
         None => folder
             .to_str()
             .map(str::to_owned)
-            .ok_or_else(|| "That folder name cannot be used".to_owned()),
+            .ok_or_else(|| "Invalid folder name".to_owned()),
     }
 }
 
@@ -230,7 +230,7 @@ pub fn undo_last_commit(root: &Path) -> Result<(), String> {
             "This shallow clone doesn't include the previous commit, so you can't undo this commit here"
                 .to_owned(),
         ),
-        _ => Err("The last commit is a merge, which cannot be undone here".to_owned()),
+        _ => Err("Last commit is a merge and cannot be undone here".to_owned()),
     }
 }
 

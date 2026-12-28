@@ -181,7 +181,7 @@ impl AlertSettings {
         let changed = CardSettings::change(change);
         self.hub.update(cx, |hub, cx| {
             if let Err(error) = changed {
-                hub.fail(format!("Could not save the settings: {error}"), cx);
+                hub.fail(format!("Couldn't save settings: {error}"), cx);
             }
             cx.notify();
         });
@@ -201,7 +201,7 @@ impl AlertSettings {
             .flatten();
         [
             setting("Notification position")
-                .about("Choose a position or drag a notification on any screen. Beacon, Duet and Slate share this position.")
+                .about("Choose a position or drag a notification on any screen. Shared with Beacon, Duet and Slate.")
                 .child(self.spots(
                     "card places",
                     here,
@@ -244,11 +244,9 @@ impl AlertSettings {
         let about = match &hub.shortcut_problem {
             Some(problem) => problem.clone(),
             None if hub.live.source == Source::Files && !hub.live.alerts() => {
-                "Connect an agent to use this shortcut".to_owned()
+                "Connect an agent to use the shortcut".to_owned()
             }
-            None if hub.live.app_open => {
-                "The Beacon app handles this shortcut while open".to_owned()
-            }
+            None if hub.live.app_open => "Beacon handles the shortcut while open".to_owned(),
             None => "Show pending requests from any app".to_owned(),
         };
         let keys = settings

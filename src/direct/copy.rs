@@ -56,7 +56,7 @@ pub fn begin(
             connect(launch::serve(session, false, settings, home)?, antigravity)
         }
     };
-    connected.map_err(|error| format!("{} could not start: {error}", session.agent.name()))
+    connected.map_err(|error| format!("Couldn't start {}: {error}", session.agent.name()))
 }
 
 pub async fn made(connection: Connection) -> Result<String, String> {

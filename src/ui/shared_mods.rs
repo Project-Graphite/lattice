@@ -637,7 +637,7 @@ impl SharedMods {
 
     pub fn take_back(&mut self, once: &str, cx: &mut Context<Self>) -> Option<String> {
         if self.on_the_way.contains(once) {
-            self.tell("It is being sent right now", true, cx);
+            self.tell("Sending now", true, cx);
             return None;
         }
         let at = self.texts.iter().position(|kept| kept.once == once)?;

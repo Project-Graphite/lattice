@@ -65,7 +65,7 @@ characters and cannot start with `!`, because that would run as a command.
 ```json
 {
   "name": "Dice",
-  "about": "Throws a die and shows what fell",
+  "about": "Throws a die and shows the result",
   "run": "dice.py",
   "with": "python",
   "for": { "lattice": { "pages": [{ "title": "Rules", "url": "https://example.com/dice" }] } }

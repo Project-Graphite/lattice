@@ -260,7 +260,7 @@ pub fn add(text: &str, path: &[&str], item: &str) -> Result<String, String> {
 
 pub fn remove(text: &str, path: &[&str], item: &str) -> Result<String, String> {
     let root = read(text)?;
-    let gone = "This item no longer exists";
+    let gone = "Item no longer exists";
     let Inside::List(items) = &at(&root, path).ok_or(gone)?.inside else {
         return Err(format!("{} is not a list", path.join(".")));
     };

@@ -38,7 +38,7 @@ impl Shortcut {
             .map_err(|error| error.to_string())?;
         match answer.recv() {
             Ok(Some(thread)) => Ok((Self { thread }, presses)),
-            _ => Err("Another program already uses this shortcut".to_owned()),
+            _ => Err("Shortcut already in use by another program".to_owned()),
         }
     }
 }

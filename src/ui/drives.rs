@@ -62,7 +62,7 @@ pub fn bars(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
                 .child(
                     button(("copy-restart", at), "Copy the restart command")
                         .ghost()
-                        .tooltip("wsl --shutdown stops everything that runs in WSL")
+                        .tooltip("wsl --shutdown stops everything running in WSL")
                         .on_click(|_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(RESTART.to_owned()));
                         }),

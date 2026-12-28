@@ -259,7 +259,7 @@ impl SessionTab {
         };
         let picture = div()
             .id("picture")
-            .pressable("Open this picture", ink)
+            .pressable("Open picture", ink)
             .w(size.width)
             .max_w_full()
             .aspect_ratio(size.width / size.height)

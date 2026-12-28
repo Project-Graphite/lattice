@@ -155,11 +155,7 @@ impl Workspace {
     pub(super) fn split(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.editor_pane();
         if !self.room(pane, side, cx) {
-            self.say(
-                "There is no room to split this pane further".into(),
-                false,
-                cx,
-            );
+            self.say("No room to split pane further".into(), false, cx);
             return;
         }
         let known = self.pane(pane);
@@ -201,11 +197,7 @@ impl Workspace {
         }
         if order.len() == 1 {
             if self.pane(order[0]).tabs.len() == 1 {
-                self.say(
-                    "There's no other pane to move this tab to".into(),
-                    false,
-                    cx,
-                );
+                self.say("No other pane to move tab to".into(), false, cx);
                 return;
             }
             self.activate(Some(id), window, cx);

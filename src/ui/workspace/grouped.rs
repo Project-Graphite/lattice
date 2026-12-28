@@ -207,9 +207,9 @@ impl Workspace {
             .partition(|member| matches!(member, Member::Folder { .. }));
         if parked > 0 {
             let said = if parked == 1 {
-                "1 session in this group is open in another workspace".to_owned()
+                "1 group session open in another workspace".to_owned()
             } else {
-                format!("{parked} sessions in this group are open in other workspaces")
+                format!("{parked} group sessions open in other workspaces")
             };
             self.say(said.into(), false, cx);
         }

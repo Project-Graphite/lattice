@@ -70,7 +70,7 @@ impl Hub {
         if leaves(url) {
             cx.open_url(url);
         } else {
-            self.fail(format!("Lattice can't open {url}"), cx);
+            self.fail(format!("Cannot open {url}"), cx);
         }
     }
 }

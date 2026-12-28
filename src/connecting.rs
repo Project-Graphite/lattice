@@ -51,7 +51,7 @@ impl Who {
                     } else {
                         let config = folders::codex_home(home).join("config.toml");
                         report.push_str(&format!(
-                            "Settings: {}\nCodex is told to trust these hooks.\n",
+                            "Settings: {}\nCodex will trust the hooks.\n",
                             config.display()
                         ));
                     }

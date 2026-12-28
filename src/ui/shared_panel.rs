@@ -1218,7 +1218,7 @@ impl SharedPanel {
                 .zip(most)
                 .is_some_and(|(kept, most)| both(&kept.text).chars().count() > most);
         if is_too_long {
-            let why = "The combined text is too long. Send or clear your draft first";
+            let why = "Combined text too long. Send or clear draft first";
             return self.hub.fail(why.to_owned(), cx);
         }
         let taken =

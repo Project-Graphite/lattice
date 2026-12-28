@@ -252,7 +252,7 @@ impl SourcePanel {
                                     .text_size(px(11.5))
                                     .text_color(ink.muted)
                                     .child(if self.nearby.all {
-                                        "Show only those with changes".to_owned()
+                                        "Show only changed".to_owned()
                                     } else {
                                         format!("{hidden} more without changes")
                                     })

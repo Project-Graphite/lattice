@@ -310,7 +310,7 @@ impl Workspace {
         let then = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             then(this, &ids, window, cx);
         };
-        self.stopping_downloads("Move this workspace?", tabs, then, window, cx);
+        self.stopping_downloads("Move workspace?", tabs, then, window, cx);
     }
 
     fn stopping_downloads(
@@ -360,11 +360,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !self.can_move_out(id) {
-            self.say(
-                "This workspace is already in its own window".into(),
-                false,
-                cx,
-            );
+            self.say("Workspace already in its own window".into(), false, cx);
             return;
         }
         self.moving(
@@ -426,7 +422,7 @@ impl Workspace {
     fn is_there(&mut self, target: &Screen, cx: &mut Context<Self>) -> bool {
         let there = self.hub.read(cx).screens.of(target.window).is_some();
         if !there {
-            self.say("That window is closed, so nothing moved".into(), true, cx);
+            self.say("Window closed. Nothing moved".into(), true, cx);
         }
         there
     }
@@ -485,11 +481,11 @@ impl Workspace {
                 });
             }
         } else if self.has_only(id) {
-            self.say("This tab is already in its own window".into(), false, cx);
+            self.say("Tab already in its own window".into(), false, cx);
         } else {
             let space = self.layout_for(id, cx);
             self.stopping_downloads(
-                "Move this tab?",
+                "Move tab?",
                 vec![id],
                 move |this, window, cx| {
                     if let Some(tab) = this.lift_tab(id, window, cx) {
@@ -590,7 +586,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.stopping_downloads(
-            "Move this tab?",
+            "Move tab?",
             vec![id],
             move |this, window, cx| this.give_tab(id, &target, aim, window, cx),
             window,
@@ -679,11 +675,7 @@ impl Workspace {
         }
         self.activate(self.active(), window, cx);
         if last {
-            self.say(
-                "This window stays open for your unsaved note".into(),
-                false,
-                cx,
-            );
+            self.say("Window stays open for your unsaved note".into(), false, cx);
         }
     }
 
@@ -812,7 +804,7 @@ impl Workspace {
             .map(|other| other.read(cx).shown_name())
             .unwrap_or_default();
         self.ask(
-            "Close this window?",
+            "Close window?",
             reason.into(),
             [
                 (
@@ -868,12 +860,12 @@ impl Risks {
             self.downloading
                 .then(|| "The download in progress will stop.".to_owned()),
             self.note
-                .then(|| "A note has changes that haven't been saved to Strata.".to_owned()),
+                .then(|| "Note has changes not saved to Strata.".to_owned()),
             self.unsent
                 .then(|| "Notes in a message box are not sent, and they are lost.".to_owned()),
             (self.unkept > 0).then(|| {
                 format!(
-                    "You'll lose unsaved edits in {} because Lattice couldn't keep a copy.",
+                    "Unsaved edits in {} will be lost. No backup copy saved.",
                     plural(self.unkept, "file")
                 )
             }),

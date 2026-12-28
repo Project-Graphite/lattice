@@ -357,7 +357,7 @@ impl Hub {
     pub(super) fn watch_mods(&mut self, cx: &mut Context<Self>) {
         let folder = self.mods_folder();
         if let Err(error) = std::fs::create_dir_all(&folder) {
-            fail_later(format!("Couldn't create the mods folder: {error}"), cx);
+            fail_later(format!("Couldn't create mods folder: {error}"), cx);
             return;
         }
         self.reload_mods(cx);

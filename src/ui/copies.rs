@@ -69,9 +69,7 @@ impl Hub {
         cx: &Context<Self>,
     ) -> Task<Result<String, String>> {
         let Some(session) = self.session(id).cloned() else {
-            return Task::ready(Err(
-                "Lattice has not read this session's history yet".to_owned()
-            ));
+            return Task::ready(Err("Session history not read yet".to_owned()));
         };
         let title = name_of(&session.title, |name| {
             let mut sessions = self.index.sessions.iter();

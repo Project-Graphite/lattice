@@ -36,7 +36,7 @@ pub fn ask(
         let launch = launch::branch(session, &more.collect::<Vec<_>>(), home)?;
         connect(launch, Claude { question })
     };
-    connected.map_err(|error| format!("{} could not start: {error}", session.agent.name()))
+    connected.map_err(|error| format!("Couldn't start {}: {error}", session.agent.name()))
 }
 
 fn answered(answer: String, out: &mut Out) {

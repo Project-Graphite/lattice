@@ -309,7 +309,7 @@ impl Workspace {
     pub(super) fn run_mod(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let space = self.desk.read(cx).space;
         if !self.hub.read(cx).offers(key, space) {
-            self.say("That mod is for other workspaces".into(), false, cx);
+            self.say("Mod is for other workspaces".into(), false, cx);
         } else if Panel::of(key).is_some() {
             self.show_key(&key.to_owned().into(), window, cx);
         } else {

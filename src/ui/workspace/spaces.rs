@@ -98,10 +98,10 @@ impl Workspace {
             self.hub.fail(
                 match kept {
                     Ok(kept) => format!(
-                        "Lattice couldn't read the workspaces. The original file is at {}",
+                        "Couldn't read workspaces. Original file at {}",
                         kept.display()
                     ),
-                    Err(_) => format!("Could not read the workspaces: {error}"),
+                    Err(_) => format!("Couldn't read workspaces: {error}"),
                 },
                 cx,
             );
@@ -591,7 +591,7 @@ impl Workspace {
             return;
         }
         if !self.can_move_out(id) {
-            self.say("This is the only workspace".into(), false, cx);
+            self.say("Only one workspace".into(), false, cx);
             return;
         }
         let tabs = self.tabs_within(&self.with_layouts(id)).into_iter();
@@ -602,12 +602,12 @@ impl Workspace {
             [] => return self.drop_space(id, window, cx),
             [reason] => reason.to_owned(),
             _ => format!(
-                "Tabs with running tasks or unsaved changes: {}. Closing stops those tasks and discards unsaved changes.",
+                "Tabs with running tasks or unsaved changes: {}. Closing stops them and discards unsaved changes.",
                 risky.len()
             ),
         };
         self.confirm(
-            ("Close this workspace?", "Close it"),
+            ("Close workspace?", "Close it"),
             reason,
             move |this, window, cx| this.drop_space(id, window, cx),
             window,

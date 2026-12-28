@@ -381,7 +381,7 @@ impl Render for SessionDetails {
                         IconName::Info,
                         "Nothing recorded yet",
                         format!(
-                            "Once Beacon tracks this {} session, you'll see steps, tokens and time here.",
+                            "Once Beacon tracks the {} session, steps, tokens and time appear here.",
                             agent.map_or("agent", Agent::name)
                         ),
                         None,

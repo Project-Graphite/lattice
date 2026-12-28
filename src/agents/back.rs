@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const LINES: usize = 1 << 20;
-const MOVED: &str = "was moved to this place";
+const MOVED: &str = "moved here";
 const UNREADABLE: &str = "could not be read as text";
 const OVER: &str = "can't be taken back safely";
 

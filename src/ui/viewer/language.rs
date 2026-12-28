@@ -1312,7 +1312,7 @@ impl Language {
         Some(
             h_flex()
                 .id("symbol-chain")
-                .pressable("Symbols in this file", ink)
+                .pressable("Symbols in file", ink)
                 .flex_shrink_0()
                 .px_1()
                 .gap_1()
@@ -1328,7 +1328,7 @@ impl Language {
                         (at < last).then(|| icon(IconName::ChevronRight, 11.).into_any_element());
                     std::iter::once(text).chain(mark)
                 }))
-                .tooltip(|window, cx| Tooltip::new("Symbols in this file").build(window, cx))
+                .tooltip(|window, cx| Tooltip::new("Symbols in file").build(window, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.file_symbols(window, cx))),
         )
     }
@@ -1363,7 +1363,7 @@ impl Language {
             notes.push(
                 button(
                     "trust-again".into(),
-                    "Language servers off for this folder".to_owned(),
+                    "Language servers off for folder".to_owned(),
                 )
                 .tooltip("Ask again")
                 .on_click(cx.listener(|this, _, _, cx| this.ask_trust_again(cx)))
@@ -1518,7 +1518,7 @@ impl Render for Language {
                         .text_size(px(12.5))
                         .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))
                         .child(div().flex_1().child(
-                            "Code help starts programs that can run code from this folder. Do you trust this folder?",
+                            "Code help starts programs that can run code from the folder. Trust the folder?",
                         ))
                         .child(
                             Button::new("trust-folder")

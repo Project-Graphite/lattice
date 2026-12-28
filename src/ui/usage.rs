@@ -230,7 +230,7 @@ impl UsageTab {
                     .text_color(ink.muted)
                     .children(ends.0.map(|(day, _)| label(*day)))
                     .when(highest == 0, |this| {
-                        this.child("No usage recorded for these dates")
+                        this.child("No usage for the selected dates")
                     })
                     .children(ends.1.map(|_| "Today")),
             )

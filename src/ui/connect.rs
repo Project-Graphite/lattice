@@ -219,7 +219,7 @@ pub fn card(connect: &Entity<Connect>, hub: &Hub, cx: &App) -> Option<Div> {
                             .child(
                                 quiet(
                                     12.5,
-                                    "Track agent activity and respond here. Lattice backs up these files before adding hooks.",
+                                    "Track agent activity and respond here. Files are backed up before adding hooks.",
                                     cx,
                                 )
                                 .flex_1()

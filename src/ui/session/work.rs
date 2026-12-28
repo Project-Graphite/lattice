@@ -416,7 +416,7 @@ impl SessionTab {
                 )
                 .children((helper.ended.is_none() && self.can_end_tasks()).then(|| {
                     let id = id.clone();
-                    tool(("end-helper", at), IconName::CircleStop, "Stop this helper").on_click(
+                    tool(("end-helper", at), IconName::CircleStop, "Stop helper").on_click(
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.end_task(&id, cx);
@@ -467,17 +467,11 @@ impl SessionTab {
                                 div().flex_shrink_0().text_color(ink.muted).child(time)
                             }))
                             .children(task.filter(|_| self.can_end_tasks()).map(|task| {
-                                tool(
-                                    ("end-command", at),
-                                    IconName::CircleStop,
-                                    "Stop this command",
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                tool(("end-command", at), IconName::CircleStop, "Stop command")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.end_task(&task, cx);
-                                    },
-                                ))
+                                    }))
                             }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.work.unfolded.remove(&id) {

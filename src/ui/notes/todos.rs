@@ -209,7 +209,7 @@ impl NotesPanel {
                         if let Some(what) = keep {
                             let (panel, page) = (panel.clone(), page.clone());
                             menu = menu.separator().item(
-                                PopupMenuItem::new(format!("Keep with this {what}")).on_click(
+                                PopupMenuItem::new(format!("Keep with {what}")).on_click(
                                     move |_, _, cx| {
                                         panel.update(cx, |this, cx| this.keep_here(&page, cx));
                                     },

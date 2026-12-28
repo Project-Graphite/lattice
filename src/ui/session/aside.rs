@@ -149,7 +149,7 @@ impl SessionTab {
         } else if self.can_ask_aside(cx) {
             None
         } else {
-            Some("There is no saved conversation to ask about yet")
+            Some("No saved conversation to ask about yet")
         };
         if let Some(problem) = problem {
             self.hub.fail(problem, cx);

@@ -146,19 +146,19 @@ fn pick(root: Option<&Path>, path: &Path, item: &Item, older: Option<&Item>, loo
         text: None,
     };
     let Some(bytes) = item.bytes(root) else {
-        return none("The file isn't available in this version");
+        return none("File unavailable in this version");
     };
     if bytes.len() > COMPARED {
-        return none("This version is too large to show");
+        return none("Version too large to show");
     }
     let Some(text) = decoded(&bytes) else {
-        return none("This version is not text");
+        return none("Version is not text");
     };
     let changed = |before: Option<Vec<u8>>| match before
         .map_or(Some(String::new()), |bytes| decoded(&bytes))
     {
         Some(before) => patch(&name, &before, &text),
-        None => Err("The previous version isn't a text file"),
+        None => Err("Previous version is not text"),
     };
     let patch = match (look, item) {
         (Look::Whole, _) => Err(""),
@@ -170,10 +170,10 @@ fn pick(root: Option<&Path>, path: &Path, item: &Item, older: Option<&Item>, loo
         },
         (Look::Change, Item::Copy(_)) => changed(older.and_then(|older| older.bytes(root))),
         (Look::Now, _) => match fs::read(path) {
-            Ok(now) if now.len() > COMPARED => Err("The file is now too large to compare"),
+            Ok(now) if now.len() > COMPARED => Err("File now too large to compare"),
             Ok(now) => match decoded(&now) {
                 Some(now) => patch(&name, &text, &now),
-                None => Err("The file is no longer text"),
+                None => Err("File is no longer text"),
             },
             Err(_) => patch(&name, &text, ""),
         },
@@ -376,7 +376,7 @@ impl HistoryTab {
             };
             if let Err(error) = files::write(&path, &bytes) {
                 self.hub
-                    .fail(format!("Couldn't restore this version: {error}"), cx);
+                    .fail(format!("Couldn't restore version: {error}"), cx);
                 return;
             }
         }
@@ -578,17 +578,17 @@ impl HistoryTab {
             .child(
                 Button::new("put-back")
                     .xsmall()
-                    .label("Restore this version")
+                    .label("Restore version")
                     .disabled(missing)
                     .on_click(cx.listener(|this, _, _, cx| this.put_back(cx))),
             )
             .child(
-                tool("history-copy", IconName::Copy, "Copy this version")
+                tool("history-copy", IconName::Copy, "Copy version")
                     .disabled(missing)
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(text) = this.text.clone() {
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            this.hub.say("Copied this version", cx);
+                            this.hub.say("Version copied", cx);
                         }
                     })),
             )
@@ -621,7 +621,7 @@ impl Render for HistoryTab {
                 .timeline
                 .problem
                 .clone()
-                .unwrap_or_else(|| "No Git commits or local copies for this file.".to_owned());
+                .unwrap_or_else(|| "No Git commits or local copies.".to_owned());
             return base.child(empty(
                 IconName::RotateCcwClock,
                 "No history yet",

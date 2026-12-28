@@ -54,7 +54,7 @@ pub struct Board {
 
 impl Board {
     fn of(said: &Value) -> Result<Self, String> {
-        let unread = |problem| format!("This board could not be read: {problem}");
+        let unread = |problem| format!("Couldn't read board: {problem}");
         let parts = match &said["parts"] {
             Value::String(parts) => serde_json::from_str(parts).map_err(unread)?,
             parts => parts.clone(),

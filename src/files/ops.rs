@@ -53,7 +53,7 @@ fn parts(typed: &str) -> Result<PathBuf, String> {
     if parts.iter().all(|part| is_plain_name(part)) {
         Ok(parts.iter().collect())
     } else {
-        Err(format!("\"{typed}\" cannot be used as a name"))
+        Err(format!("Invalid name: \"{typed}\""))
     }
 }
 

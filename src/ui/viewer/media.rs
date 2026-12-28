@@ -331,12 +331,10 @@ impl Render for Picture {
                                     .h(drawn.height)
                             }),
                     )
-                    .children(self.problem.then(|| {
-                        div()
-                            .p_4()
-                            .text_color(ink.muted)
-                            .child("Could not load image")
-                    })),
+                    .children(
+                        self.problem
+                            .then(|| div().p_4().text_color(ink.muted).child("Image unavailable")),
+                    ),
             )
             .child(
                 h_flex()

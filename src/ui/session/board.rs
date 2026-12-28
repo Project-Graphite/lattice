@@ -257,7 +257,7 @@ impl BoardView {
         };
         let picture = div()
             .id(("diagram", at))
-            .pressable("Open this picture", ink(cx))
+            .pressable("Open picture", ink(cx))
             .w(size.width)
             .max_w_full()
             .aspect_ratio(size.width / size.height)
@@ -429,8 +429,7 @@ impl SessionTab {
             board.kept.keep(&data, session)
         });
         if let Err(problem) = kept {
-            self.hub
-                .fail(format!("Couldn't save the board: {problem}"), cx);
+            self.hub.fail(format!("Couldn't save board: {problem}"), cx);
         }
         cx.notify();
     }

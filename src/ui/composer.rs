@@ -1073,9 +1073,7 @@ impl Composer {
                     let folder = kept_in(&self.hub.read(cx).paths.data);
                     match keep(&folder, image) {
                         Ok(path) => self.attach(&[path], cx),
-                        Err(error) => self
-                            .hub
-                            .fail(format!("Couldn't save the image: {error}"), cx),
+                        Err(error) => self.hub.fail(format!("Couldn't save image: {error}"), cx),
                     }
                     return true;
                 }
@@ -1303,7 +1301,7 @@ impl Composer {
             ),
             false => (
                 IconName::Eye,
-                format!("The agent will know {label} is open. Click to exclude it"),
+                format!("Agent sees {label} is open. Click to exclude"),
             ),
         };
         Some(
@@ -1401,7 +1399,7 @@ impl Composer {
         let stop = || {
             Button::new("interrupt")
                 .icon(icon(IconName::CircleStop, 16.))
-                .tooltip("Stop this turn. Esc")
+                .tooltip("Stop turn. Esc")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Stop)))
         };
         h_flex()

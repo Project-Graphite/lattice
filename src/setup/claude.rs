@@ -45,8 +45,7 @@ const SOURCES: [(&str, &str); 3] = [
     (PROJECT, "projectSettings"),
     (HERE, "localSettings"),
 ];
-const UNTRUSTED: &str =
-    "Claude Code doesn't trust this folder yet. Project configuration is excluded";
+const UNTRUSTED: &str = "Folder not yet trusted by Claude Code. Project configuration excluded";
 
 static VARIABLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?i:(?:bearer|basic|digest|token|apikey) +)?\$\{[A-Za-z_][A-Za-z0-9_]*(?::-)?\}$")
@@ -632,7 +631,7 @@ fn boxed(said: &Value, is_trusted: bool) -> Vec<Row> {
     };
     if said["supported"] != true {
         let about = match text(&said["unsupported_reason"]) {
-            "platform" => "Claude Code's sandbox is unavailable on this system".to_owned(),
+            "platform" => "Claude Code sandbox unavailable on this system".to_owned(),
             reason => format!("Claude Code cannot use it here: {reason}"),
         };
         return vec![Row { about, ..row }];
@@ -779,7 +778,7 @@ pub fn act(place: &Place, kind: Kind, row: &Row, act: &Act) -> Result<(), String
             let mode = if *on { "regular" } else { "disabled" };
             edit(place, "edit-sandbox-settings", &json!({"mode": mode}))
         }
-        _ => Err("Claude Code cannot do that".to_owned()),
+        _ => Err("Not supported by Claude Code".to_owned()),
     }
 }
 
@@ -810,7 +809,7 @@ pub fn add(place: &Place, kind: Kind, values: &[String], to: &str) -> Result<(),
             "edit-permission-rules",
             &json!({"op": "add", "behavior": value(0), "rules": [value(1)], "destination": to}),
         ),
-        _ => Err("Claude Code cannot do that".to_owned()),
+        _ => Err("Not supported by Claude Code".to_owned()),
     }
 }
 

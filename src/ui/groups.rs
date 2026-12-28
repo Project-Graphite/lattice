@@ -1103,7 +1103,7 @@ impl GroupsPanel {
                 tool(
                     ("open-group", id),
                     IconName::Play,
-                    "Switch to this group's own tabs and panes",
+                    "Switch to group's tabs and panes",
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -1122,7 +1122,7 @@ impl GroupsPanel {
                 })),
             )
             .child(
-                tool(("add-to", id), IconName::Plus, "Add to this group").on_click(cx.listener(
+                tool(("add-to", id), IconName::Plus, "Add to group").on_click(cx.listener(
                     move |this, event: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         let menu = this.adding(id, window, cx);
@@ -1247,7 +1247,7 @@ impl GroupsPanel {
                 this.child(takes(
                     div()
                         .id(("bare", id))
-                        .pressable("Add to this group", ink)
+                        .pressable("Add to group", ink)
                         .ml(px(30.))
                         .mr_2()
                         .mb_1()

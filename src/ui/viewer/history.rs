@@ -246,14 +246,14 @@ impl FileTab {
             }
             let staged = git::indexed(&path)
                 .and_then(|bytes| Shape::read(&bytes))
-                .ok_or("Git does not track this file")?
+                .ok_or("File not tracked by Git")?
                 .0;
             let next = lines::apply(&base, &staged, &text, &hunk);
             git::stage_content(&path, &shape.write(&next)?)
         });
         after(staging, cx, |this, staged: Result<(), String>, cx| {
             this.hub.update(cx, |hub, cx| match staged {
-                Ok(()) => hub.say("Staged this change", cx),
+                Ok(()) => hub.say("Change staged", cx),
                 Err(error) => hub.fail(format!("Not staged: {error}"), cx),
             });
         })
@@ -359,7 +359,7 @@ impl FileTab {
                             this.child(
                                 div()
                                     .text_color(ink.muted)
-                                    .child("These lines are new since the last commit"),
+                                    .child("New lines since last commit"),
                             )
                         })
                         .children(old.iter().take(SHOWN_OLD_LINES).map(|line| {

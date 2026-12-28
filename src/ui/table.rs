@@ -962,7 +962,7 @@ impl TableTab {
                     .font_family(DISPLAY_FONT)
                     .font_semibold()
                     .text_size(px(17.))
-                    .child("The table is empty"),
+                    .child("Table is empty"),
             )
             .child(
                 div()

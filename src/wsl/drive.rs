@@ -109,7 +109,7 @@ pub fn trouble(distro: &str, agent: Agent) -> Option<String> {
 pub fn repair(distro: &str) -> Result<(), String> {
     let kept = |why: &str| {
         format!(
-            "Couldn't reconnect drive C in {distro}: {why}. Stop all work in WSL before running wsl --shutdown to reconnect it"
+            "Couldn't reconnect drive C in {distro}: {why}. Stop all WSL work before running wsl --shutdown to reconnect"
         )
     };
     let home = find(distro)
