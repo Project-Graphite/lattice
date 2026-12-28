@@ -221,7 +221,7 @@ impl SessionTab {
         let ink = ink(cx);
         foot(cx)
             .id("asleep")
-            .pressable("Wake this session", ink)
+            .pressable("Wake session", ink)
             .cursor_pointer()
             .text_color(ink.muted)
             .child(match self._waking {

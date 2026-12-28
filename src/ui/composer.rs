@@ -1042,7 +1042,7 @@ impl Composer {
             self.pictures.remove(at);
             self.changed(cx);
             self.hub
-                .fail(format!("{} could not be read", path.display()), cx);
+                .fail(format!("Couldn't read {}", path.display()), cx);
         }
         cx.notify();
     }

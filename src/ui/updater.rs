@@ -100,7 +100,7 @@ impl Update {
                 format!("Lattice {version} is available. Updating will replace your local build.")
             }
             Step::Found => format!("Lattice {version} is available"),
-            Step::Updating if self.is_installing() => format!("Putting Lattice {version} in place"),
+            Step::Updating if self.is_installing() => format!("Installing Lattice {version}"),
             Step::Updating => format!("Downloading Lattice {version}"),
             Step::Installed => {
                 format!("Lattice {version} is installed. Restart Lattice to use it")

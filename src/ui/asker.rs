@@ -453,7 +453,7 @@ impl Asker {
         let items = std::iter::once(Choice {
             key: String::new(),
             name,
-            about: format!("As {} is set up", agent.name()),
+            about: format!("Use current {} settings", agent.name()),
             unchecked,
         })
         .chain(choices)
@@ -708,7 +708,7 @@ impl Asker {
             )
             .when(self.background, |this| {
                 this.child(
-                    toggle("worktree", "In its own worktree", self.worktree).on_click(cx.listener(
+                    toggle("worktree", "Separate worktree", self.worktree).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.worktree = !this.worktree;
                             cx.notify();
@@ -879,7 +879,7 @@ impl Render for Asker {
                 None if targets.is_empty() => this.child(
                     h_flex()
                         .gap_3()
-                        .child(quiet(13., "No agent is installed and turned on", cx))
+                        .child(quiet(13., "Install or turn on an agent to continue", cx))
                         .child(button("set-up-agents", "Set up your agents").on_click(
                             cx.listener(|_, _, _, cx| {
                                 cx.emit(PaletteEvent::Chosen(Act::Dispatch(Box::new(
@@ -910,12 +910,12 @@ impl Render for Asker {
                     .text_color(ink.muted)
                     .child(match &self.list {
                         Some(list) if !list.items.is_empty() || list.of != Listing::Files => {
-                            "Up and Down move    Enter picks    Esc goes back"
+                            "↑ ↓ Navigate    Enter Select    Esc Back"
                         }
                         _ if self.desk.read(cx).hub.read(cx).settings.ctrl_enter_sends => {
-                            "Tab changes who    @ names a file    Ctrl+Enter sends    Enter adds a line"
+                            "Tab Switch recipient    @ Name a file    Ctrl+Enter Send    Enter New line"
                         }
-                        _ => "Tab changes who    @ names a file    Enter sends    Shift+Enter adds a line",
+                        _ => "Tab Switch recipient    @ Name a file    Enter Send    Shift+Enter New line",
                     }),
             )
     }

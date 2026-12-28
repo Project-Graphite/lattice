@@ -58,7 +58,7 @@ pub fn read(place: &Place) -> Result<Setup, String> {
     let settings = cli.join("settings.json");
     let written = seen(&settings)?;
     let set = commented::value(&written)
-        .map_err(|problem| format!("{} cannot be read: {problem}", settings.display()))?;
+        .map_err(|problem| format!("Couldn't read {}: {problem}", settings.display()))?;
     let handle = json!({"seen": hashed(&written)});
     let switch = |key: &str, name: &str, about: &str| Row {
         key: key.to_owned(),

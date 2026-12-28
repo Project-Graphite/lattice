@@ -90,7 +90,7 @@ pub fn folder(folder: &Path) -> Watch {
             FindCloseChangeNotification(handle);
         });
     if let Err(error) = watching {
-        eprintln!("A folder is not watched: {error}");
+        eprintln!("Folder not watched: {error}");
     }
     Watch {
         changes,

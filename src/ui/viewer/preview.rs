@@ -313,7 +313,7 @@ fn fenced(language: &str, text: &str) -> String {
 
 fn readable(notebook: &str) -> String {
     let Ok(notebook) = serde_json::from_str::<Value>(notebook) else {
-        return "This notebook could not be read. See its source.".to_owned();
+        return "Couldn't read notebook. See its source.".to_owned();
     };
     let language = notebook["metadata"]["language_info"]["name"]
         .as_str()

@@ -356,7 +356,7 @@ impl Welcome {
                 "Installation didn't finish. Check the output above and try again",
                 "Close",
             ),
-            (true, _) => ("You are not signed in yet", "Close"),
+            (true, _) => ("Not signed in yet", "Close"),
         };
         v_flex()
             .px_4()

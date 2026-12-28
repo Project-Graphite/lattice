@@ -17,7 +17,7 @@ const PASTE_LANDS: Duration = Duration::from_millis(150);
 const TURN_STARTS: Duration = Duration::from_secs(10);
 pub const COMMAND_ENDS: Duration = Duration::from_millis(1500);
 const NOT_HERE: &str = "Session not running in Lattice";
-pub const NOT_READY: &str = "This agent is not ready for a message yet";
+pub const NOT_READY: &str = "Agent not ready for messages yet";
 pub const HAS_DRAFT: &str = "Send or clear the terminal text first";
 static NEXT: AtomicU64 = AtomicU64::new(1);
 

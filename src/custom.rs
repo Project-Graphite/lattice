@@ -114,7 +114,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     ),
     shortcut("lattice::AskAside", "Ask a side question", &[]),
     shortcut("lattice::CallSession", "Call the agent or hang up", &[]),
-    shortcut("lattice::CopySession", "Copy this session", &[]),
+    shortcut("lattice::CopySession", "Copy session", &[]),
     shortcut(
         "lattice::NewTerminal",
         "New terminal",
@@ -701,7 +701,7 @@ pub fn is_plain_name(name: &str) -> bool {
 
 pub fn read_bundle(text: &str) -> Result<Bundle, String> {
     let bundle = serde_json::from_str::<Bundle>(text)
-        .map_err(|error| format!("This is not a Lattice customisation file: {error}"))?;
+        .map_err(|error| format!("Not a Lattice customisation file: {error}"))?;
     if bundle.lattice_customisation != 1 {
         return Err("Requires a newer version of Lattice".to_owned());
     }

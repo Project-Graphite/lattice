@@ -39,7 +39,7 @@ impl Workspace {
         };
         let stops = view.read(cx).closing_stops(cx).unwrap_or_default();
         self.ask(
-            "Close this tab?",
+            "Close tab?",
             format!(
                 "{stops} Keep the session running without a tab until you close Lattice, \
                  or stop it now and resume later."

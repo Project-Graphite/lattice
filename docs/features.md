@@ -69,7 +69,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - **Split panes.** Drag a tab to the edge of a pane to split it, or to the middle to move it there.
 - **Drag between windows.** Pull a tab, session, file or workspace out to open it in its own window. Whatever runs in it keeps running.
 - **Layouts.** Save several arrangements of panes and panels per workspace and switch with `Ctrl+Alt+L`.
-- **Groups.** Keep related sessions, terminals, files, folders and pages together with a layout of their own. Open one with `Ctrl+Shift+1` to `9`, or message every listening session in it at once. **Bring in VS Code's session groups** copies the ones from Claude Code's panel.
+- **Groups.** Keep related sessions, terminals, files, folders and pages together with a layout of their own. Open one with `Ctrl+Shift+1` to `9`, or message every listening session in it at once. **Import VS Code session groups** copies the ones from Claude Code's panel.
 - **Side bar.** Drag icons to the top, bottom, left or right, or hide the ones you don't use. **Reset the layout** restores the default.
 
 ## Terminals

@@ -125,11 +125,7 @@ pub fn palette_commands() -> Vec<Command> {
         command(IconName::ChevronDown, "Unfold", Unfold),
         command(IconName::ChevronRight, "Fold all", FoldAll),
         command(IconName::ChevronDown, "Unfold all", UnfoldAll),
-        command(
-            IconName::CornerDownLeft,
-            "Word wrap on or off",
-            ToggleWordWrap,
-        ),
+        command(IconName::CornerDownLeft, "Toggle word wrap", ToggleWordWrap),
         command(IconName::Eye, "Preview or source", TogglePreview),
         command(
             IconName::GitCompare,

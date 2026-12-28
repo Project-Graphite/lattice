@@ -42,7 +42,9 @@ pub fn pull(root: &Path, title: &str, description: &str) -> Result<String, Strin
     let (own, both) = (format!("{base}..HEAD"), format!("{base}...HEAD"));
     let commits = messages(root, &["-n", "50", "--reverse", &own]);
     if commits.is_empty() {
-        return Err(format!("{base} already has every commit of this branch"));
+        return Err(format!(
+            "{base} already contains all commits from this branch"
+        ));
     }
     let diff = |more: &str| {
         run(
@@ -233,7 +235,7 @@ mod tests {
         run(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
         assert_eq!(
             pull(&root, "", ""),
-            Err("origin/main already has every commit of this branch".to_owned())
+            Err("origin/main already contains all commits from this branch".to_owned())
         );
         run(&root, &["switch", "-q", "-c", "side"]).unwrap();
         fs::write(root.join("a.txt"), "two\n").unwrap();

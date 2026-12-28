@@ -1524,7 +1524,7 @@ impl Render for Language {
                             Button::new("trust-folder")
                                 .xsmall()
                                 .primary()
-                                .label("Trust this folder")
+                                .label("Trust folder")
                                 .on_click(cx.listener(|this, _, window, cx| this.answer_trust(true, window, cx))),
                         )
                         .child(

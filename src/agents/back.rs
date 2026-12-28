@@ -738,7 +738,7 @@ mod tests {
         let files = desk.files(since);
         desk.holds("a.txt", "two\nmine\n");
         let problem = files.back[0].0.undo(None, &desk.root).err().unwrap();
-        assert_eq!(problem, "a.txt has changed since, so it was left alone");
+        assert_eq!(problem, "Skipped a.txt because it changed since then");
         assert_eq!(desk.text("a.txt"), "two\nmine\n");
         desk.clear();
     }

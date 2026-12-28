@@ -190,7 +190,7 @@ impl Told {
                 self.texts.clear();
                 self.calls.clear();
                 let refusal = (said["reason"] == "refusal").then(|| {
-                    let why = format!("The model refused to go on. {}", text("why"));
+                    let why = format!("The model declined to continue. {}", text("why"));
                     Event::Problem(why.trim_end().to_owned())
                 });
                 let over = Event::Over(match said["reason"].as_str() {
@@ -209,11 +209,11 @@ impl Told {
             }
             Some("ended") => vec![Event::Ended(text("id"))],
             Some("kept") => vec![Event::Problem(match said["why"].as_str() {
-                Some(why) => format!("It could not be stopped: {why}"),
-                None => "It could not be stopped".to_owned(),
+                Some(why) => format!("Couldn't stop: {why}"),
+                None => "Couldn't stop".to_owned(),
             })],
             Some("again") => vec![match said["why"].as_str() {
-                Some(why) => Event::Problem(format!("It could not be allowed: {why}")),
+                Some(why) => Event::Problem(format!("Couldn't allow: {why}")),
                 None => Event::Allowed(text("id")),
             }],
             Some("fills") => {
@@ -465,9 +465,12 @@ mod tests {
         let problem = |words: &str| Some(Event::Problem(words.to_owned()));
         assert_eq!(
             refused(json!("It is about locks.")),
-            problem("The model refused to go on. It is about locks.")
+            problem("The model declined to continue. It is about locks.")
         );
-        assert_eq!(refused(json!(null)), problem("The model refused to go on."));
+        assert_eq!(
+            refused(json!(null)),
+            problem("The model declined to continue.")
+        );
     }
 
     #[test]
@@ -492,16 +495,14 @@ mod tests {
         assert_eq!(
             hear(json!({"k":"kept","why":"A rule forbids it"})),
             [Event::Problem(
-                "It could not be stopped: A rule forbids it".to_owned()
+                "Couldn't stop: A rule forbids it".to_owned()
             )]
         );
         let allowed = Event::Allowed("c1".to_owned());
         assert_eq!(hear(json!({"k":"again","id":"c1"})), [allowed]);
         assert_eq!(
             hear(json!({"k":"again","id":"c1","why":"It is gone"})),
-            [Event::Problem(
-                "It could not be allowed: It is gone".to_owned()
-            )]
+            [Event::Problem("Couldn't allow: It is gone".to_owned())]
         );
     }
 

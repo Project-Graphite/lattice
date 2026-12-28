@@ -21,7 +21,10 @@ const TOPICS: [(&str, &str); 2] = [
     (SESSIONS, "your agents' sessions: title, agent and state"),
 ];
 const ACTS: [(&str, &str); 5] = [
-    (START, "start an agent in a folder, also with a message"),
+    (
+        START,
+        "start an agent in a folder, with an optional message",
+    ),
     (SAY, "send messages to your agents"),
     (SHOW, "show one of your sessions"),
     (TERMINAL, "open a terminal"),
@@ -1011,7 +1014,7 @@ mod tests {
             [
                 "Runs dice.py with python: A program has all the rights of your account",
                 "May read: the workspace you have open: its name and folders\nReads from Lamp: light",
-                "May do: start an agent in a folder, also with a message\nsend messages to your agents\nshow one of your sessions\nshow notifications",
+                "May do: start an agent in a folder, with an optional message\nsend messages to your agents\nshow one of your sessions\nshow notifications",
                 "Asks for: Token",
             ]
         );

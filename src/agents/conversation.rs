@@ -4,7 +4,7 @@ use super::work::{Background, Progress, Settled, Todo};
 use crate::direct::Event;
 use std::collections::{HashMap, HashSet};
 
-const CUT: &str = "The answer was cut off here";
+const CUT: &str = "Answer cut off here";
 const IMAGE: &str = "[Image #";
 pub const NOT_SAVED: u64 = u64::MAX;
 const SHORTENED: &str = "<truncated ";

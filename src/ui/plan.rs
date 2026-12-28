@@ -395,7 +395,7 @@ impl PlanTab {
                     }))
             }))
             .when(plan.approvals.is_empty(), |this| {
-                this.child(quiet("Approve it in its terminal"))
+                this.child(quiet("Approve in terminal"))
             })
             .child(
                 button("note-on-all", "Write a note")

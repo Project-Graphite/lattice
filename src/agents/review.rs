@@ -1327,7 +1327,7 @@ fn swap(
 ) -> Result<(), String> {
     let name = files::name(path);
     let told = |error: io::Error| format!("{name}: {error}");
-    let changed = || format!("{name} has changed since, so it was left alone");
+    let changed = || format!("Skipped {name} because it changed since then");
     if read(path).map_err(told)? != *from {
         return Err(changed());
     }

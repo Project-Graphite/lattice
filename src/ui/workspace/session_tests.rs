@@ -677,11 +677,11 @@ fn notes_at_a_message_box_are_not_lost_without_a_word(cx: &mut TestAppContext) {
     workspace.read_with(&window, |this, cx| {
         assert!(this.tabs.is_empty());
         let told = this.message.as_ref().map(|(told, _)| told.as_ref());
-        let kept = "Your notes are kept in the message box of this session";
+        let kept = "Your notes are kept in the session's message box";
         assert_eq!(told, Some(kept));
         assert!(this.hub.read(cx).state.drafts["one"].contains("> hinge"));
     });
-    let lost = "Notes in a message box are not sent, and they are lost.";
+    let lost = "Unsent notes in a message box will be lost.";
     assert_eq!(noted(None, &mut window), (true, Some(lost.to_owned())));
     workspace.update_in(&mut window, |this, window, cx| {
         assert!(window.has_active_dialog(cx) && this.tabs.len() == 1);
@@ -721,7 +721,7 @@ fn a_session_whose_command_still_runs_is_closed_like_one_at_work(cx: &mut TestAp
         assert!(
             this.at_risk(tab, cx)
                 .unwrap()
-                .starts_with("Something the agent started")
+                .starts_with("A task the agent started")
         );
         assert_eq!(this.risks(cx).busy, 1);
         this.close(tab, window, cx);

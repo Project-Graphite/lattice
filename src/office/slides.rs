@@ -584,7 +584,7 @@ pub fn read(package: &Package, main: &str) -> Option<(String, usize)> {
         );
         let (drawn, back, skipped, notes) = drawn.unwrap_or_else(|| {
             (
-                r#"<span class="absent">This slide could not be read</span>"#.to_owned(),
+                r#"<span class="absent">Couldn't read slide</span>"#.to_owned(),
                 String::new(),
                 false,
                 None,

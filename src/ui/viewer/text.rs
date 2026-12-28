@@ -271,7 +271,7 @@ fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> Nat
         .separator()
         .menu("Fold all", Box::new(FoldAll))
         .menu("Unfold all", Box::new(UnfoldAll))
-        .menu("Word wrap on or off", Box::new(ToggleWordWrap));
+        .menu("Toggle word wrap", Box::new(ToggleWordWrap));
     let menu = if language == "json" || offered.format {
         menu.menu("Format file", Box::new(FormatJson))
     } else {

@@ -1347,7 +1347,7 @@ impl Explorer {
                 .when(!folder, |menu| {
                     menu.item(entry(
                         &this,
-                        "Open with its usual app",
+                        "Open in default app",
                         IconName::ExternalLink,
                         move |_, _, cx| cx.open_with_system(&opened),
                     ))

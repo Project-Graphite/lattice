@@ -282,7 +282,7 @@ impl SourcePanel {
         let branch = match status {
             Some(status) => status.branch.as_str(),
             None if shown => "",
-            None => "cannot be read",
+            None => "unreadable",
         };
         let (picked, asked) = (root.clone(), root.clone());
         row(("repository", at), shown, cx)

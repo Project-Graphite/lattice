@@ -399,7 +399,7 @@ impl SessionTab {
                     })),
             )
             .child(
-                tool("went-back-seen", IconName::Close, "Hide this").on_click(cx.listener(
+                tool("went-back-seen", IconName::Close, "Hide").on_click(cx.listener(
                     |this, _, _, cx| {
                         if !this.back.is_busy() {
                             this.back = Back::default();

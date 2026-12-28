@@ -1314,7 +1314,7 @@ impl Render for GroupsPanel {
                         tool(
                             "import-groups",
                             IconName::FolderInput,
-                            "Bring in VS Code's session groups",
+                            "Import VS Code session groups",
                         )
                         .on_click(dispatches(ImportGroups)),
                     )
