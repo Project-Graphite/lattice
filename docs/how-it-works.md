@@ -19,34 +19,35 @@ themselves stay in the agents' own files.
 
 ## Conversations
 
-A conversation also connects to the agent itself. For Claude Code, Lattice loads a small plugin for that one session. It
-passes on text as it is written and sends your answers back, over a connection only your account can open. Claude Code
+Conversation view also connects directly to the agent. For Claude Code, Lattice loads a small session plugin that streams
+output as it is written and sends your responses back over a local connection restricted to your user account. Claude Code
 can also use it to:
 
-- read the last commands of your terminals, the open tabs and the listed problems
-- read and use the web pages you have open, signed in as you are
-- run a command in a terminal tab, such as a dev server, where you can watch it, type into it and stop it
-- draw the board of its own session
+- read recent terminal commands, open tabs and listed problems
+- read and interact with your open web tabs, using your existing sign-ins
+- run a command in a terminal tab (such as a dev server) where you can watch output, type input and stop it
+- draw and update a visual board for that session
 
-It only reaches the workspace its session is in, and never a private tab. The same permission rules apply as for its other
-tools, except for the board, which changes nothing outside Lattice. While it uses a page, its icon is on the tab and a
-button in the page's bar stops it.
+Access is limited to the session's workspace and never includes private tabs. The same permission rules apply as for its
+other tools, except the board, which cannot change anything outside Lattice. While Claude Code is using a web tab, its
+icon appears on the tab and a stop button appears in the address bar.
 
-On Windows, pages from [Playwright's MCP server](https://github.com/microsoft/playwright-mcp) open in Lattice when Claude
-Code uses it there. They share a layout named **Playwright**, which closes with the last page, and a profile of their own
-without your sign-ins. A test run that starts its own browser, such as `npx playwright test`, still opens that browser.
-Set `playwright_in_tabs` to `false` in the [settings file](settings.md) to turn this off.
+On Windows, pages opened by [Playwright's MCP server](https://github.com/microsoft/playwright-mcp) open in Lattice when
+Claude Code uses it. They share a **Playwright** layout (which closes with the last page) and an isolated profile without
+your sign-ins. Standalone test runs that launch their own browser, such as `npx playwright test`, continue to open that
+browser. Set `playwright_in_tabs` to `false` in the [settings file](settings.md) to disable this.
 
-Codex and Antigravity run as `codex app-server` and `agy acp` while their session is in the conversation, without the
-board and the tools above. All three agents are the programs on your PC, with the sign-in they already have. Turn off
-**Live conversations** in **Settings > Agents** to disconnect conversations from the agents.
+Codex and Antigravity connect through `codex app-server` and `agy acp` in conversation view (the visual board and
+workspace tools above are for Claude Code). All three run the agent binaries already installed on your PC using your
+existing sign-ins. Turn off **Live conversations** under **Settings > Agents** to disconnect conversation view from the
+agents.
 
 ## Requests and alerts
 
-Beacon's engine starts with Lattice and listens for the agents you connected in **Settings > Agents**. Only one engine runs
-at a time: while the Beacon app is open, Lattice uses that one and leaves the alerts to it. Set `beacon_inside` to `false`
-in the [settings file](settings.md) to use only the app. Running Claude Code sessions still show up, but you can answer
-them in Lattice only while the app is open.
+Beacon's engine starts with Lattice and tracks the agents you connected in **Settings > Agents**. Only one engine runs at
+a time: when the standalone Beacon app is open, Lattice connects to it and lets it handle alerts. Set `beacon_inside` to
+`false` in the [settings file](settings.md) to use the standalone app only; running Claude Code sessions still appear in
+Lattice, and you can answer them in Lattice while the Beacon app is open.
 
 ## Other apps
 

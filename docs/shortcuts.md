@@ -6,14 +6,14 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | Keys | Action |
 |---|---|
 | `Ctrl+K`, `Ctrl+Shift+K` | Search open tabs, sessions, actions, files and folders |
-| `Ctrl+I`, `Ctrl+Alt+I` | Ask an agent about what is open or selected. There, `Alt+M` picks the model and `Alt+P` the permissions |
-| `Alt+K` | Add what is open or selected to the message of the session you used last |
-| `Ctrl+Shift+I` | Switch a session between its terminal and the conversation |
-| `Alt+M`, `Alt+E`, `Alt+P` | In a conversation, pick the model, the effort and what the agent may do. `Shift+Tab` goes to the next of these modes |
-| `Ctrl+Enter`, `Esc` | In a conversation, send right away while the agent works, or stop it |
-| `Alt+Y`, `Alt+N`, `Alt+1` to `Alt+9` | In a conversation, allow or deny the request, or choose an answer |
-| `Enter`, `Shift+Enter` | Send the message or start a new line. **Settings > Agents** can make `Ctrl+Enter` send instead |
-| `Ctrl+A`, `Ctrl+Shift+Left`, `Right`, `Up`, `Down` | In a message or an agent's prompt in a terminal, select all of it, word by word, or to its start or end |
+| `Ctrl+I`, `Ctrl+Alt+I` | Ask an agent about the open file or selection (`Alt+M` picks the model, `Alt+P` picks permissions) |
+| `Alt+K` | Add the open file or selection to the message box of your last used session |
+| `Ctrl+Shift+I` | Switch a session between terminal and conversation view |
+| `Alt+M`, `Alt+E`, `Alt+P` | In conversation view, choose the model, effort and permissions (`Shift+Tab` cycles permission modes) |
+| `Ctrl+Enter`, `Esc` | In conversation view, send immediately while the agent is working, or stop the current turn |
+| `Alt+Y`, `Alt+N`, `Alt+1` to `Alt+9` | In conversation view, allow or deny a request, or pick an answer |
+| `Enter`, `Shift+Enter` | Send a message or insert a new line (switch to `Ctrl+Enter` to send under **Settings > Agents**) |
+| `Ctrl+A`, `Ctrl+Shift+Left`, `Right`, `Up`, `Down` | In a message box or terminal agent prompt, select all, select by word, or select to the start or end |
 | `Ctrl+N`, `Ctrl+Shift+N` | New tab: choose an agent, a terminal or a web page. It starts in the workspace's folder unless you choose another |
 | `Ctrl+T`, `Ctrl+Alt+T` | New terminal |
 | `Ctrl+Shift+T` | Reopen the last closed tab |
@@ -32,12 +32,12 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+Alt+M` | Move the workspace to its own window |
 | `Ctrl+Alt+Shift+M` | Move the tab to its own window |
 | `Ctrl+Shift+U` | Groups |
-| `Ctrl+F` | In a terminal or a conversation, find text in it |
-| `Ctrl+Up`, `Ctrl+Down` | In a terminal, go to the command above or below. In a conversation, go to your message above or below |
-| Middle click | In a terminal or a conversation, scroll by moving the mouse. Click, press a key or use the wheel to stop |
-| `Ctrl+Shift+A`, `Ctrl+Shift+L` | In a terminal, select everything or clear it |
-| `Ctrl+Shift+M` | In a terminal, list the problems in the output |
-| `Ctrl+Shift+1` to `Ctrl+Shift+9` | Swap to a group |
+| `Ctrl+F` | Find text in a terminal or conversation |
+| `Ctrl+Up`, `Ctrl+Down` | Jump to the previous or next command in a terminal, or your previous or next message in a conversation |
+| Middle click | In a terminal or conversation, scroll by moving the mouse. Click, press a key or use the wheel to stop |
+| `Ctrl+Shift+A`, `Ctrl+Shift+L` | In a terminal, select all or clear it |
+| `Ctrl+Shift+M` | In a terminal, list problems from the output |
+| `Ctrl+Shift+1` to `Ctrl+Shift+9` | Switch to a group |
 | `Ctrl+B`, `Ctrl+Shift+B` | Show or hide the left side |
 | `Ctrl+Alt+B` | Show or hide the right side |
 | ``Ctrl+` `` | Show or hide the bottom area |
@@ -45,13 +45,13 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+J`, `Ctrl+Shift+J` | Show or hide notes |
 | `Ctrl+Shift+Y` | Send the selection to Strata |
 | `Ctrl+Shift+S`, `E`, `G`, `R` | Sessions, files, Git, scripts |
-| `Enter`, `Space`, `F2`, `Delete` | In the session list, open and go to it, open and stay, rename, delete |
+| `Enter`, `Space`, `F2`, `Delete` | In the session list: open and go to it, open and stay in the list, rename, delete |
 | `Ctrl+P`, `Ctrl+Alt+P` | Open a file by name |
 | `Ctrl+Shift+P` | Run a command |
-| `Ctrl+Shift+F` | Search inside files. `F4` and `Shift+F4` step through the results |
+| `Ctrl+Shift+F` | Search inside files (`F4` and `Shift+F4` step through results) |
 | `Ctrl+=`, `Ctrl+-`, `Ctrl+0` | Zoom in, zoom out, normal size |
 | `A`, `D` | Allow or deny the first request on the overview or in the pill |
-| `Ctrl+Alt+Space` | Open the pill from any program. Change it in Settings |
+| `Ctrl+Alt+Space` | Open the floating pill from any app (configurable under **Settings > Alerts**) |
 
 In the Git panel, `Ctrl+Enter` commits. In a file:
 
@@ -66,13 +66,13 @@ In the Git panel, `Ctrl+Enter` commits. In a file:
 | `Ctrl+Shift+K` | Delete the line |
 | `Ctrl+Enter`, `Ctrl+Shift+Enter` | Insert a line below or above |
 | `Ctrl+/`, `Ctrl+L`, `Ctrl+M` | Comment, select the line, jump to the matching bracket |
-| `Shift+Alt+Right`, `Shift+Alt+Left` | Select more or less around the cursor |
+| `Shift+Alt+Right`, `Shift+Alt+Left` | Expand or shrink selection |
 | `Ctrl+Shift+[`, `Ctrl+Shift+]`, `Ctrl+Alt+[`, `Ctrl+Alt+]` | Fold, unfold, fold all, unfold all |
 | `Alt+Z`, `Ctrl+Shift+V` | Word wrap, preview |
 | `Alt+F5`, `Shift+Alt+F5` | Next or previous change since the last commit |
-| `Alt+J`, `Shift+Alt+J` | Next or previous change of an agent |
-| `Alt+Enter`, `Shift+Alt+Enter` | Keep or undo the change of an agent at the cursor |
-| `Shift+Alt+K` | Write a note to the agent on the line or the selected lines |
+| `Alt+J`, `Shift+Alt+J` | Next or previous change by an agent |
+| `Alt+Enter`, `Shift+Alt+Enter` | Keep or undo the agent's change at the cursor |
+| `Shift+Alt+K` | Add a note for the agent on the current or selected lines |
 | `F12`, `Alt+F12`, `Ctrl+F12`, `Shift+F12`, `F2` | Go to definition, peek at it, implementation, references, rename |
 | `Ctrl+.`, `Shift+Alt+F`, `Shift+Alt+O` | Quick fixes, format, organise imports |
 | `Ctrl+Space` | Suggestions |
@@ -95,5 +95,5 @@ lattice .
 The last one opens the folder as a workspace. In WSL, use `lattice.exe`. In other
 terminals on Windows, use the full path: `%LOCALAPPDATA%\Programs\Lattice\lattice.exe`.
 
-To open files and folders from Windows Explorer, turn on **Settings > General > Open with Lattice**, then right-click one
+To open files and folders from File Explorer, turn on **Settings > General > Open with Lattice**, then right-click an item
 and choose **Show more options**.

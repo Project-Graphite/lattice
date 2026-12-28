@@ -4,29 +4,29 @@ Other programs on the same PC can use this connection to follow Lattice's sessio
 messages. [Slate](https://github.com/Project-Graphite/slate) uses it, and so does
 [Duet](https://github.com/Project-Graphite/duet) while its **Agents** mod is on. It is available on Windows only.
 
-It exists only while Lattice is open and at least one of the **Slate** and **Duet** mods is on, under
-**Customise > Mods**. Lattice knows Slate and Duet by the name of the program that connects, or of the one that
-started it, as Duet does with its Agents mod, and refuses the one whose mod is off. That is a preference, not a
-protection: any program that runs as you can read the token. Any other program is let in while either mod is on.
+The connection is active only while Lattice is running and either the **Slate** or **Duet** mod is enabled under
+**Customise > Mods**. Lattice identifies Slate and Duet by the connecting process name (or its parent process, for Duet's
+Agents mod) and blocks whichever mod is turned off. Any other program is allowed while either mod is enabled. This check
+is a preference, not a security boundary: any program running under your user account can read the token.
 
 ## Opening the connection
 
-`endpoint` is a text file in `LATTICE_DATA` when it is set, otherwise in `%LOCALAPPDATA%\Lattice`, with one value on each
-line. It is written when the connection opens and removed when it closes, so read it again before every connection.
+Lattice writes a text file named `endpoint` in `LATTICE_DATA` (or `%LOCALAPPDATA%\Lattice` if unset), with one value per
+line. The file is created when the connection opens and deleted when it closes, so read it fresh before each connection.
 
 | Line | Value |
 | :--- | :--- |
-| 1 | Name of the pipe, such as `\\.\pipe\lattice-1f0c...`. |
-| 2 | Token: 64 hexadecimal characters. |
-| 3 | [Version of the connection](#version), a whole number. Lattice 0.10 and earlier do not write it, which means version `1`. |
+| 1 | Named pipe path, such as `\\.\pipe\lattice-1f0c...`. |
+| 2 | Auth token (64 hexadecimal characters). |
+| 3 | [Protocol version](#version) as a whole number. Lattice 0.10 and earlier omit this line, which means version `1`. |
 
 Ignore any line after those.
 
-1. Open the pipe for reading and writing. When it is busy, wait for it and try again.
-2. Send the 4 characters `LAT1` followed by the 64 characters of the token, with nothing between or after them. Lattice
-   closes the connection when the token is wrong.
-3. Send one request as a line of JSON in UTF-8, up to 128 KiB, and read the reply, also a line of JSON. Each connection
-   takes one request.
+1. Open the pipe for reading and writing. If it is busy, wait and retry.
+2. Send `LAT1` immediately followed by the 64-character token, with no separator or trailing newline. Lattice closes the
+   connection if the token does not match.
+3. Send one request as a single line of UTF-8 JSON (up to 128 KiB) and read the single-line JSON reply. Each connection
+   handles one request.
 
 The pipe opens only for the Windows user who runs Lattice. Keep the token out of logs.
 
@@ -34,23 +34,23 @@ The pipe opens only for the Windows user who runs Lattice. Keep the token out of
 
 | Request | What it does |
 | :--- | :--- |
-| `{"op":"subscribe"}` | Replies with a `snapshot` now and another after every change, until the connection closes. |
-| `{"op":"open","id":"...","resume":false}` | Opens a session. With `"resume":true` it continues it, and `"text"` is its next message. |
-| `{"op":"start","agent":"claude","folder":"..."}` | Starts `claude`, `codex` or `antigravity` in a folder, with `"text"` as its first message. |
-| `{"op":"say","id":"...","text":"..."}` | Types a message into a session that Lattice runs. |
-| `{"op":"interrupt","id":"..."}` | Stops the current turn of a session that Lattice runs. |
+| `{"op":"subscribe"}` | Sends a `snapshot` immediately and another after each change until the connection closes. |
+| `{"op":"open","id":"...","resume":false}` | Opens a session. Set `"resume":true` to continue it, with an optional `"text"` message. |
+| `{"op":"start","agent":"claude","folder":"..."}` | Starts `claude`, `codex` or `antigravity` in a folder, with an optional `"text"` first message. |
+| `{"op":"say","id":"...","text":"..."}` | Sends a message to a session running in Lattice. |
+| `{"op":"interrupt","id":"..."}` | Stops the current turn of a session running in Lattice. |
 
-Every reply has `ok`. When it is `false`, `error` holds a sentence for the user. A request Lattice does not know fails
-this way.
+Every reply includes `ok`. When `ok` is `false`, `error` contains a user-facing message. Unrecognised requests fail the
+same way.
 
-`open` and `start` take `"quiet":true` to leave Lattice's window where it is. A message has up to 8000 characters and
-cannot start with `!`, because agents run that as a command. While a turn runs or the agent waits for an answer, Lattice
-holds a message and types it when the turn ends, one for each turn, and replies `{"ok":true,"at_turn_end":true}`. It
-drops held messages when the terminal closes.
+Pass `"quiet":true` to `open` or `start` to avoid bringing Lattice to the front. Messages can be up to 8,000 characters
+and cannot start with `!`, which agents run as a shell command. If a turn is running or waiting for input, Lattice queues
+the message for the end of the turn (one per turn) and replies `{"ok":true,"at_turn_end":true}`. Queued messages are
+dropped if the terminal closes.
 
-Lattice refuses `say`, `interrupt` and any request with a message from a program that runs inside an agent session, so
-that an agent cannot prompt itself or another one. It also refuses them when it can't tell what started the program,
-such as when the program that did has ended.
+To prevent an agent from prompting itself or another agent, Lattice refuses `say`, `interrupt` and any message-bearing
+request from programs running inside an agent session. It also refuses them when the parent process cannot be identified
+(for example, if the parent process has already exited).
 
 ## What a snapshot holds
 
@@ -59,25 +59,26 @@ stops or the mod is turned off.
 
 | Field | Value |
 | :--- | :--- |
-| `takes` | What this version understands beyond opening and starting: `text`, `say` and `interrupt`. |
-| `sessions` | Running sessions first, then past ones. |
-| `folders` | Folders to offer for a new session. |
-| `agents` | Agents that can be started: `claude`, `codex` and `antigravity`. |
-| `days` | Tokens used on each of the last days, oldest first. |
-| `models` | The models used most, each with `agent`, `name` and `tokens`. |
-| `limits` | Plan limits, each with a `name` and its `windows`: `name`, `used` in percent and `resets` in milliseconds since 1 January 1970 UTC, or `null`. |
+| `takes` | Extra capabilities supported by this version: `text`, `say` and `interrupt`. |
+| `sessions` | Running sessions first, then past sessions. |
+| `folders` | Suggested folders for starting a new session. |
+| `agents` | Available agents: `claude`, `codex` and `antigravity`. |
+| `days` | Daily token totals for the last 30 days, oldest first. |
+| `models` | Most-used models, each with `agent`, `name` and `tokens`. |
+| `limits` | Plan limits, each with `name` and `windows` (`name`, `used` percentage, and `resets` as a Unix timestamp in milliseconds or `null`). |
 
-A session has `id`, `agent`, `title`, `folder`, `branch`, `model` and `at`, the time of its last change in milliseconds. A
-running one also has `state`, `doing` and `terminal`, which is `true` when Lattice runs its terminal. A past one has
-`pinned` and `resumable`, which is `true` when `open` can continue it.
+Each session includes `id`, `agent`, `title`, `folder`, `branch`, `model` and `at` (last update time in milliseconds).
+Running sessions also include `state`, `doing` and `terminal` (`true` when Lattice hosts the terminal). Past sessions
+include `pinned` and `resumable` (`true` when `open` can resume the session).
 
 ## Version
 
-The version covers everything on this page. It goes up only when something here is removed or changes its meaning.
+The protocol version covers everything on this page and increments only on breaking changes (removed or redefined fields
+and requests).
 
-- Lattice can add requests and fields at any time without a new version. Ignore a field you do not know.
-- When line 3 of `endpoint` is higher than the version you were written for, tell the user that your program needs an
-  update instead of guessing.
+- Lattice may add new requests and fields without raising the version. Ignore unknown fields.
+- If line 3 of `endpoint` is higher than the version your client supports, tell the user to update your program instead
+  of guessing.
 
 | Version | Lattice | Change |
 | :--- | :--- | :--- |

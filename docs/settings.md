@@ -1,15 +1,15 @@
 # Lattice's settings file
 
-The Settings page has the options people change most. Every option is also in `settings.json`, in
-`%LOCALAPPDATA%\Lattice` on Windows or `~/.local/share/lattice` on Linux. Open it with **Settings > General >
-Settings file**.
+The Settings page covers the most common options. Every setting is also stored in `settings.json` inside
+`%LOCALAPPDATA%\Lattice` (Windows) or `~/.local/share/lattice` (Linux). Open it under **Settings > General > Settings
+file** with **Open settings.json**.
 
-- Changes apply as soon as you save the file in Lattice, or when you return to Lattice after editing it in another program.
-- Settings you leave out use their default. Lattice adds them again the next time it saves the file.
-- If the file has a mistake, Lattice shows where it is and keeps the settings it had. If you then change something on the
-  Settings page, the file is renamed to `settings.json.bad` and a new one is written.
-- If the mistake is there when Lattice starts, the file is also renamed. Lattice then uses the copy from the last update,
-  or the defaults when there is none.
+- Changes apply as soon as you save in Lattice, or when you return to Lattice after editing in another app.
+- Omitted settings use their defaults and are written back the next time Lattice saves.
+- If the file is invalid, Lattice reports the error and keeps your previous settings. Changing anything on the Settings
+  page moves the invalid file to `settings.json.bad` and writes a fresh one.
+- If the file is invalid on startup, Lattice also moves it to `settings.json.bad` and restores the backup from the last
+  update (or defaults if none exists).
 
 ## Only in the file
 
@@ -23,7 +23,7 @@ Settings file**.
 | `editor.line_numbers` | `true` | Shows line numbers |
 | `editor.auto_close` | `true` | Adds the closing bracket or quote as you type |
 | `editor.brackets` | `true` | Colours brackets by depth |
-| `beacon_inside` | `true` | Runs Beacon inside Lattice when the Beacon app is closed. When off, running Claude Code sessions still show up, but you answer them in their own terminal |
+| `beacon_inside` | `true` | Runs Beacon inside Lattice when the standalone Beacon app is closed. When off, running Claude Code sessions still appear, and you answer requests in Lattice only while the Beacon app is open (otherwise in the terminal) |
 | `language.servers` | `{}` | Your own [language servers](#language-servers) |
 
 The editor's switches are also in the **…** menu of an open file.
@@ -41,25 +41,25 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `appearance` | `"system"` | `"system"`, `"dark"` or `"light"` |
-| `theme` | `"soft_graphite"` | The colours: `"graphite"`, `"soft_graphite"`, `"black"` for OLED screens, `"fog"`, `"lamplight"`, `"moss"`, `"dusk"`, `"workbench"`, `"patrol"` or `"own"` for the one you make. Each has a dark and a light side |
-| `own_theme` | `{ "dark": { "background": "#11161D", "accent": "#7FB4D8" }, "light": { "background": "#F2F5F8", "accent": "#2A5C80" } }` | The background and accent of your own theme. Lattice derives every other colour from them |
-| `your_messages` | `null` | The colour behind the messages you sent, such as `"#50505A"`. `null` is the theme's own |
-| `your_words` | `null` | The colour of the text in your messages. `null` picks the most readable one. Colours with too little contrast are made lighter or darker |
-| `accent` | `"of_the_theme"` | The colour of buttons, links, marks and your own messages: `"of_the_theme"`, `"graphite"`, `"frost"`, `"sage"`, `"steel"`, `"iris"`, `"rose"`, `"clay"` or `"amber"` |
+| `theme` | `"soft_graphite"` | Colour theme: `"graphite"`, `"soft_graphite"`, `"black"` (true black for OLED screens), `"fog"`, `"lamplight"`, `"moss"`, `"dusk"`, `"workbench"`, `"patrol"` or `"own"` (custom). Each has dark and light versions |
+| `own_theme` | `{ "dark": { "background": "#11161D", "accent": "#7FB4D8" }, "light": { "background": "#F2F5F8", "accent": "#2A5C80" } }` | Background and accent colours for your custom theme; Lattice derives all other colours from them |
+| `your_messages` | `null` | Background colour for your messages, such as `"#50505A"`. `null` uses the theme default |
+| `your_words` | `null` | Text colour for your messages. `null` picks the highest-contrast colour automatically; low-contrast colours are adjusted |
+| `accent` | `"of_the_theme"` | Accent colour for buttons, links, highlights and your messages: `"of_the_theme"`, `"graphite"`, `"frost"`, `"sage"`, `"steel"`, `"iris"`, `"rose"`, `"clay"` or `"amber"` |
 | `corners` | `"usual"` | Corner style: `"sharp"`, `"usual"` or `"round"` |
-| `icons` | `"lucide"` | The icons of the side bar: `"lucide"` or `"material"`, Google's Material Symbols |
-| `compact` | `false` | Uses less space in the side bar, status bar, start page and session list |
-| `motion` | `"usual"` | Animations: `"off"`, `"calm"`, `"usual"` or `"lively"`. They stay off when your system asks for less motion |
-| `working_mark` | `"lap"` | The activity indicator of a working agent: `"lap"`, `"sweep"`, `"breath"` or `"bars"` |
-| `code_font` | `null` | The font of terminals, code and files. `null` uses the default, or enter the name of any installed monospaced font |
+| `icons` | `"lucide"` | Side bar icon set: `"lucide"` or `"material"` (Google Material Symbols) |
+| `compact` | `false` | Uses tighter spacing in the side bar, status bar, start page and session list |
+| `motion` | `"usual"` | Animations: `"off"`, `"calm"`, `"usual"` or `"lively"`. Disabled when your system requests reduced motion |
+| `working_mark` | `"lap"` | Activity indicator for a working agent: `"lap"`, `"sweep"`, `"breath"` or `"bars"` |
+| `code_font` | `null` | Font for terminals, code and files. Set to `null` for the default, or name any installed monospace font |
 | `zoom` | `100` | Window zoom in percent, from `50` to `200` |
 | `shell` | `null` | The shell for new terminals. `null` uses the default |
 | `terminal_font_size` | `13.0` | Terminal text size, from `8` to `28` |
 | `terminal_line_spacing` | `1.0` | Terminal line spacing, from `1.0` to `1.6` |
 | `terminal_cursor` | `"block"` | Terminal cursor: `"block"`, `"bar"` or `"underline"`. Programs can override it |
 | `conversation_first` | `false` | Shows the conversation instead of the terminal after your first message |
-| `live_view` | `true` | Connects conversations directly to the agent, so text appears as it is written and you can answer requests and change the model there. When off, conversations show the saved history. Open Claude Code and Antigravity sessions follow a change the next time they start. While on, each Antigravity terminal runs separately instead of through a shared `agy server`, so sessions can move between the terminal and the conversation |
-| `tell_open_file` | `true` | Tells the agent which file and selected lines are open beside the conversation or Claude Code's terminal. Click the eye under the message box or in the terminal's header to leave the file out |
+| `live_view` | `true` | Connects conversation view directly to the agent to stream replies, answer requests and change models; when off, shows saved history only. Changes apply on next start for open Claude Code and Antigravity sessions. When on, each Antigravity terminal runs standalone (not via shared `agy server`) so sessions can switch between terminal and conversation view |
+| `tell_open_file` | `true` | Shares the open file and selected lines with the agent beside a conversation or Claude Code terminal. Click the eye icon to exclude it |
 | `ctrl_enter_sends` | `false` | When on, `Ctrl+Enter` sends a message and `Enter` starts a new line. When off, `Enter` sends it and `Ctrl+Enter` sends it immediately, even during a turn |
 | `conversation_text_size` | `14.0` | Conversation text size, from `10` to `32` |
 | `conversation_line_spacing` | `1.6` | Conversation line spacing, from `1.0` to `2.4` |
@@ -77,10 +77,10 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `agent_args` | `{}` | Extra arguments for `"claude"`, `"codex"` and `"antigravity"`, each a list |
 | `status_line` | `false` | Shows the model, context and plan limits under the prompt of Claude Code sessions started in Lattice. Your own status line, in Claude Code's or the project's settings, takes priority |
 | `open_started` | `false` | Opens Claude Code and Codex sessions started outside Lattice in a background tab |
-| `keep_closed` | `false` | Keeps an agent running without asking when you close its tab while it, or something it started, is still working. It stops when you close Lattice |
-| `keep_awake` | `false` | Keeps the PC awake while an agent, or something it started, is working. The screen can still turn off |
-| `sleep_after` | `"hour"` | Puts idle Claude Code sessions to sleep after this time and keeps their tab: `"never"`, `"half_hour"`, `"hour"` or `"three_hours"`. Requires `live_view`. Sessions with pending work or a scheduled wake-up stay awake |
-| `companions` | `"nobody"` | Characters along the bottom of the window while sessions run: `"nobody"`, `"characters"` for the round table's agents, `"bears"`, `"pups"`, `"cats"` or `"mixed"` |
+| `keep_closed` | `false` | Keeps working agents and their tasks running without asking when you close a tab. They stop when you close Lattice |
+| `keep_awake` | `false` | Prevents the PC from sleeping while an agent or its tasks are running. The display can still turn off |
+| `sleep_after` | `"hour"` | Puts idle Claude Code sessions to sleep while keeping their tabs: `"never"`, `"half_hour"`, `"hour"` or `"three_hours"`. Requires `live_view`. Sessions with pending work or a scheduled wake-up stay awake |
+| `companions` | `"nobody"` | Animated companions along the bottom of the window while sessions run: `"nobody"`, `"characters"` (round table agents), `"bears"`, `"pups"`, `"cats"` or `"mixed"` |
 | `notify_needs_you` | `true` | Notifies you when a session needs you |
 | `notify_finished` | `false` | Notifies you when a session finishes |
 | `sounds` | `false` | Plays a sound with notifications |
@@ -90,12 +90,12 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `pill_place` | `"where_dragged"` | Pill position: `"where_dragged"`, `"top_left"`, `"top"`, `"top_right"`, `"bottom_left"`, `"bottom"` or `"bottom_right"` |
 | `shortcut` | `"ctrl-alt-space"` | The global shortcut that opens the pill. `null` turns it off |
 | `keep_running` | `false` | Keeps Lattice in the tray when you close the window |
-| `links_in` | `"lattice"` | Where links open: `"lattice"`, `"windows"` for the browser Windows uses, or the one you picked on the Web page |
+| `links_in` | `"lattice"` | Where links open: `"lattice"`, `"windows"` (your default browser), or a browser chosen under **Settings > Web** |
 | `start_page` | `true` | Shows the start page in new web tabs instead of your home page |
-| `home_page` | `"https://www.google.com"` | The address of your home page |
-| `suggest_from` | `[]` | Browser profiles whose bookmarks and history are used for address suggestions |
-| `extensions` | `[]` | Browser extensions that also run in web tabs, each given as its folder in the browser's profile. Windows only |
-| `strata_url` | `"https://strata.project-graphite.com"` | The address of your Strata |
+| `home_page` | `"https://www.google.com"` | Home page URL |
+| `suggest_from` | `[]` | Browser profiles whose bookmarks and history provide address suggestions |
+| `extensions` | `[]` | Browser extensions enabled in web tabs, each given as its folder path in the browser profile. Windows only |
+| `strata_url` | `"https://strata.project-graphite.com"` | URL of your Strata instance |
 | `folders` | `[]` | Folders shown first in the list |
 | `workspaces.keep_apart` | `true` | Shows only a workspace's own sessions, agents, groups, alerts and folders. With `false`, every workspace shows everything, unless you choose **Only this workspace's sessions** in its menu |
 | `workspaces.shared` | `[]` | What all workspaces still share: `"groups"`, `"recent_alerts"`, `"folders"`, `"search"` and `"table"` for the round table |
@@ -107,26 +107,26 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `fetch_by_itself` | `false` | Fetches from the remote automatically in the background. Also in the Git panel |
-| `language.trusted` | `{}` | The folders where you allowed or refused language servers |
-| `discord.agents` | `true` | With the Discord mod on, shows which agents are working. Change this and the nine settings below under the mod in **Customise** |
-| `discord.models` | `false` | Shows their models |
-| `discord.tokens` | `false` | Shows how many tokens you used today |
+| `fetch_by_itself` | `false` | Fetches from the remote automatically in the background (also configurable in the Git panel) |
+| `language.trusted` | `{}` | Folders where you allowed or denied language servers |
+| `discord.agents` | `true` | Shows active agents on Discord when the Discord mod is enabled. Configure this and the nine settings below under **Customise > Mods** |
+| `discord.models` | `false` | Shows active agent models |
+| `discord.tokens` | `false` | Shows today's token usage |
 | `discord.time` | `true` | Shows how long Lattice has been open |
-| `discord.pictures` | `true` | Shows Lattice's icon, with a mark while an agent works or waits for you |
-| `discord.link` | `true` | Adds a button that opens Lattice's page. Other people see it; it is hidden on your own profile |
-| `discord.folder` | `false` | Shows the name of the folder you have open |
-| `discord.branch` | `false` | Shows the branch of a session in that folder |
+| `discord.pictures` | `true` | Shows the Lattice icon with a status badge while an agent is working or waiting |
+| `discord.link` | `true` | Adds a link button to Lattice's page (visible to others, hidden on your own profile) |
+| `discord.folder` | `false` | Shows the open folder name |
+| `discord.branch` | `false` | Shows the Git branch of a session in that folder |
 | `discord.title` | `false` | Shows the title of the session that has worked the longest |
-| `discord.only_at_work` | `false` | Shows nothing while no agent works or waits for you |
-| `custom.off` | `[]` | What you turned off in **Customise** |
-| `custom.built_in_mods` | `[]` | The built-in mods you turned on |
-| `custom.duet_apart` | `true` | Set by Lattice: Duet has its own switch, separate from Slate's |
-| `custom.mods` | `{}` | Your own mods and the permissions you gave them |
-| `custom.rail` | `[]` | The order of the icons in the side bar |
-| `custom.areas` | `{}` | Where you moved panels: `"left"`, `"right"`, `"bottom"` or `"hidden"` |
-| `custom.ends` | `{}` | The icons you moved to the other end of the side bar: `"top"` or `"bottom"` |
-| `custom.shortcuts` | `{}` | The shortcuts you changed |
+| `discord.only_at_work` | `false` | Hides Discord status when no agent is working or waiting for you |
+| `custom.off` | `[]` | Features disabled in **Customise** |
+| `custom.built_in_mods` | `[]` | Built-in mods enabled in **Customise** |
+| `custom.duet_apart` | `true` | Managed by Lattice: keeps Duet's toggle separate from Slate's |
+| `custom.mods` | `{}` | Custom mods and their approved permissions |
+| `custom.rail` | `[]` | Icon order in the side bar |
+| `custom.areas` | `{}` | Panel positions: `"left"`, `"right"`, `"bottom"` or `"hidden"` |
+| `custom.ends` | `{}` | Side bar icons placed at the `"top"` or `"bottom"` |
+| `custom.shortcuts` | `{}` | Customised keyboard shortcuts |
 
 ## Shared with the other Graphite apps
 
