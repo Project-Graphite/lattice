@@ -287,6 +287,9 @@ pub(super) mod tests {
         fs::copy(std::env::var_os("ComSpec").unwrap(), bin.join("claude.exe")).unwrap();
         #[cfg(unix)]
         crate::files::install_program(&bin.join("claude"), "#!/bin/sh\necho '>'\nexec cat\n");
+        told.hub.update(told.cx, |hub, _| {
+            hub.installed = vec![crate::agents::Agent::Claude];
+        });
     }
 
     pub fn show_a_prompt(cx: &mut VisualTestContext, terminal: &Entity<Terminal>, draft: &str) {

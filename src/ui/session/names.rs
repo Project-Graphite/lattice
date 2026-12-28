@@ -304,6 +304,7 @@ mod tests {
     fn a_link_to_a_folder_is_read_however_it_is_written() {
         let folder = std::env::temp_dir();
         for (text, wanted) in [
+            #[cfg(windows)]
             (r"[a](C:\My work\.agents)", "[a](<C:/My work/.agents>)"),
             (r"See [a](~\.claude\).", "See [a](<~/.claude/>)."),
             ("[a](file:///C:/My work)", "[a](<file:///C:/My work>)"),
@@ -330,21 +331,23 @@ mod tests {
         let mut inside = crate::files::entries(&home).map(|entry| entry.path());
         let is_plain = |name: String| name.bytes().all(|one| one.is_ascii_alphanumeric());
         let known = inside.find(|path| path.is_dir() && is_plain(crate::files::name(path)));
-        let known = format!("~/{}", crate::files::name(&known.unwrap()));
         let far = home.display().to_string();
         let far_place = far.replace('\\', "/");
-        for (text, wanted) in [
-            (
-                format!("In {known}/."),
-                format!("In [{known}/](<{known}/>)."),
-            ),
-            (format!("`{known}`"), format!("[`{known}`](<{known}>)")),
-            (
-                format!("Not ~~{known}~~"),
-                format!("Not ~~[{known}](<{known}>)~~"),
-            ),
-            (format!("`{far}`"), format!("[`{far}`](<{far_place}>)")),
-        ] {
+        let mut cases = vec![(format!("`{far}`"), format!("[`{far}`](<{far_place}>)"))];
+        if let Some(known) = known.map(|path| format!("~/{}", crate::files::name(&path))) {
+            cases.extend([
+                (
+                    format!("In {known}/."),
+                    format!("In [{known}/](<{known}/>)."),
+                ),
+                (format!("`{known}`"), format!("[`{known}`](<{known}>)")),
+                (
+                    format!("Not ~~{known}~~"),
+                    format!("Not ~~[{known}](<{known}>)~~"),
+                ),
+            ]);
+        }
+        for (text, wanted) in cases {
             assert_eq!(linked(&text, &folder), Some(wanted), "{text}");
         }
         assert_eq!(linked("~/orchard-that-is-gone", &folder), None);

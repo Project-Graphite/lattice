@@ -338,6 +338,7 @@ mod tests {
         });
         let terminal = terminal_of(&mut told, &tab);
         let times = |terminal: &Terminal| terminal.last_lines(30).matches("Oil the hinge").count();
+        let once = if cfg!(windows) { 1 } else { 2 };
         let asks = "\x1b[?2004h\x1b[2J\x1b[H\u{2500}\u{2500}\u{2500}\r\n Trust this folder?\r\n\r\n \u{276f} No, exit\r\n   Yes, I trust it\r\n\r\n enter to confirm \u{b7} esc to cancel";
         told.until(|cx| {
             terminal.update(cx, |terminal, cx| terminal.feed(asks.as_bytes(), cx));
@@ -351,7 +352,7 @@ mod tests {
         );
         tab.read_with(told.cx, |tab, _| assert!(tab.reading && tab.is_coming_up()));
         show_a_prompt(told.cx, &terminal, "");
-        told.until(|cx| terminal.read_with(cx, |terminal, _| times(terminal) == 1));
+        told.until(|cx| terminal.read_with(cx, |terminal, _| times(terminal) == once));
         tab.read_with(told.cx, |tab, _| {
             assert!(!tab.is_coming_up());
             assert_eq!(tab.said().said(), ["Oil the hinge"]);
@@ -362,7 +363,7 @@ mod tests {
         }
         assert_eq!(
             terminal.read_with(told.cx, |terminal, _| times(terminal)),
-            1
+            once
         );
         end(told, tab, terminal);
     }
