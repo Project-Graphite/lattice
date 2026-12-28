@@ -621,6 +621,12 @@ impl Workspace {
             _ => None,
         };
         let (plus_row, plus_x) = strip.place(count);
+        let plus = Self::lands(div(), cx);
+        let plus = if pane == self.editor_pane() {
+            self.pointed_at("new-tab", plus, cx)
+        } else {
+            plus
+        };
         let tabs = (0..count)
             .map(|at| {
                 self.tab(pane, at, strip, moves, window, cx)
@@ -653,8 +659,7 @@ impl Workspace {
             }))
             .children(tabs)
             .child(
-                Self::lands(div(), cx)
-                    .absolute()
+                plus.absolute()
                     .occlude()
                     .left(glide(
                         ("plus-x", (pane << 1) + plus_row as u64),
@@ -812,7 +817,7 @@ impl Workspace {
     pub(super) fn overview_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let ink = ink(cx);
         let home = self.active().is_none();
-        Self::lands(div(), cx)
+        self.pointed_at("overview", Self::lands(div(), cx), cx)
             .id("overview")
             .pressable("Overview", ink)
             .w_full()

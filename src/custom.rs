@@ -226,6 +226,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowPreferences", "Settings", &[]),
     shortcut("lattice::ShowCustomise", "Customise", &[]),
     shortcut("lattice::SetUpAgents", "Set up your agents", &[]),
+    shortcut("lattice::TakeTour", "Take the tour", &[]),
     shortcut(
         "lattice::SwitchWorkspace",
         "Switch or arrange workspaces",

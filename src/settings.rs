@@ -828,6 +828,7 @@ pub struct State {
     pub mod_texts: Vec<KeptText>,
     pub left_unconnected: BTreeSet<String>,
     pub welcomed: Option<bool>,
+    pub toured: Option<bool>,
 }
 
 pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {

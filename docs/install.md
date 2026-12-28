@@ -43,6 +43,9 @@ folder and start your first session. When everything is ready already, the windo
 itself. After that you find it under **Settings > Agents > Set up**, or as **Set up your agents** in the command
 palette.
 
+Then a short tour points at the main parts of the window, in five steps at most. You can keep working while it is open.
+**Skip** ends it, and it doesn't come back by itself. To see it again, press `Ctrl+K` and choose **Take the tour**.
+
 If you use Claude Code or Codex only through its extension in VS Code, VS Code Insiders, Cursor, Windsurf or
 Antigravity, there is nothing to install: Lattice uses the program inside the newest version of that extension. One you
 installed yourself comes first. In WSL the agent has to be installed in the distribution itself.
