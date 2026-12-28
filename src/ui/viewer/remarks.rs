@@ -21,7 +21,7 @@ impl Remarking for FileTab {
     fn collect(&mut self, remark: Entity<Remark>, cx: &mut Context<Self>) {
         let session = match &remark.read(cx).at {
             At::Lines { lines, .. } => self.changed_by(*lines),
-            At::Plan => None,
+            At::Plan | At::Board(_) => None,
         };
         self.hub.open(Open::Remark { remark, session }, cx);
     }

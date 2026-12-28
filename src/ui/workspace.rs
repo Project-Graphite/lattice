@@ -139,6 +139,7 @@ actions!(
         CallSession,
         CopySession,
         TurnSession,
+        ShowBoard,
         ChooseFolder,
         NewSession,
         NewTerminal,
@@ -327,7 +328,7 @@ impl Choice {
 type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
 
-const DEEDS: [(&dyn Action, Deed); 51] = [
+const DEEDS: [(&dyn Action, Deed); 52] = [
     (&NewSession, Workspace::show_launcher),
     (&NewWebTab, Workspace::open_home_page),
     (&SetUpAgents, Workspace::set_up_agents),
@@ -418,6 +419,11 @@ const DEEDS: [(&dyn Action, Deed); 51] = [
     (&TurnSession, |this, window, cx| {
         if let Some(View::Session(view)) = this.active_view() {
             view.update(cx, |view, cx| view.turn(window, cx));
+        }
+    }),
+    (&ShowBoard, |this, window, cx| {
+        if let Some(View::Session(view)) = this.active_view() {
+            view.update(cx, |view, cx| view.go_to_board(window, cx));
         }
     }),
     (&AskAside, |this, window, cx| {
@@ -1621,6 +1627,7 @@ impl Workspace {
                     let folder = view.read(cx).cwd.clone();
                     this.insert_code(code, folder, window, cx);
                 }
+                SessionEvent::Menu(at, menu) => this.show_menu(*at, menu.clone(), window, cx),
                 SessionEvent::LooksAround => {
                     let around = this.around(view, cx);
                     view.update(cx, |view, cx| view.look_around(around, cx));
@@ -3262,6 +3269,11 @@ impl Workspace {
                     "Switch between the conversation and its terminal",
                     Box::new(TurnSession),
                 );
+                let board: (IconName, _, Box<dyn Action>) = (
+                    IconName::SquareKanban,
+                    "Go to the board",
+                    Box::new(ShowBoard),
+                );
                 let copy: (IconName, _, Box<dyn Action>) =
                     (IconName::GitFork, "Copy session", Box::new(CopySession));
                 let aside: (IconName, _, Box<dyn Action>) = (
@@ -3278,6 +3290,7 @@ impl Workspace {
                     .iter()
                     .flat_map(|terminal| terminal.read(cx).palette_commands())
                     .chain(view.turns().then_some(turn))
+                    .chain(view.has_board().then_some(board))
                     .chain(call)
                     .chain(can_copy.then_some(copy))
                     .chain(view.can_ask_aside(cx).then_some(aside))

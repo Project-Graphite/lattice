@@ -464,6 +464,11 @@ impl Composer {
         });
     }
 
+    pub fn take_remarks(&mut self) -> Vec<Entity<Remark>> {
+        let remarks = std::mem::take(&mut self.remarks).into_iter();
+        remarks.map(|(remark, _)| remark).collect()
+    }
+
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pictures.clear();
         self.pieces.clear();

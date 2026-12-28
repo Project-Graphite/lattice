@@ -229,6 +229,12 @@ fn board(program: &Path, root: &Path, branch: Option<&str>) -> Read {
     }))
 }
 
+pub fn address(program: &Path, root: &Path, number: u64) -> Option<String> {
+    let args = ["pr", "view", &number.to_string(), "--json", "url"];
+    let read = asked(program, root, &args)?.ok()?;
+    read["url"].as_str().map(str::to_owned)
+}
+
 pub fn checks(program: &Path, root: &Path, number: u64) -> Option<Vec<Check>> {
     let number = number.to_string();
     let args = ["pr", "view", &number, "--json", "statusCheckRollup"];
@@ -374,6 +380,25 @@ mod tests {
             program,
             &format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{script}\n"),
         );
+    }
+
+    #[test]
+    fn a_pull_request_has_an_address_when_it_can_be_found() {
+        let (base, root, program) = repository("address");
+        fs::write(base.join("view.json"), r#"{"url":"u7"}"#).unwrap();
+        fake(
+            &program,
+            &["type \"%~dp0view.json\""],
+            r#"cat "$here/view.json""#,
+        );
+        assert_eq!(address(&program, &root, 7).as_deref(), Some("u7"));
+        fake(
+            &program,
+            &["echo no pull requests found 1>&2", "exit /b 1"],
+            "echo no pull requests found >&2; exit 1",
+        );
+        assert_eq!(address(&program, &root, 7), None);
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

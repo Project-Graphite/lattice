@@ -1011,7 +1011,7 @@ mod tests {
 
     #[test]
     fn a_key_is_never_written_into_the_file_a_project_shares() {
-        let place = place("shared");
+        let place = place("shared-keys");
         for key in [
             "plum",
             "plum${GATE}",

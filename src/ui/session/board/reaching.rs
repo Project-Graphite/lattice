@@ -1,0 +1,233 @@
+use super::{BoardView, copying};
+use crate::board::Spot;
+use crate::gh;
+use crate::ui::Open;
+use crate::ui::parts::{HubExt, afterwards, entry, spawn_then};
+use crate::ui::session::{SessionEvent, SessionTab};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::*;
+
+fn copies(label: &'static str, text: String) -> PopupMenuItem {
+    PopupMenuItem::new(label)
+        .icon(crate::ui::icon(IconName::Copy, 14.))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        })
+}
+
+pub(super) fn turns_all(is_folded: bool) -> (IconName, &'static str) {
+    if is_folded {
+        (IconName::ListChevronsUpDown, "Expand all")
+    } else {
+        (IconName::ListChevronsDownUp, "Collapse all")
+    }
+}
+
+impl BoardView {
+    pub(super) fn offer(
+        &self,
+        spot: Option<&Spot>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity();
+        let board = &self.kept.board;
+        let card = spot.and_then(|spot| board.card(spot));
+        let follows = card.and_then(|card| card.follows.as_ref());
+        let sections = board.sections();
+        let folds = |spot: &&Spot| {
+            let mut sections = sections.iter();
+            sections.any(|section| section.spot == **spot && section.can_fold())
+        };
+        let mut items = Vec::new();
+        if let Some(noted) = spot.cloned() {
+            let write = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.note_on(&noted, window, cx);
+            };
+            let glyph = IconName::MessageSquareText;
+            items.push(afterwards(&this, "Write a note", glyph, write));
+        }
+        items.extend(card.map(|card| copies("Copy card", copying::card(card))));
+        if let Some(id) = follows.and_then(|follows| follows.terminal) {
+            let show = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                this.tab
+                    .update(cx, |tab, cx| tab.open_from_board(&format!("tab:{id}"), cx))
+                    .ok();
+            };
+            let glyph = IconName::SquareTerminal;
+            items.push(entry(&this, "Show the terminal", glyph, show));
+        }
+        if let Some(number) = follows.and_then(|follows| follows.pull) {
+            let label = format!("Open pull request #{number}");
+            let open = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                this.open_pull(number, cx);
+            };
+            items.push(entry(&this, label, IconName::GitPullRequest, open));
+        }
+        if let Some(spot) = spot.filter(folds).cloned() {
+            let (glyph, label) = match self.kept.fold_of(&spot) {
+                Some(_) => (IconName::ChevronDown, "Expand"),
+                None => (IconName::ChevronRight, "Collapse"),
+            };
+            let turn = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                this.turn(&spot, cx);
+            };
+            items.push(entry(&this, label, glyph, turn));
+        }
+        let all = self.can_fold().then(|| {
+            let (glyph, label) = turns_all(self.kept.is_folded());
+            entry(&this, label, glyph, |this, _, cx| this.turn_all(cx))
+        });
+        let whole = copies("Copy board", copying::board(board));
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            let menu = match items.is_empty() {
+                true => menu,
+                false => items.into_iter().fold(menu, PopupMenu::item).separator(),
+            };
+            all.into_iter().chain([whole]).fold(menu, PopupMenu::item)
+        });
+        self.tab
+            .update(cx, |_, cx| cx.emit(SessionEvent::Menu(at, menu)))
+            .ok();
+    }
+
+    fn open_pull(&self, number: u64, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab.upgrade() else {
+            return;
+        };
+        let tab = tab.read(cx);
+        let (hub, folder) = (tab.hub.clone(), tab.cwd.clone());
+        let looking = async move { gh::address(&gh::program(), &folder?, number) };
+        spawn_then(cx, looking, move |_, address, cx| match address {
+            Some(address) => hub.open(Open::Web(address), cx),
+            None => hub.fail(format!("Couldn't find pull request #{number}"), cx),
+        })
+        .detach();
+    }
+
+    pub(super) fn spots(&self) -> Vec<Spot> {
+        let sections = self.kept.board.sections();
+        let spots = sections.iter().flat_map(|section| {
+            let is_folded = self.kept.fold_of(&section.spot).is_some();
+            let cards = if is_folded {
+                Vec::new()
+            } else {
+                section.spots()
+            };
+            [section.spot.clone()].into_iter().chain(cards)
+        });
+        spots.collect()
+    }
+
+    fn choose(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        if let Some(place) = self.places.borrow().get(&spot) {
+            let (area, offset) = (self.scroll.bounds(), self.scroll.offset());
+            let above = area.top() - (place.top() + offset.y);
+            let below = place.bottom() + offset.y - area.bottom();
+            let by = if above > px(0.) {
+                above + px(8.)
+            } else {
+                -(below + px(8.)).max(px(0.))
+            };
+            if above > px(0.) || below > px(0.) {
+                self.scroll.set_offset(point(offset.x, offset.y + by));
+            }
+        }
+        self.chosen = Some(spot);
+        cx.notify();
+    }
+
+    fn reach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let spots = self.spots();
+        let known = self.chosen.take().filter(|chosen| spots.contains(chosen));
+        if let Some(spot) = known.or_else(|| spots.into_iter().next()) {
+            self.choose(spot, cx);
+        }
+    }
+
+    pub(super) fn note_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus.is_focused(window)
+            && let Some(chosen) = self.chosen.clone()
+        {
+            self.note_on(&chosen, window, cx);
+        }
+    }
+
+    pub(super) fn pressed(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let Keystroke { key, modifiers, .. } = &event.keystroke;
+        let asks = key == "menu" || key == "f10" && modifiers.shift;
+        if modifiers.modified() && !asks {
+            return;
+        }
+        let spots = self.spots();
+        let chosen = self.chosen.clone();
+        let at = chosen.as_ref();
+        let at = at.and_then(|chosen| spots.iter().position(|spot| spot == chosen));
+        let last = spots.len().saturating_sub(1);
+        let to = match key.as_str() {
+            "down" => at.map_or(0, |at| (at + 1).min(last)),
+            "up" => at.map_or(0, |at| at.saturating_sub(1)),
+            "home" => 0,
+            "end" => last,
+            _ => {
+                let Some(chosen) = chosen else { return };
+                match key.as_str() {
+                    "left" if chosen.card.is_some() => self.choose(chosen.section(), cx),
+                    "left" if self.kept.fold_of(&chosen).is_none() => self.turn(&chosen, cx),
+                    "right" if self.kept.fold_of(&chosen).is_some() => self.turn(&chosen, cx),
+                    "left" | "right" => {}
+                    "enter" | "space" if chosen.card.is_some() => self.turn_note(&chosen, cx),
+                    "enter" | "space" => self.turn(&chosen, cx),
+                    "escape" => {
+                        self.chosen = None;
+                        self.tab.update(cx, |tab, cx| tab.focus(window, cx)).ok();
+                    }
+                    _ if asks => {
+                        let place = self.places.borrow().get(&chosen).copied();
+                        let below = place.unwrap_or_default().bottom_left();
+                        let at = below + self.scroll.offset();
+                        self.offer(Some(&chosen), at, window, cx);
+                    }
+                    _ => return,
+                }
+                return cx.stop_propagation();
+            }
+        };
+        if let Some(spot) = spots.into_iter().nth(to) {
+            self.choose(spot, cx);
+        }
+        cx.stop_propagation();
+    }
+}
+
+impl SessionTab {
+    pub fn has_board(&self) -> bool {
+        self.board.is_some()
+    }
+
+    pub fn go_to_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(board) = self.board.clone() else {
+            return self.hub.say("This session has no board", cx);
+        };
+        let shown = board.read(cx);
+        let is_in_use = shown.chosen.is_some() || self.remarks.writing().is_some();
+        if is_in_use && shown.focus.contains_focused(window, cx) {
+            return self.focus(window, cx);
+        }
+        if shown.kept.is_closed {
+            self.turn_board(cx);
+        }
+        board.update(cx, |board, cx| board.reach(window, cx));
+    }
+}
