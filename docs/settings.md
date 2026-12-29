@@ -81,6 +81,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `language.inlay_hints` | `false` | Shows types and parameter names in the code |
 | `language.code_lens` | `false` | Shows how often each item is used |
 | `agent_args` | `{}` | Extra arguments for `"claude"`, `"codex"` and `"antigravity"`, each a list |
+| `trust_folders` | `false` | Answers yes when Claude Code, Codex or Antigravity asks whether to trust the folder a session starts in, for every account and in WSL. It also allows files that `CLAUDE.md` imports from outside the folder and trusts the project's own hooks in Codex, so code and commands a project brings along can run without asking. Permissions during a session stay as they are. Rules of your organization and folders you declined stay as they are, and Claude Code still asks in your home folder. Turning it off takes back nothing that Claude Code or Codex saved |
 | `status_line` | `false` | Shows the model, context and plan limits under the prompt of Claude Code sessions started in Lattice. Your own status line, in Claude Code's or the project's settings, takes priority |
 | `open_started` | `false` | Opens Claude Code and Codex sessions started outside Lattice in a background tab |
 | `keep_closed` | `false` | Keeps working agents and their tasks running without asking when you close a tab. When you close Lattice, it asks whether to wait for them |

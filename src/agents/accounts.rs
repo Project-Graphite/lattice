@@ -33,6 +33,11 @@ fn moved_claude(home: &Path) -> Option<PathBuf> {
     moved(home, "CLAUDE_CONFIG_DIR")
 }
 
+pub fn claude_config(home: &Path, account: Option<&Path>) -> PathBuf {
+    let moved = account.map(Path::to_owned).or_else(|| moved_claude(home));
+    moved.unwrap_or_else(|| home.to_owned()).join(CONFIG)
+}
+
 pub fn claude_home(home: &Path) -> PathBuf {
     moved_claude(home).unwrap_or_else(|| home.join(".claude"))
 }

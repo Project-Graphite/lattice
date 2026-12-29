@@ -160,6 +160,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 
 - **Usage.** See tokens by day, agent and model, remaining plan limits, extra usage spending on a Claude plan, and how long agents worked or waited for you.
 - **Agent setup.** Open an agent under **Settings > Agents** for its connection, extra arguments, MCP servers, plugins, skills, hooks, permissions, instructions, sandbox and account, for you and for a project. Turn items on or off, add or remove them, or open the file behind them.
+- **Trusted folders.** Agents ask once per folder whether to trust it. If you only work in projects you know, turn on **Trust folders automatically** under **Settings > Agents**. Code and commands a project brings along, such as its hooks, can then run without asking.
 - **Secrets stay hidden.** Lattice shows key names, never their values. Viewing the list never starts any servers or hooks.
 - **Settings.** Search all settings in your own words. In a wide window, the sections of Settings and Customise stand side by side in two or three columns. Less common options are in the [settings file](settings.md).
 

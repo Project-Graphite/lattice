@@ -8,7 +8,7 @@ use crate::system::{self, Quietly};
 use drive::Drive;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +27,24 @@ const ANSWER: Duration = Duration::from_secs(10);
 const STARTED: usize = 19;
 const PROGRAMS: &str = "wsl";
 const SHARES: [&str; 2] = ["wsl.localhost", "wsl$"];
+const SWAP: &str = r#"
+set -eu
+file=$(readlink -f "$1")
+lock="$file.lock"
+new="$file.$$.lattice-save"
+tries=0
+until mkdir "$lock" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 40 ]
+    sleep 0.05
+done
+trap 'rm -f "$new"; rmdir "$lock"' EXIT
+cp -p "$file" "$new"
+head -c "$2" | cmp -s - "$file"
+cat > "$new"
+[ "$(wc -c < "$new")" -eq "$3" ]
+mv -f "$new" "$file"
+"#;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Distro {
@@ -312,6 +330,17 @@ pub fn command(distro: &str, inside: &str) -> Command {
     command
 }
 
+pub fn swap(distro: &str, file: &str, from: &[u8], to: &[u8]) -> Result<(), String> {
+    let mut swap = command(distro, "/");
+    let [before, after] = [from, to].map(|bytes| bytes.len().to_string());
+    swap.args(["sh", "-c", SWAP, "sh", file, &before, &after]);
+    match answer_to(swap, Some([from, to].concat())) {
+        Ok(Some((true, _))) => Ok(()),
+        Ok(_) => Err(format!("{file} in {distro} was not changed")),
+        Err(problem) => Err(problem.to_string()),
+    }
+}
+
 pub fn readable(database: &Path) -> PathBuf {
     let (Some(_), Some(copies), Some(name)) = (split(database), COPIES.get(), database.file_name())
     else {
@@ -344,14 +373,28 @@ pub fn readable(database: &Path) -> PathBuf {
     copy
 }
 
-fn answer(mut command: Command) -> std::io::Result<Option<(bool, String)>> {
+fn answer(command: Command) -> std::io::Result<Option<(bool, String)>> {
+    answer_to(command, None)
+}
+
+fn answer_to(
+    mut command: Command,
+    said: Option<Vec<u8>>,
+) -> std::io::Result<Option<(bool, String)>> {
     let mut child = command
         .env("WSL_UTF8", "1")
-        .stdin(Stdio::null())
+        .stdin(if said.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .quietly()
         .spawn()?;
+    if let Some((mut input, said)) = child.stdin.take().zip(said) {
+        thread::spawn(move || input.write_all(&said));
+    }
     let asked = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -659,6 +702,32 @@ mod tests {
         assert_eq!(labelled("Ubuntu", "/home/me", home), "Ubuntu: ~");
         assert_eq!(labelled("Ubuntu", "/home/meg", home), "Ubuntu: /home/meg");
         assert_eq!(labelled("Ubuntu", "/", None), "Ubuntu");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_swapped_whole_only_while_it_holds_what_is_expected() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("lattice-wsl-swap-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("a.json");
+        fs::write(&file, "plum").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        let swap = |from: &str, to: &str| {
+            let mut swap = Command::new("sh");
+            swap.args(["-c", SWAP, "sh"]).arg(&file);
+            swap.args([from, to].map(|text| text.len().to_string()));
+            let said = [from, to].concat().into_bytes();
+            matches!(answer_to(swap, Some(said)), Ok(Some((true, _))))
+        };
+        assert!(!swap("pear", "apple"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "plum");
+        assert!(swap("plum", "plums and pears"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "plums and pears");
+        let mode = fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

@@ -5,6 +5,7 @@ use crate::settings::Settings;
 use crate::status_line;
 use crate::system::{self, Quietly};
 use crate::terminal::Launch;
+use crate::trusting;
 use crate::wsl::{self, drive};
 use std::env::consts::{ARCH, EXE_SUFFIX, OS};
 use std::path::{Path, PathBuf};
@@ -94,6 +95,11 @@ fn launch(
     settings: &Settings,
     home: &Path,
 ) -> Result<Launch, String> {
+    let trusts = settings.trust_folders;
+    let cwd = cwd.map(|cwd| match agent {
+        Agent::Claude => trusting::in_claude(cwd, account, trusts, home),
+        _ => cwd,
+    });
     let inside = cwd.as_deref().and_then(wsl::split);
     let bundled = agent == Agent::Codex
         && inside.is_none()
@@ -117,7 +123,13 @@ fn launch(
         .chain(status_line.into_iter().flatten())
         .chain(given.iter().cloned())
         .collect();
-    Ok(with_account(call(agent, args, cwd, home)?, account))
+    let mut launch = with_account(call(agent, args, cwd.clone(), home)?, account);
+    if let Some(cwd) = cwd.filter(|_| trusts) {
+        let is_script = launch.program == "cmd.exe";
+        let trusted = trusting::args(agent, &cwd, is_script, given, home);
+        launch.args.extend(trusted);
+    }
+    Ok(launch)
 }
 
 fn with_account(mut launch: Launch, account: Option<&Path>) -> Launch {
@@ -287,7 +299,15 @@ pub fn serve(
             .chain(served_args(given.map(Vec::as_slice).unwrap_or_default()))
             .collect(),
     };
-    started_beside(session, args, home)
+    let mut launch = started_beside(session, args, home)?;
+    let is_script = launch.program == "cmd.exe";
+    if let Some(cwd) = session.cwd.as_ref().filter(|_| settings.trust_folders)
+        && session.agent == Agent::Codex
+    {
+        let trusted = trusting::args(session.agent, cwd, is_script, &[], home);
+        launch.args.extend(trusted);
+    }
+    Ok(launch)
 }
 
 pub fn powershell_quoted(text: &str) -> String {

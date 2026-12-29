@@ -1,7 +1,7 @@
 mod antigravity;
 mod claude;
 mod codex;
-mod commented;
+pub mod commented;
 mod hidden;
 
 use crate::agents::{Agent, launch};
@@ -11,6 +11,7 @@ use crate::lsp::process::{Running, start_command, start_tree};
 use crate::terminal::Launch;
 use crate::ui::arguments;
 use crate::wsl;
+pub use claude::main_checkout;
 use hidden::{hidden, hidden_in, site};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -319,7 +320,7 @@ fn instructions(files: impl IntoIterator<Item = (PathBuf, &'static str)>) -> Vec
     rows
 }
 
-fn above(folder: &Path) -> Vec<&Path> {
+pub fn above(folder: &Path) -> Vec<&Path> {
     let root = folder
         .ancestors()
         .position(|folder| folder.join(".git").exists());
@@ -426,7 +427,7 @@ impl Talk {
     }
 }
 
-fn is_safe_for_cmd(arg: &str) -> bool {
+pub fn is_safe_for_cmd(arg: &str) -> bool {
     !arg.contains(['&', '|', '<', '>', '^', '%', '!', '"', '\r', '\n'])
 }
 
@@ -438,6 +439,16 @@ pub fn trust_in_codex(home: &Path, helper: &Path) -> Result<(), String> {
         home: home.to_owned(),
     };
     codex::trust(&place, helper)
+}
+
+pub fn trust_project_in_codex(home: &Path, folder: &Path, args: &[String]) -> Result<(), String> {
+    let place = Place {
+        agent: Agent::Codex,
+        folder: folder.to_owned(),
+        account: None,
+        home: home.to_owned(),
+    };
+    codex::trust_project(&place, args)
 }
 
 impl Place {

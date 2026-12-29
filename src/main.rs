@@ -82,6 +82,7 @@ mod tools;
 #[cfg_attr(target_os = "linux", path = "linux/tray.rs")]
 mod tray;
 mod tray_menu;
+mod trusting;
 mod ui;
 mod updates;
 mod versions;
