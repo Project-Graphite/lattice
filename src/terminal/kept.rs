@@ -1,8 +1,10 @@
 use super::element::indexed_color;
 use super::{
-    Back, FIRST_SIZE, Launch, Listener, Terminal, TerminalEvent, listener, run, screen, tags,
+    Back, FIRST_SIZE, Launch, Listener, TabNote, Terminal, TerminalEvent, listener, run, screen,
+    tags,
 };
-use crate::keeper::{Keeper, Line, Look, News, Size, Start};
+use crate::agents::launch::image_paste;
+use crate::keeper::{Held, Keeper, Line, Listed, Look, News, Size, Start};
 use crate::mailbox::{Mailbox, locked};
 use crate::screen::resize;
 use crate::scripts::Script;
@@ -25,6 +27,7 @@ use std::time::{Duration, Instant};
 
 const NOTE_VERSION: u32 = 1;
 const MOST_NOTED: usize = 60 * 1024;
+const ARRIVES_WITHIN: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,6 +44,7 @@ struct Note {
     drafted: bool,
     commands: VecDeque<String>,
     folder: Option<PathBuf>,
+    tab: TabNote,
 }
 
 impl Note {
@@ -61,7 +65,11 @@ impl Note {
             args: self.args.clone(),
             cwd: self.cwd.clone(),
             env: HashMap::from_iter(tag.map(|tag| (tags::NAME.to_owned(), tag))),
-            image_paste: if self.script.is_none() { b"\x16" } else { b"" },
+            image_paste: match (&self.script, self.tab.agent) {
+                (Some(_), _) => b"",
+                (None, Some(agent)) => image_paste(agent),
+                (None, None) => b"\x16",
+            },
         }
     }
 }
@@ -211,11 +219,13 @@ pub fn left_behind(keeper: &Keeper) -> Vec<Back> {
         match keeper.list() {
             Ok(listed) => {
                 let backs = listed.into_iter().map(|kept| {
-                    let note = serde_json::from_str::<Note>(&kept.note).unwrap_or_default();
+                    let note = note_of(&kept);
                     Back {
                         id: kept.id,
+                        launch: note.launch(),
                         cwd: note.folder.or(note.cwd),
                         script: note.script,
+                        tab: note.tab,
                     }
                 });
                 return backs.collect();
@@ -226,11 +236,41 @@ pub fn left_behind(keeper: &Keeper) -> Vec<Back> {
     }
 }
 
+fn note_of(kept: &Listed) -> Note {
+    serde_json::from_str(&kept.note).unwrap_or_default()
+}
+
+pub fn holds(keeper: &Keeper, session: &str) -> io::Result<bool> {
+    match keeper.held() {
+        Held::Nothing => Ok(false),
+        Held::NoAnswer => Err(io::ErrorKind::TimedOut.into()),
+        Held::Terminals(listed) => Ok(listed.iter().any(|kept| {
+            kept.ended.is_none() && note_of(kept).tab.session.as_deref() == Some(session)
+        })),
+    }
+}
+
+pub fn has_arrived(keeper: &Keeper, id: &str, key: &str) -> bool {
+    let asked = Instant::now();
+    loop {
+        let listed = keeper.list().unwrap_or_default();
+        let kept = listed.iter().find(|kept| kept.id == id);
+        if kept.is_some_and(|kept| kept.note.contains(key)) {
+            return true;
+        }
+        if asked.elapsed() > ARRIVES_WITHIN {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 impl Terminal {
     pub fn open_kept(
         keeper: &Keeper,
         launch: Launch,
         script: Option<Script>,
+        tab: TabNote,
         settings: &Settings,
         cx: &mut App,
     ) -> io::Result<Entity<Self>> {
@@ -245,6 +285,7 @@ impl Terminal {
             args: launch.args.clone(),
             cwd: launch.cwd.clone(),
             tag: launch.env.get(tags::NAME).cloned(),
+            tab,
             ..Note::default()
         };
         let given = launch.environment();
@@ -273,12 +314,15 @@ impl Terminal {
 
     pub fn come_back(
         keeper: &Keeper,
-        id: String,
+        back: Back,
         settings: &Settings,
         cx: &mut App,
     ) -> Entity<Self> {
-        let unknown = (Launch::default(), Note::default());
-        Self::follow_keeper(keeper, id, None, unknown, settings, cx)
+        let noted = Note {
+            tab: back.tab,
+            ..Note::default()
+        };
+        Self::follow_keeper(keeper, back.id, None, (back.launch, noted), settings, cx)
     }
 
     fn follow_keeper(
@@ -426,7 +470,19 @@ impl Terminal {
         self.commands.clone_from(&note.commands);
         self.folder.clone_from(&note.folder);
         if let Some(kept) = &mut self.kept {
-            kept.noted = note;
+            let known = std::mem::replace(&mut kept.noted, note).tab;
+            if known != TabNote::default() {
+                self.know(known);
+            }
+        }
+    }
+
+    pub fn know(&mut self, tab: TabNote) {
+        if let Some(kept) = self.kept.as_mut().filter(|kept| kept.noted.tab != tab) {
+            kept.noted.tab = tab;
+            if kept.is_new || kept.has_screen {
+                kept.line.note(kept.noted.text());
+            }
         }
     }
 
@@ -521,7 +577,15 @@ mod tests {
         });
         let settings = Settings::default();
         let first = cx.update(|cx| {
-            Terminal::open_kept(&home.keeper, shell(&home), None, &settings, cx).unwrap()
+            Terminal::open_kept(
+                &home.keeper,
+                shell(&home),
+                None,
+                TabNote::default(),
+                &settings,
+                cx,
+            )
+            .unwrap()
         });
         first.read_with(cx, |first, _| first.write(b"echo ear^ly\r".as_slice()));
         shows(&first, "early", cx);
@@ -538,7 +602,9 @@ mod tests {
             .unwrap()
             .let_go();
         drop(first);
-        let second = cx.update(|cx| Terminal::come_back(&home.keeper, id.clone(), &settings, cx));
+        let back = left_behind(&home.keeper).remove(0);
+        assert_eq!(back.id, id);
+        let second = cx.update(|cx| Terminal::come_back(&home.keeper, back, &settings, cx));
         shows(&second, "early", cx);
         second.read_with(cx, |second, _| {
             assert_eq!(second.pid, pid);
@@ -565,7 +631,8 @@ mod tests {
         });
         let terminal = cx.update(|cx| {
             let settings = Settings::default();
-            Terminal::open_kept(&home.keeper, shell(&home), None, &settings, cx).unwrap()
+            let tab = TabNote::default();
+            Terminal::open_kept(&home.keeper, shell(&home), None, tab, &settings, cx).unwrap()
         });
         terminal.read_with(cx, |terminal, _| {
             assert!(terminal.kept_id().is_some());

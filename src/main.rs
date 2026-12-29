@@ -401,6 +401,7 @@ fn main() {
     frame::prepare(settings.zoom);
     let keeper = keeper::Keeper::here(&paths.data);
     let known = keeper.clone();
+    let behind = known.clone().map(terminal::look_behind);
     frame::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
@@ -415,6 +416,7 @@ fn main() {
             let hub = cx.new(|cx| Hub::new(paths, settings, state, background, plain, cx));
             hub.update(cx, |hub, cx| {
                 hub.keeper = known;
+                hub.know_behind(behind);
                 hub.follow_shared_mods(cx);
             });
             let open = hub.downgrade();

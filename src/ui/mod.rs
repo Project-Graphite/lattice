@@ -361,6 +361,8 @@ pub struct Hub {
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
     pub keeper: Option<Keeper>,
+    pub awaits_keeper: bool,
+    pub behind: HashMap<String, Back>,
     pub kept: HashSet<String>,
     pub terminals: HashMap<String, WeakEntity<Terminal>>,
     pub tabs: HashMap<String, WeakEntity<session::SessionTab>>,
@@ -529,6 +531,8 @@ impl Hub {
             host,
             claimed: HashSet::new(),
             keeper: None,
+            awaits_keeper: false,
+            behind: HashMap::new(),
             kept: HashSet::new(),
             terminals: HashMap::new(),
             tabs: HashMap::new(),
@@ -1035,6 +1039,13 @@ impl Hub {
 
     fn has_unsaved_files(&self) -> bool {
         self.settings.editor.save_before_claude && !self.unsaved.is_empty()
+    }
+
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        self.screens.leaving = true;
+        if self._keeping_drafts.take().is_some() {
+            self.save_state(cx);
+        }
     }
 
     fn keep_draft(&mut self, id: &str, text: String, cx: &mut Context<Self>) {

@@ -1,5 +1,6 @@
 mod client;
 mod pipe;
+mod proof;
 mod serve;
 mod start;
 mod terminal;
@@ -8,8 +9,9 @@ pub mod tests;
 mod wire;
 
 pub use client::{Keeper, Line, News, pid};
+pub use proof::{Held, Program};
 pub use start::{HELPER, KEEPER};
-pub use wire::{Look, Size, Start};
+pub use wire::{Listed, Look, Size, Start};
 
 use start::Place;
 use std::ffi::OsString;

@@ -1132,6 +1132,15 @@ pub(super) mod tests {
             state: State,
             cx: &mut TestAppContext,
         ) -> (Entity<Workspace>, VisualTestContext) {
+            self.open_after(|_| (), state, cx)
+        }
+
+        pub fn open_after(
+            &self,
+            prepare: impl FnOnce(&mut Hub),
+            state: State,
+            cx: &mut TestAppContext,
+        ) -> (Entity<Workspace>, VisualTestContext) {
             let mut workspace = None;
             let paths = self.paths.clone();
             let (_, window) = cx.add_window_view(|window, cx| {
@@ -1148,6 +1157,7 @@ pub(super) mod tests {
                         cx,
                     )
                 });
+                hub.update(cx, |hub, _| prepare(hub));
                 let view = cx.new(|cx| Workspace::new(hub, window, cx));
                 workspace = Some(view.clone());
                 Root::new(view, window, cx)

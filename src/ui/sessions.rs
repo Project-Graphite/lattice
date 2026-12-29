@@ -33,6 +33,7 @@ use crate::settings::State;
 use crate::standing::{Mark, Standing};
 use crate::terminal::Launch;
 use crate::theme::ink;
+use crate::ui::parts::after;
 use crate::ui::scroll::Scrolls;
 use crate::wsl;
 use beacon_core::Request;
@@ -88,6 +89,19 @@ impl Hub {
         if let Some(told) = launch::leave_deleted_folder(launch, agent, &self.paths.home) {
             self.say(told, cx);
         }
+    }
+
+    fn once_over(
+        &self,
+        id: &str,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        after(self.may_still_run(id, cx), cx, |hub, why, cx| match why {
+            Some(why) => hub.fail(why.told(), cx),
+            None => then(hub, cx),
+        })
+        .detach();
     }
 
     pub(super) fn open_in_windows_terminal(
@@ -1014,13 +1028,16 @@ impl SessionsPanel {
                     "Open in Windows Terminal",
                     IconName::SquareTerminal,
                     move |hub, _, cx| {
-                        let launch = launch::resume(&record, &hub.settings, &hub.paths.home);
-                        let launch = launch.map(|mut launch| {
-                            hub.give_name(&record.id, &mut launch);
-                            hub.leave_deleted_folder(&mut launch, record.agent, cx);
-                            launch
+                        let (record, wt) = (record.clone(), wt.clone());
+                        hub.once_over(&record.id.clone(), cx, move |hub, cx| {
+                            let launch = launch::resume(&record, &hub.settings, &hub.paths.home);
+                            let launch = launch.map(|mut launch| {
+                                hub.give_name(&record.id, &mut launch);
+                                hub.leave_deleted_folder(&mut launch, record.agent, cx);
+                                launch
+                            });
+                            hub.open_in_windows_terminal(&wt, launch, cx);
                         });
-                        hub.open_in_windows_terminal(&wt, launch, cx);
                     },
                 ));
             }
@@ -1059,7 +1076,10 @@ impl SessionsPanel {
                     "Continue in the background",
                     IconName::Layers,
                     move |hub, _, cx| {
-                        hub.continue_in_background(&record, desk.clone(), cx);
+                        let (record, desk) = (record.clone(), desk.clone());
+                        hub.once_over(&record.id.clone(), cx, move |hub, cx| {
+                            hub.continue_in_background(&record, desk, cx);
+                        });
                     },
                 ));
             }

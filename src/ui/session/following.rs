@@ -72,9 +72,7 @@ fn terminals_of(session: &Entity<SessionTab>, cx: &App) -> HashMap<u64, Standing
     let screens = hub.screens.all().iter();
     let mut workspaces = screens.filter_map(|screen| screen.workspace.upgrade());
     let opened = workspaces.find_map(|workspace| {
-        let opened = workspace
-            .read(cx)
-            .terminals_opened_by(session.entity_id(), cx);
+        let opened = workspace.read(cx).terminals_opened_by(session, cx);
         (!opened.is_empty()).then_some(opened)
     });
     opened.unwrap_or_default()

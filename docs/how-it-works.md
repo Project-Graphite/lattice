@@ -87,8 +87,8 @@ token that changes at every start. See [Connecting another program](connection.m
 
 ## Terminals on Windows
 
-Your shells and scripts run in the keeper, a second `lattice.exe` without a window, so they go on when Lattice restarts or
-crashes. Lattice starts it with the first terminal. The keeper holds each terminal's screen and history in memory only and
+Your shells, scripts and agents in terminals run in the keeper, a second `lattice.exe` without a window, so they go on when
+Lattice restarts or crashes. Lattice starts it with the first terminal. The keeper holds each terminal's screen and history in memory only and
 sends them again when Lattice is back. It ends 30 seconds after Lattice is gone if no terminal is left. When you close
 Lattice, it ends with its terminals.
 
@@ -96,7 +96,16 @@ Lattice and the keeper talk over a named pipe that only your Windows account can
 start of the keeper. If the keeper can't start, a new terminal runs in Lattice itself and ends with it. If it stops
 answering, the terminal says **No response** and offers **Try again** and **Stop session**.
 
-Agents, and commands an agent runs in a tab, run in Lattice itself.
+With each terminal the keeper holds a note in memory: the session, its folder and account, whether you read it as a
+conversation, and the address and key through which the agent reaches Lattice. Lattice opens the same address again after a
+restart and accepts only that key, and the agent connects again within about four seconds.
+
+Lattice never starts a session a second time while the first may still run. Before it resumes one, by itself or because you ask,
+the keeper has to answer that it doesn't hold the session, or be gone, and the session's own program has to be gone too. If the
+keeper still holds it, Lattice says **Session open elsewhere**. Without an answer, the tab says **No response**.
+
+Sessions that Lattice drives without a terminal, such as a Codex conversation that you go on with in Lattice, run in Lattice
+itself and end with it.
 
 ## Performance
 

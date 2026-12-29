@@ -12,7 +12,7 @@ pub const ARG: &str = "--tools";
 const SPOKEN: &str = "2025-06-18";
 const RECALLS_WITHIN: Duration = Duration::from_secs(2);
 const SHORTEST_PAUSE: Duration = Duration::from_secs(1);
-const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+const LONGEST_PAUSE: Duration = Duration::from_secs(4);
 const ABOUT: &str = "Lattice is the program the person works in. These tools reach what is open beside this conversation there: its web pages, terminals, files and a board you draw for them. Use the board on your own when work has several parts to follow.";
 
 fn message(what: &str, input: Value) -> Value {
@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn a_call_reaches_lattice_and_its_answer_comes_back() {
         let data = std::env::temp_dir().join(format!("lattice-tools-{}", std::process::id()));
-        let (address, connection) = bridge::open(&data).unwrap();
+        let (address, connection) = bridge::open(&data, false).unwrap();
         let caller = Arc::new(Caller::new(&address).unwrap());
         let ask = |name: &str, input: Value| {
             let (caller, params) = (caller.clone(), json!({"name": name, "arguments": input}));

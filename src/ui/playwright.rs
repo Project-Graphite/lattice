@@ -2,7 +2,7 @@ use super::Hub;
 use super::session::SessionTab;
 use super::windows::Screen;
 use crate::engine;
-use crate::playwright::{Door, VARIABLE, Wish};
+use crate::playwright::{Door, VARIABLE, Wish, port_and_key};
 use crate::terminal::Launch;
 use crate::wsl;
 use gpui_kit::*;
@@ -37,8 +37,41 @@ impl Hub {
         if !is_wanted {
             return;
         }
+        self.open_door(0, cx);
+        let Some((door, _)) = &self.playwright.door else {
+            return;
+        };
+        self.playwright.sessions.retain(|key, known| {
+            let is_open = *known != session && known.upgrade().is_some();
+            if !is_open {
+                door.forget(key);
+            }
+            is_open
+        });
+        if let Ok((key, address)) = door.key() {
+            self.playwright.sessions.insert(key, session);
+            launch.env.insert(VARIABLE.to_owned(), address);
+        }
+    }
+
+    pub fn let_playwright_back_in(
+        &mut self,
+        session: WeakEntity<SessionTab>,
+        address: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((port, _)) = port_and_key(address) {
+            self.open_door(port, cx);
+        }
+        let door = self.playwright.door.as_ref();
+        if let Some(key) = door.and_then(|(door, _)| door.know(address)) {
+            self.playwright.sessions.insert(key, session);
+        }
+    }
+
+    fn open_door(&mut self, port: u16, cx: &mut Context<Self>) {
         if self.playwright.door.is_none() {
-            let Ok(door) = Door::open() else {
+            let Ok(door) = Door::open(port) else {
                 return;
             };
             let wishes = door.wishes.clone();
@@ -56,20 +89,6 @@ impl Hub {
                 }
             });
             self.playwright.door = Some((door, hears));
-        }
-        let Some((door, _)) = &self.playwright.door else {
-            return;
-        };
-        self.playwright.sessions.retain(|key, known| {
-            let is_open = *known != session && known.upgrade().is_some();
-            if !is_open {
-                door.forget(key);
-            }
-            is_open
-        });
-        if let Ok((key, address)) = door.key() {
-            self.playwright.sessions.insert(key, session);
-            launch.env.insert(VARIABLE.to_owned(), address);
         }
     }
 

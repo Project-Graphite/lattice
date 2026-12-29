@@ -271,7 +271,7 @@ pub fn end_now(pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn created(pid: u32) -> Option<u64> {
+pub fn created(pid: u32) -> Option<u64> {
     let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
     let mut times = [FILETIME::default(); 4];
     let [made, ended, kernel, user] = &mut times;

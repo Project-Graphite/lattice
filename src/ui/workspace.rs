@@ -235,6 +235,10 @@ pub fn bind_keys(cx: &mut App) {
     bind_shortcuts(&Default::default(), &[], cx);
 }
 
+fn number_above(noted: u64) {
+    NEXT.fetch_max(noted + 1, Ordering::Relaxed);
+}
+
 fn fresh() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -860,8 +864,7 @@ impl View {
                 let view = view.read(cx);
                 match (&view.id, view.agent) {
                     (Some(id), _) => Some(SavedTab::Session { id: id.clone() }),
-                    (None, None) => view.saved_terminal(cx),
-                    (None, Some(_)) => None,
+                    (None, _) => view.saved_terminal(cx),
                 }
             }
             Self::File(view) => Some(SavedTab::File {
@@ -1142,12 +1145,16 @@ impl Workspace {
         hub.update(cx, |hub, cx| hub.look_for_groups(cx));
         let state = hub.read(cx).state.clone();
         let mut this = Self::blank(hub, notifier, window, cx);
+        let backs = this.meet_behind(window, cx);
         this.restore_spaces(&state, window, cx);
         if !this.hub.read(cx).background {
             this.open_waiting(cx);
         }
         this.hub.update(cx, |hub, cx| hub.follow_handed(cx));
-        this.look_behind(window, cx);
+        match backs {
+            Some(backs) => this.bring_back(backs, window, cx),
+            None => this.look_behind(window, cx),
+        }
         this
     }
 
@@ -1625,7 +1632,9 @@ impl Workspace {
                 self.session_view(view, window, cx)
             }
             Open::Back(back) => {
-                let view = cx.new(|cx| SessionTab::back(hub, *back, window, cx));
+                let noted = hub.update(cx, |hub, _| hub.behind.remove(&back.id));
+                let back = noted.unwrap_or(*back);
+                let view = cx.new(|cx| SessionTab::back(hub, back, window, cx));
                 view.update(cx, |view, cx| view.begin(None, window, cx));
                 self.session_view(view, window, cx)
             }
@@ -2322,7 +2331,10 @@ impl Workspace {
         at: Option<usize>,
         cx: &mut Context<Self>,
     ) -> u64 {
-        let id = fresh();
+        let id = match &view {
+            View::Session(view) => view.update(cx, |view, _| view.take_number(fresh)),
+            _ => fresh(),
+        };
         self.tabs.push(Tab {
             id,
             face: view.face(self.hub.read(cx), cx),
@@ -2991,7 +3003,7 @@ impl Workspace {
             screen.update(cx, |this, window, cx| this.keep_place(window, cx));
         }
         let hub = self.hub.clone();
-        cx.defer(move |cx| hub.update(cx, |hub, _| hub.screens.leaving = true));
+        cx.defer(move |cx| hub.update(cx, Hub::leave));
         for screen in &screens {
             screen.update(cx, |_, window, _| window.remove_window());
         }

@@ -96,6 +96,11 @@ impl SessionTab {
         let Some((id, agent)) = self.id.clone().zip(self.agent) else {
             return;
         };
+        if self.needs_proof(cx) {
+            return self.once_proven(window, cx, move |this, window, cx| {
+                this.pick_up(by_itself, window, cx);
+            });
+        }
         let kept = self
             .hub
             .update(cx, |hub, cx| hub.take_up(&id, by_itself, cx));
@@ -184,7 +189,7 @@ impl SessionTab {
     pub(super) fn around(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let ink = ink(cx);
         let mut rows = Vec::new();
-        if self.was_cut_short(cx) {
+        if self.was_cut_short(cx) && !self.is_held_back() {
             rows.push(self.cut_bar(cx));
         }
         let hub = self.hub.read(cx);

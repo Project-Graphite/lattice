@@ -94,6 +94,10 @@ pub enum Event {
         path: Option<String>,
         until: Until,
     },
+    Meets {
+        key: String,
+        until: Until,
+    },
     Notice(String),
     Sandbox(Option<Sandbox>),
     Problem(String),
@@ -123,7 +127,6 @@ pub enum Sandbox {
 
 #[derive(Clone, Debug)]
 pub struct Until {
-    #[expect(dead_code)]
     waits: Sender<()>,
     pub is_over: Arc<Mutex<bool>>,
 }
@@ -133,6 +136,10 @@ impl Until {
         let (waits, over) = channel();
         let is_over = Arc::default();
         (Self { waits, is_over }, over)
+    }
+
+    pub fn is_done(&self) {
+        let _ = self.waits.send(());
     }
 }
 

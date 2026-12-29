@@ -1,7 +1,7 @@
 use super::SessionTab;
 use crate::agents::Agent;
 use crate::direct::{Command, Connection, Event, bridge};
-use crate::terminal::Launch;
+use crate::terminal::{Launch, Reached};
 use crate::tools::Offer;
 use crate::versions::program;
 use gpui_kit::*;
@@ -25,11 +25,20 @@ impl SessionTab {
         if !is_wanted {
             return None;
         }
-        let (address, connection) = bridge::open(&hub.paths.data).ok()?;
+        let (address, connection) = bridge::open(&hub.paths.data, hub.keeper.is_some()).ok()?;
         let offer = Offer::new(&program().ok()?, &address, launch.program == "wsl.exe");
         if self.agent == Some(Agent::Codex) {
             launch.args.extend(offer.for_codex());
         }
+        self.noted.tools = Some(Reached {
+            address,
+            ..Reached::default()
+        });
+        self.hear_tools(connection, cx);
+        Some(offer)
+    }
+
+    pub(super) fn hear_tools(&mut self, connection: Connection, cx: &mut Context<Self>) {
         let told = connection.told.clone();
         let hears = cx.spawn(async move |this, cx| {
             loop {
@@ -48,11 +57,13 @@ impl SessionTab {
             connection,
             _hears: hears,
         });
-        Some(offer)
     }
 
     fn hear_from_tools(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
+            Event::Meets { key, until } => {
+                self.note_key(|noted| &mut noted.tools, &key, &until, cx);
+            }
             Event::Sees { key, surrounding } => self.tell_surrounding(key, surrounding, cx),
             Event::Draws { key, mut said } => {
                 let is_recalled = said["action"] == "recall";

@@ -27,7 +27,9 @@ use crate::live::{Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
 use crate::settings::Settings;
 use crate::standing::Mark;
-use crate::terminal::{Launch, NextCommand, PreviousCommand, Terminal, TerminalEvent, tagged};
+use crate::terminal::{
+    self, Launch, NextCommand, PreviousCommand, TabNote, Terminal, TerminalEvent, tagged,
+};
 use crate::theme::ink;
 use crate::worktime::dollars;
 use crate::wsl;
@@ -131,7 +133,14 @@ pub struct SessionTab {
     program: Option<(String, Launch)>,
     pub opened_by: Option<EntityId>,
     script: Option<Script>,
-    returns: Option<String>,
+    returns: Option<terminal::Back>,
+    has_number: bool,
+    noted: TabNote,
+    is_proven: bool,
+    _proving: Option<Task<()>>,
+    _proving_ahead: Option<Task<()>>,
+    _held_back: Option<Task<()>>,
+    _noting: Subscription,
     _released: Option<Subscription>,
     known: HashSet<String>,
     started: bool,
@@ -262,6 +271,13 @@ impl SessionTab {
             opened_by: None,
             script: None,
             returns: None,
+            has_number: false,
+            noted: TabNote::default(),
+            is_proven: false,
+            _proving: None,
+            _proving_ahead: None,
+            _held_back: None,
+            _noting: cx.observe_self(Self::note_tab),
             _released: None,
             known: HashSet::new(),
             started: false,
@@ -562,12 +578,18 @@ impl SessionTab {
                 }),
             }
         };
-        hub.update(cx, |hub, _| hub.claimed.insert(id.clone()));
+        let is_unsure = hub.update(cx, |hub, _| {
+            hub.claimed.insert(id.clone());
+            hub.awaits_keeper
+        });
         let mut this = Self::new(hub, agent, cwd, window, cx);
         this.id = Some(id);
         this.fetch_board(cx);
         this.reading = true;
         this.bring_draft(window, cx);
+        if is_unsure {
+            this.hold_back(cx);
+        }
         this
     }
 
@@ -831,10 +853,18 @@ impl SessionTab {
         if self.has_taken_over() {
             return self.focus(window, cx);
         }
-        let runs = self.terminal.is_some() && !told;
-        if !runs {
-            self.launch(window, cx);
+        if self.terminal.is_some() && !told {
+            return self.is_resumed(true, window, cx);
         }
+        self.once_asked(window, cx, |this, is_free, window, cx| {
+            if is_free {
+                this.launch(window, cx);
+            }
+            this.is_resumed(false, window, cx);
+        });
+    }
+
+    fn is_resumed(&mut self, runs: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.terminal.is_some() {
             self.reading &=
                 self.hub.read(cx).settings.conversation_first && (runs || self.job(cx).is_none());
@@ -890,6 +920,18 @@ impl SessionTab {
         if self.waits_for_its_end(cx) {
             return;
         }
+        if self.needs_proof(cx) {
+            return self.once_proven(window, cx, Self::launch);
+        }
+        let returns = self.returns.is_some();
+        if !returns {
+            self.noted = TabNote {
+                since_ms: now_ms(),
+                number: self.noted.number,
+                opener: self.noted.opener.take(),
+                ..TabNote::default()
+            };
+        }
         let named = self.name.clone().filter(|_| self.id.is_none());
         let words = self
             .id
@@ -931,6 +973,7 @@ impl SessionTab {
                     wsl::expect_a_session();
                 }
                 if let Some(file) = told {
+                    self.noted.tells = Some(file.clone());
                     terminal.update(cx, |terminal, _| terminal.tells_in(file));
                 }
                 let this = cx.weak_entity();
@@ -947,7 +990,7 @@ impl SessionTab {
                 if let Some(connection) = bridge {
                     self.connect(connection, false, window, cx);
                 }
-                if self.agent.is_some() && self.job(cx).is_none() {
+                if self.agent.is_some() && self.job(cx).is_none() && !returns {
                     self.reading |= self.hub.read(cx).settings.conversation_first;
                     self.come_up(cx);
                 }
@@ -959,7 +1002,10 @@ impl SessionTab {
                 self.work.since_ms = self.job(cx).map_or(self.seen_ms, |_| 0);
                 self.direct.left = self.direct.left.filter(|_| self._waking.is_some());
                 self.rest(cx);
-                if self.is_kept() {
+                if returns {
+                    self.reach_again(window, cx);
+                }
+                if self.is_kept(cx) {
                     cx.emit(SessionEvent::Changed);
                 }
             }
@@ -1030,6 +1076,9 @@ impl SessionTab {
                 self.give_back(window, cx);
                 self.show_why_it_ended(window, cx);
                 self.say_whether_it_resumed(cx);
+                if let Some(id) = self.id.clone().filter(|_| terminal.read(cx).is_lost()) {
+                    self.hub.update(cx, |hub, cx| hub.was_lost(id, cx));
+                }
                 self.hub.read(cx).indexer.refresh();
                 let clean = self.terminal.as_ref().is_some_and(|terminal| {
                     let terminal = terminal.read(cx);
@@ -1300,11 +1349,19 @@ impl SessionTab {
         let live = live.map(|live| (&live.id, live.agent, &live.cwd));
         let saved = hub.index.sessions.iter();
         let saved = saved.map(|saved| (&saved.id, Some(saved.agent), &saved.cwd));
+        let began_since = |id: &str| {
+            let started = hub.session(id).map(|saved| saved.tally.started_ms);
+            started.is_some_and(|started| started >= Some(self.noted.since_ms))
+        };
+        let is_new = |id: &String| match self.known.is_empty() && self.noted.since_ms > 0 {
+            true => began_since(id),
+            false => !self.known.contains(id),
+        };
         let found = live.chain(saved).find(|(id, agent, cwd)| {
             *agent == self.agent
                 && cwd.is_some()
                 && **cwd == self.cwd
-                && !self.known.contains(*id)
+                && is_new(id)
                 && !hub.claimed.contains(*id)
         });
         if let Some(id) = found.map(|(id, ..)| id.clone()) {

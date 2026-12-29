@@ -91,6 +91,7 @@ impl SessionTab {
                     }
                     this.get_ahead(cx);
                     this.keep_draft(cx);
+                    this.note_tab(cx);
                     cx.emit(SessionEvent::Changed);
                 }
                 ComposerEvent::LooksAround => cx.emit(SessionEvent::LooksAround),
@@ -178,6 +179,11 @@ impl SessionTab {
     }
 
     pub(super) fn go_on(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_asleep(cx) && self.needs_proof(cx) {
+            return self.once_proven(window, cx, |this, window, cx| {
+                this.go_on(message, window, cx);
+            });
+        }
         if self.can_take_over(cx) {
             self.clear_box(window, cx);
             return self.take_over(message, window, cx);

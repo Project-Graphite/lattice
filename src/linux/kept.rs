@@ -1,4 +1,4 @@
-use super::{Back, Launch, Terminal};
+use super::{Back, Launch, TabNote, Terminal};
 use crate::keeper::Keeper;
 use crate::scripts::Script;
 use crate::settings::Settings;
@@ -43,22 +43,33 @@ pub fn left_behind(keeper: &Keeper) -> Vec<Back> {
     match *keeper {}
 }
 
+pub fn holds(keeper: &Keeper, _: &str) -> io::Result<bool> {
+    match *keeper {}
+}
+
+pub fn has_arrived(keeper: &Keeper, _: &str, _: &str) -> bool {
+    match *keeper {}
+}
+
 impl Terminal {
     pub fn open_kept(
         keeper: &Keeper,
         _: Launch,
         _: Option<Script>,
+        _: TabNote,
         _: &Settings,
         _: &mut App,
     ) -> io::Result<Entity<Self>> {
         match *keeper {}
     }
 
-    pub fn come_back(keeper: &Keeper, _: String, _: &Settings, _: &mut App) -> Entity<Self> {
+    pub fn come_back(keeper: &Keeper, _: Back, _: &Settings, _: &mut App) -> Entity<Self> {
         match *keeper {}
     }
 
     pub(super) fn note(&self) {}
+
+    pub fn know(&self, _: TabNote) {}
 
     pub fn kept_id(&self) -> Option<&str> {
         None

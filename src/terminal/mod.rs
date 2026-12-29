@@ -11,6 +11,7 @@ mod kept;
 mod keys;
 mod links;
 mod marks;
+mod noted;
 mod problems;
 mod question;
 mod shells;
@@ -19,6 +20,7 @@ mod tags;
 use crate::agents::Agent;
 use crate::agents::launch::powershell_quoted;
 use crate::agents::terminal_state::{Told, read};
+use crate::keeper::Keeper;
 use crate::live::Activity;
 use crate::scripts::Script;
 use crate::settings::{Settings, TerminalCursor};
@@ -26,7 +28,8 @@ use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use draft::Unsent;
 pub use element::TerminalElement;
-pub use kept::left_behind;
+pub use kept::{has_arrived, holds, left_behind};
+pub use noted::{Reached, TabNote};
 pub use question::Question;
 pub use shells::tagged;
 
@@ -55,6 +58,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 pub static LIVES_ON: AtomicBool = AtomicBool::new(false);
@@ -68,11 +72,19 @@ pub struct Launch {
     pub image_paste: &'static [u8],
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Back {
     pub id: String,
+    pub launch: Launch,
     pub cwd: Option<PathBuf>,
     pub script: Option<Script>,
+    pub tab: TabNote,
+}
+
+pub fn look_behind(keeper: Keeper) -> Receiver<Vec<Back>> {
+    let (told, behind) = channel();
+    std::thread::spawn(move || told.send(left_behind(&keeper)));
+    behind
 }
 
 #[derive(Clone)]
@@ -699,6 +711,11 @@ impl Terminal {
         cx.notify();
         text.map(|text| cx.write_to_clipboard(ClipboardItem::new_string(text)))
             .is_some()
+    }
+
+    #[cfg(test)]
+    pub fn leave_behind(&mut self) {
+        self.kept.take().unwrap().let_go();
     }
 
     pub fn pid(&self) -> Option<u32> {

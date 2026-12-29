@@ -1,15 +1,21 @@
 use super::saved::SavedSpace;
-use super::{BOTTOM, Workspace};
+use super::{BOTTOM, Workspace, number_above};
+use crate::direct::bridge;
 use crate::settings::SavedTab;
 use crate::terminal::{Back, left_behind};
+use crate::ui::session::SessionTab;
 use crate::ui::{Hub, Open};
 use gpui_kit::*;
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+const ANSWERS_WITHIN: Duration = Duration::from_secs(1);
 
 impl SavedTab {
     fn kept(&self) -> Option<&str> {
         match self {
             Self::Shell { kept, .. } => kept.as_deref(),
-            Self::Script { kept, .. } => Some(kept),
+            Self::Script { kept, .. } | Self::Agent { kept } => Some(kept),
             _ => None,
         }
     }
@@ -22,6 +28,27 @@ fn awaits(hub: &Hub, id: &str) -> bool {
         .any(|tab| tab.kept() == Some(id))
 }
 
+impl Hub {
+    pub fn know_behind(&mut self, told: Option<Receiver<Vec<Back>>>) {
+        let backs = match told.map(|told| told.recv_timeout(ANSWERS_WITHIN)) {
+            Some(Err(_)) => {
+                self.awaits_keeper = true;
+                return;
+            }
+            Some(Ok(backs)) => backs,
+            None => Vec::new(),
+        };
+        let tabs = backs.iter().map(|back| &back.tab);
+        let reached = tabs.flat_map(|tab| [&tab.bridge, &tab.tools]).flatten();
+        let noted = reached.map(|reached| reached.address.as_str());
+        bridge::sweep(&self.paths.data, &noted.collect::<Vec<_>>());
+        self.behind = backs
+            .into_iter()
+            .map(|back| (back.id.clone(), back))
+            .collect();
+    }
+}
+
 impl Workspace {
     pub(super) fn comes_back(&self, tab: SavedTab, cx: &App) -> Option<SavedTab> {
         let hub = self.hub.read(cx);
@@ -29,12 +56,52 @@ impl Workspace {
         match tab {
             SavedTab::Unknown => None,
             SavedTab::Script { kept, .. } if !returns(&kept) => None,
+            SavedTab::Agent { kept } if !hub.behind.contains_key(&kept) => None,
             SavedTab::Shell { cwd, kept } => Some(SavedTab::Shell {
                 cwd,
                 kept: kept.filter(|id| returns(id)),
             }),
             tab => Some(tab),
         }
+    }
+
+    pub(super) fn meet_behind(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<Back>> {
+        let hub = self.hub.read(cx);
+        if hub.keeper.is_none() || hub.awaits_keeper {
+            return (!hub.awaits_keeper).then(Vec::new);
+        }
+        let backs = hub.behind.values().cloned().collect::<Vec<_>>();
+        let numbers = backs.iter().filter_map(|back| back.tab.number);
+        number_above(numbers.max().unwrap_or_default());
+        for back in backs.iter().filter(|back| back.tab.session.is_some()) {
+            self.return_session(back.clone(), window, cx);
+        }
+        Some(backs)
+    }
+
+    fn return_session(&self, back: Back, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = back.tab.session.clone() else {
+            return;
+        };
+        let hub = self.hub.clone();
+        hub.update(cx, |hub, _| hub.behind.remove(&back.id));
+        let mut open = self.sessions().collect::<Vec<_>>();
+        for screen in self.other_screens(cx) {
+            let other = screen.workspace.upgrade();
+            open.extend(other.iter().flat_map(|other| other.read(cx).sessions()));
+        }
+        open.extend(hub.read(cx).without_tab.values().cloned());
+        let mut open = open.into_iter();
+        if let Some(tab) = open.find(|tab| tab.read(cx).id.as_ref() == Some(&session)) {
+            return tab.update(cx, |tab, cx| tab.attach(back, window, cx));
+        }
+        let view = cx.new(|cx| SessionTab::back(hub.clone(), back, window, cx));
+        view.update(cx, |view, cx| view.begin(None, window, cx));
+        hub.update(cx, |hub, _| hub.without_tab.insert(session, view));
     }
 
     pub(super) fn look_behind(&self, window: &Window, cx: &Context<Self>) {
@@ -44,16 +111,28 @@ impl Workspace {
         let looked = cx.background_spawn(async move { left_behind(&keeper) });
         cx.spawn_in(window, async move |this, cx| {
             let backs = looked.await;
-            this.update_in(cx, |this, window, cx| this.bring_back(backs, window, cx))
-                .ok();
+            this.update_in(cx, |this, window, cx| {
+                this.hub.update(cx, |hub, _| hub.awaits_keeper = false);
+                this.bring_back(backs, window, cx);
+            })
+            .ok();
         })
         .detach();
     }
 
-    fn bring_back(&mut self, backs: Vec<Back>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn bring_back(
+        &mut self,
+        backs: Vec<Back>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         for back in backs {
             let hub = self.hub.read(cx);
             if hub.kept.contains(&back.id) || awaits(hub, &back.id) {
+                continue;
+            }
+            if back.tab.session.is_some() {
+                self.return_session(back, window, cx);
                 continue;
             }
             let pane = if back.script.is_some() {
@@ -73,11 +152,15 @@ impl Workspace {
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::super::spaces::tests::{Rig, shut};
+    use super::super::spaces::tests::{Rig, pane, shut};
     use super::*;
-    use crate::keeper::tests::Home;
+    use crate::agents::Agent;
+    use crate::keeper::tests::{Home, typing};
     use crate::scripts::Script;
-    use crate::settings::State;
+    use crate::settings::{Settings, State};
+    use crate::terminal::{Launch, TabNote, Terminal, look_behind};
+    use crate::ui::resuming::Cannot;
+    use crate::ui::workspace::View;
     use gpui_kit::TestAppContext;
     use std::prelude::v1::test;
 
@@ -105,6 +188,105 @@ mod tests {
         }
         let older = serde_json::from_str::<SavedTab>(r#"{"kind":"shell","cwd":null}"#);
         assert_eq!(older.unwrap(), shell(None));
+    }
+
+    #[gpui_kit::test]
+    fn a_session_that_lives_on_comes_back_to_its_tab_or_without_one(cx: &mut TestAppContext) {
+        let rig = Rig::new("lives-on", cx);
+        let home = Home::new("lives-on-keeper");
+        let start = typing("shell");
+        let known = ["gate", "hedge"].map(|session| {
+            let launch = Launch {
+                program: start.program.clone(),
+                args: start.args.clone(),
+                cwd: Some(rig.at("one")),
+                ..Launch::default()
+            };
+            let tab = TabNote {
+                agent: Some(Agent::Claude),
+                session: Some(session.to_owned()),
+                folder: Some(rig.at("one")),
+                reading: true,
+                number: Some(4_000_000 + session.len() as u64),
+                since_ms: 7,
+                ..TabNote::default()
+            };
+            let settings = Settings::default();
+            cx.update(|cx| {
+                Terminal::open_kept(&home.keeper, launch, None, tab, &settings, cx).unwrap()
+            })
+        });
+        home.until("both", |home| {
+            home.keeper.list().is_ok_and(|listed| listed.len() == 2)
+        });
+        home.until("their programs", |_| {
+            cx.run_until_parked();
+            known
+                .iter()
+                .all(|one| one.read_with(cx, |one, _| one.pid().is_some()))
+        });
+        let pids = known
+            .each_ref()
+            .map(|one| one.read_with(cx, |one, _| one.pid()));
+        for one in known {
+            one.update(cx, |one, _| one.leave_behind());
+        }
+        let state = State {
+            panes: pane(
+                vec![SavedTab::Session {
+                    id: "gate".to_owned(),
+                }],
+                1,
+            ),
+            folder: Some(rig.at("one")),
+            ..State::default()
+        };
+        let keeper = home.keeper.clone();
+        let prepare = |hub: &mut Hub| {
+            hub.know_behind(Some(look_behind(keeper.clone())));
+            hub.keeper = Some(keeper);
+        };
+        let (workspace, mut window) = rig.open_after(prepare, state, cx);
+        let tabs = workspace.read_with(&window, |this, cx| {
+            let id = this.active().unwrap();
+            let Some(View::Session(gate)) = this.view(id) else {
+                panic!("the session has its tab");
+            };
+            assert_eq!(id, 4_000_004);
+            assert!(super::super::fresh() > 4_000_005);
+            let hub = this.hub.read(cx);
+            assert_eq!(hub.without_tab.keys().collect::<Vec<_>>(), ["hedge"]);
+            [gate, hub.without_tab["hedge"].clone()]
+        });
+        let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+        home.until("the same programs", |_| {
+            window.run_until_parked();
+            let now = ["gate", "hedge"].map(|session| {
+                hub.read_with(&window, |hub, cx| {
+                    hub.terminals.get(session)?.upgrade()?.read(cx).pid()
+                })
+            });
+            now == pids
+        });
+        for tab in &tabs {
+            tab.read_with(&window, |tab, cx| {
+                assert_eq!(tab.agent, Some(Agent::Claude));
+                assert!(tab.is_running(cx) && !tab.is_held_back());
+            });
+        }
+        for (session, why) in [
+            ("gate", Some(Cannot::Elsewhere)),
+            ("hedge", Some(Cannot::Elsewhere)),
+            ("ditch", None),
+        ] {
+            let asked = hub.read_with(&window, |hub, cx| hub.may_still_run(session, cx));
+            assert_eq!(window.foreground_executor().block_on(asked), why);
+        }
+        hub.update(&mut window, |hub, _| hub.without_tab.clear());
+        drop((tabs, hub, workspace));
+        shut(&mut window);
+        home.leave();
+        rig.remove();
     }
 
     #[gpui_kit::test]

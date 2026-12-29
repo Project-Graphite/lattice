@@ -7,6 +7,7 @@ use crate::custom::Custom;
 use crate::docks::Docks;
 use crate::files;
 use crate::groups::Groups;
+use crate::keeper::Program;
 use crate::panes::Tree;
 use crate::scripts::Script;
 use crate::shared_mods::KeptText;
@@ -858,6 +859,9 @@ pub enum SavedTab {
         script: Box<Script>,
         kept: String,
     },
+    Agent {
+        kept: String,
+    },
     File {
         path: PathBuf,
     },
@@ -900,12 +904,16 @@ impl From<SavedTab> for crate::ui::Open {
             } => Self::Back(Box::new(Back {
                 id,
                 cwd,
-                script: None,
+                ..Back::default()
+            })),
+            SavedTab::Agent { kept } => Self::Back(Box::new(Back {
+                id: kept,
+                ..Back::default()
             })),
             SavedTab::Script { script, kept } => Self::Back(Box::new(Back {
                 id: kept,
-                cwd: None,
                 script: Some(*script),
+                ..Back::default()
             })),
             SavedTab::File { path } => Self::File(path),
             SavedTab::Web { url } => Self::Web(url),
@@ -1042,6 +1050,7 @@ pub struct State {
     pub copies: BTreeMap<String, Copied>,
     pub at_work: BTreeSet<String>,
     pub interrupted: BTreeMap<String, Interrupted>,
+    pub running: BTreeMap<String, Program>,
     pub unsent: BTreeMap<String, String>,
     pub hidden_notices: BTreeSet<String>,
     pub mod_texts: Vec<KeptText>,

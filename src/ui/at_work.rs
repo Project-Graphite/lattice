@@ -1,5 +1,6 @@
 use super::Hub;
 use crate::direct::Status;
+use crate::keeper::Program;
 use crate::live::{Activity, LiveSession};
 use crate::settings::Interrupted;
 use crate::system;
@@ -63,6 +64,21 @@ impl Hub {
             (id.clone(), Interrupted { worked, ..known })
         });
         let interrupted = interrupted.collect::<BTreeMap<_, _>>();
+        let running = self.terminals.iter().filter_map(|(id, terminal)| {
+            let terminal = terminal.upgrade()?;
+            let terminal = terminal.read(cx);
+            terminal.kept_id()?;
+            let pid = terminal.pid().filter(|_| terminal.exit_code().is_none())?;
+            Some((id.clone(), Program::of(pid)?))
+        });
+        let left = self.state.running.iter();
+        let left = left.filter(|(_, program)| program.lives());
+        let left = left.map(|(id, program)| (id.clone(), program.clone()));
+        let running = left.chain(running).collect::<BTreeMap<_, _>>();
+        if self.state.running != running {
+            self.state.running = running;
+            self.save_state(cx);
+        }
         if self.state.at_work != at_work || self.state.interrupted != interrupted {
             self.state.at_work = at_work;
             self.state.interrupted = interrupted;

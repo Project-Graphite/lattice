@@ -15,11 +15,12 @@ use crate::direct::{
     Answer, Asked, Command, Connection, Event, Offers, Sandbox, Status, Surrounding, Until, bridge,
     claude, rpc,
 };
-use crate::live::{Activity, first_line};
+use crate::live::{Activity, LiveSession, first_line};
+use crate::playwright::VARIABLE;
 use crate::settings::Settings;
 use crate::standing::{Doing, Standing};
 use crate::system::is_running;
-use crate::terminal::{Launch, Question, Terminal};
+use crate::terminal::{LIVES_ON, Launch, Question, Reached, Terminal};
 use crate::tools::Offer;
 use crate::ui::HubEvent;
 use crate::ui::composer::ULTRACODE;
@@ -27,6 +28,7 @@ use crate::ui::linked::Linked;
 use crate::ui::now_ms;
 use crate::ui::plan::Plan;
 use crate::ui::requests::{Keys, RequestCard, WITH_ALT, show_keys};
+use crate::ui::restarting::every_session;
 use crate::ui::resuming::is_ours;
 use crate::ui::saying::{COMMAND_ENDS, Message, type_into, written};
 use crate::wsl;
@@ -35,6 +37,7 @@ use gpui_kit::*;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 const TOGETHER: Duration = Duration::from_millis(30);
@@ -134,7 +137,7 @@ pub struct Direct {
     taking: Option<Message>,
     outgoing: Vec<(String, Message)>,
     had_terminal: bool,
-    is_alone: bool,
+    pub(super) is_alone: bool,
     is_unchecked: bool,
     pub ending: Option<u32>,
     pub is_ruled: bool,
@@ -514,10 +517,11 @@ impl SessionTab {
             && matches!(self.agent, Some(Agent::Codex | Agent::Antigravity))
             && !self.has_taken_over()
             && self.transcript(cx).is_some()
+            && !self.is_held_back()
             && (self.agent == Some(Agent::Codex) || self.terminal.is_none() || self.direct.is_alone)
     }
 
-    pub(super) fn offer_a_bridge(&self, launch: &mut Launch, cx: &App) -> Option<Connection> {
+    pub(super) fn offer_a_bridge(&mut self, launch: &mut Launch, cx: &App) -> Option<Connection> {
         let hub = self.hub.read(cx);
         let is_wanted = hub.settings.live_view
             && self.agent == Some(Agent::Claude)
@@ -527,16 +531,21 @@ impl SessionTab {
             return None;
         }
         let data = &hub.paths.data;
-        let (address, connection) = bridge::open(data).ok()?;
+        let (address, connection) = bridge::open(data, hub.keeper.is_some()).ok()?;
         claude::equip(launch, data, &address).ok()?;
+        self.noted.bridge = Some(Reached {
+            address,
+            ..Reached::default()
+        });
         Some(connection)
     }
 
-    pub(super) fn let_playwright_in(&self, launch: &mut Launch, cx: &mut Context<Self>) {
+    pub(super) fn let_playwright_in(&mut self, launch: &mut Launch, cx: &mut Context<Self>) {
         if self.agent == Some(Agent::Claude) {
             let tab = cx.weak_entity();
             self.hub
                 .update(cx, |hub, cx| hub.let_playwright_in(tab, launch, cx));
+            self.noted.playwright = launch.env.get(VARIABLE).cloned();
         }
     }
 
@@ -711,7 +720,11 @@ impl SessionTab {
         self.diagrams.let_go(cx);
         let is_asleep = self.is_asleep(cx);
         let terminal = self.terminal.as_ref().filter(|_| self.agent.is_some());
-        let typed = terminal.and_then(|terminal| terminal.read(cx).unsent());
+        let typed = terminal.and_then(|terminal| {
+            let terminal = terminal.read(cx);
+            let stays = LIVES_ON.load(Ordering::Relaxed) && terminal.kept_id().is_some();
+            terminal.unsent().filter(|_| !stays)
+        });
         let typed = typed.filter(|typed| typed.is_plain).map(|typed| typed.text);
         let direct = &mut self.direct;
         let is_told = direct.link.is_some() || direct.taking.is_some() || typed.is_some();
@@ -912,6 +925,9 @@ impl SessionTab {
                     self.direct.notices.push((words.clone(), is_of_turn));
                 }
                 Event::Sandbox(sandbox) => self.direct.sandbox = *sandbox,
+                Event::Meets { key, until } => {
+                    self.note_key(|noted| &mut noted.bridge, key, until, cx);
+                }
                 Event::Saves { path, until } => self.save_files(path.as_deref(), until, cx),
                 Event::Gone(problem) => self.lost(problem.clone(), window, cx),
                 _ => {}
@@ -1030,6 +1046,9 @@ impl SessionTab {
     fn ready(&mut self, cx: &mut Context<Self>) {
         if let Some(link) = &mut self.direct.link {
             link.is_ready = true;
+            if !link.has_taken_over {
+                self.direct.began = None;
+            }
             (link.is_in_front, link.takes_forms, link.is_unsaved) = (false, false, false);
         }
         if !self.direct.picked.is_empty() {
@@ -1063,9 +1082,22 @@ impl SessionTab {
                 hub.tabs.remove(old);
                 hub.hand_on(old, &id);
             }
-            hub.claimed.insert(id);
+            hub.claimed.insert(id.clone());
             hub.indexer.refresh();
         });
+        if let Some(old) = old.clone() {
+            let hub = self.hub.clone();
+            cx.defer(move |cx| {
+                for tab in every_session(&hub, cx) {
+                    if tab.read(cx).noted.opener.as_ref() == Some(&old) {
+                        tab.update(cx, |tab, cx| {
+                            tab.noted.opener = Some(id.clone());
+                            tab.note_tab(cx);
+                        });
+                    }
+                }
+            });
+        }
         self.direct.told = None;
         if old.is_some() {
             self.direct.over = None;
@@ -1202,7 +1234,7 @@ impl SessionTab {
 
     pub(super) fn be_in_front(&mut self, cx: &App) {
         let live = self.live(cx);
-        let by_beacon = live.is_some_and(|session| session.beacon.is_some());
+        let by_beacon = live.is_some_and(LiveSession::is_told_by_beacon);
         let mut cards = self.asks_here().iter();
         let is_looked_at = self.shown || cards.any(|(_, card)| card.read(cx).has_open_proposal(cx));
         let is_in_front = self.reading && is_looked_at && !by_beacon;
@@ -1385,7 +1417,7 @@ impl SessionTab {
         self.give_back(window, cx);
         self.conversation.finish();
         if returns {
-            self.launch(window, cx);
+            self.proven(window, cx, Self::launch);
         }
         if self.terminal.is_some() {
             self.reading = !is_leaving || is_unsent;
@@ -1594,6 +1626,9 @@ impl SessionTab {
             self.direct.ahead = None;
             return;
         }
+        if self.direct.ahead.is_none() && self.terminal.is_none() && self.needs_proof(cx) {
+            return self.get_ahead_once_proven(cx);
+        }
         let serves = self.served(cx);
         let ahead = self.direct.ahead.take();
         let connection = match ahead.filter(|ahead| ahead.serves == serves) {
@@ -1674,6 +1709,12 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.terminal.is_none() && self.needs_proof(cx) {
+            return self.once_asked(window, cx, |this, is_free, window, cx| match is_free {
+                true => this.take_over(message, window, cx),
+                false => this.put_in_box(vec![message], window, cx),
+            });
+        }
         self.learn_from_terminal(cx);
         self.direct.notice = None;
         if let Err(problem) = self.serve(cx) {
@@ -1767,7 +1808,7 @@ impl SessionTab {
         self.direct.failed = Some(problem);
         self.give_back(window, cx);
         if !has_stayed && self.direct.had_terminal {
-            self.launch(window, cx);
+            self.proven(window, cx, Self::launch);
         }
         self.reading = true;
         self.awaits = None;

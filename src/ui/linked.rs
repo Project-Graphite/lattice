@@ -121,7 +121,7 @@ impl Hub {
                 Some(session) => {
                     let told = session.lattice.take();
                     let beacon = session.beacon.as_ref();
-                    let is_told_here = link.has_taken_over || beacon.is_none();
+                    let is_told_here = link.has_taken_over || !session.is_told_by_beacon();
                     if is_told_here || link.activity == Activity::NeedsYou {
                         (session.activity, session.since_ms) = (link.activity, link.since_ms);
                     }
@@ -163,5 +163,49 @@ impl Hub {
             wsl: None,
             lattice: Some(link.told(quiet, true)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::live_session;
+    use crate::ui::session::tests::Told;
+    use beacon_core::session::Session;
+    use beacon_core::state::SessionState;
+    use gpui_kit::TestAppContext;
+    use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn a_session_that_beacon_only_found_listed_stands_as_lattice_heard(cx: &mut TestAppContext) {
+        let told = Told::new("only-listed", cx);
+        let hub = told.hub.clone();
+        hub.update(told.cx, |hub, cx| {
+            let ended = Linked {
+                activity: Activity::Finished,
+                since_ms: 0,
+                has_taken_over: false,
+                takes_words: false,
+                needs: None,
+                doing: None,
+                tasks: (0, 0),
+                still_runs: false,
+                standing: Standing::new(Activity::Finished, 1),
+            };
+            hub.link("gate", ended, cx);
+            for (limited, activity) in [(true, Activity::Finished), (false, Activity::Working)] {
+                let mut session = Session::new("gate", 1);
+                (session.state, session.limited) = (SessionState::Working, limited);
+                let mut live = Live {
+                    sessions: vec![live_session(&session, None)],
+                    ..Live::default()
+                };
+                hub.show_links(&mut live);
+                assert_eq!(live.sessions[0].activity, activity);
+                assert_eq!(live.sessions[0].is_told_by_beacon(), !limited);
+            }
+        });
+        drop(hub);
+        told.end();
     }
 }

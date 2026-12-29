@@ -149,7 +149,7 @@ impl View {
         match self {
             Self::Session(_) => match self.saved(cx)? {
                 SavedTab::Shell { cwd, .. } => Some(Open::Shell(cwd)),
-                SavedTab::Script { .. } => None,
+                SavedTab::Script { .. } | SavedTab::Agent { .. } => None,
                 saved => Some(saved.into()),
             },
             Self::File(view) => Some(view.read(cx).place(cx)),

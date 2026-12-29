@@ -71,7 +71,7 @@ pub fn command_name(agent: Agent) -> &'static str {
     }
 }
 
-fn image_paste(agent: Agent) -> &'static [u8] {
+pub fn image_paste(agent: Agent) -> &'static [u8] {
     match agent {
         Agent::Claude => b"\x1bv",
         Agent::Codex | Agent::Antigravity => b"\x16",

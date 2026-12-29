@@ -6,8 +6,10 @@ use crate::agents::transcript::{self, Entry, STOPPED};
 use crate::agents::{Agent, accounts, launch};
 use crate::files;
 use crate::installing::{self, SignIn};
+use crate::keeper::Program;
 use crate::live::Activity;
 use crate::settings::Interrupted;
+use crate::terminal::holds;
 use crate::wsl;
 use gpui_kit::*;
 use std::collections::{BTreeMap, VecDeque};
@@ -16,6 +18,7 @@ use std::time::Duration;
 pub const MESSAGE: &str = "Lattice restarted and interrupted your last turn. Commands and helper agents that were running have stopped. First check what is already done: the files, and the results of your last commands. If a step may have succeeded, verify it before trying again. Then continue where you stopped, within my earlier instructions. Ask me before repeating anything you can't verify.";
 const BEGINS: &str = "Lattice restarted and interrupted your last turn.";
 const SETTLES: Duration = Duration::from_secs(3);
+const LOOKS_AGAIN: Duration = Duration::from_secs(1);
 const COMES_UP_WITHIN: Duration = Duration::from_secs(60);
 const AT_ONCE: usize = 2;
 const MOST: u8 = 2;
@@ -30,6 +33,8 @@ pub enum Cannot {
     Folder,
     Limit,
     Session,
+    Elsewhere,
+    NoAnswer,
 }
 
 impl Cannot {
@@ -39,6 +44,16 @@ impl Cannot {
             Self::Folder => "Folder unavailable",
             Self::Limit => "Plan limit reached",
             Self::Session => "Session unavailable",
+            Self::Elsewhere => "Open elsewhere",
+            Self::NoAnswer => "No response",
+        }
+    }
+
+    pub fn told(self) -> &'static str {
+        match self {
+            Self::Elsewhere => "Session open elsewhere. Close it there first",
+            Self::NoAnswer => "No response from the session. It may still be running",
+            _ => self.label(),
         }
     }
 }
@@ -91,11 +106,66 @@ impl Hub {
         while self.resuming.looking.len() + self.resuming.coming.len() < AT_ONCE
             && let Some(id) = self.resuming.waiting.pop_front()
         {
-            if self.was_cut_short(&id) && self.live_session(&id).is_none() {
-                self.look_and_resume(id, cx);
+            let is_due = self.was_cut_short(&id)
+                && self.live_session(&id).is_none()
+                && !self.runs_here(&id, cx);
+            if !is_due {
+                continue;
             }
+            if !self.needs_proof(&id) {
+                self.look_and_resume(id, cx);
+                continue;
+            }
+            let (asked, session) = (self.may_still_run(&id, cx), id.clone());
+            let proving = after(asked, cx, move |this, why, cx| {
+                this.resuming.looking.remove(&session);
+                match why {
+                    None => this.look_and_resume(session, cx),
+                    Some(Cannot::NoAnswer) => {
+                        this.resuming
+                            .cannot
+                            .insert(session.clone(), Cannot::NoAnswer);
+                        let waited = cx.background_executor().timer(LOOKS_AGAIN);
+                        after(waited, cx, |this, (), cx| {
+                            this.resuming.waiting.push_back(session);
+                            this.resume_next(cx);
+                        })
+                        .detach();
+                    }
+                    Some(why) => this.cannot_resume(&session, why, cx),
+                }
+            });
+            self.resuming.looking.insert(id, proving);
         }
         cx.notify();
+    }
+
+    pub fn needs_proof(&self, session: &str) -> bool {
+        self.keeper.is_some() || self.state.running.contains_key(session)
+    }
+
+    pub fn may_still_run(&self, session: &str, cx: &App) -> Task<Option<Cannot>> {
+        let (keeper, program) = (self.keeper.clone(), self.state.running.get(session));
+        let (session, program) = (session.to_owned(), program.cloned());
+        cx.background_spawn(async move {
+            match keeper.map(|keeper| holds(&keeper, &session)) {
+                Some(Ok(true)) => Some(Cannot::Elsewhere),
+                Some(Err(_)) => Some(Cannot::NoAnswer),
+                _ => program.filter(Program::lives).map(|_| Cannot::NoAnswer),
+            }
+        })
+    }
+
+    pub(super) fn was_lost(&mut self, id: String, cx: &mut Context<Self>) {
+        let known = self.state.interrupted.get(&id);
+        let goes_on = known.is_some_and(|known| known.worked == Some(true) && known.times < MOST);
+        if known.is_some() {
+            self.cut_short.insert(id.clone());
+        }
+        if goes_on {
+            self.resuming.waiting.push_back(id);
+            self.resume_next(cx);
+        }
     }
 
     fn look_and_resume(&mut self, id: String, cx: &mut Context<Self>) {
@@ -264,6 +334,7 @@ mod tests {
     use crate::settings::{Settings, State};
     use crate::terminal::Terminal;
     use crate::ui::saying::tests::{echoing, live};
+    use crate::ui::session::SessionTab;
     use crate::ui::session::tests::Told;
     use crate::ui::{Paths, now_ms};
     use gpui_kit::TestAppContext;
@@ -426,6 +497,30 @@ mod tests {
         assert_eq!(after_a_stop, None);
         assert!(!hub.read_with(told.cx, |hub, _| hub.was_cut_short("gate")));
         drop(hub);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_session_that_may_still_run_starts_no_second_time(cx: &mut TestAppContext) {
+        let mut told = Told::new("may-still-run", cx);
+        let hub = told.hub.clone();
+        let own = Program::of(std::process::id()).unwrap();
+        hub.update(told.cx, |hub, _| {
+            hub.state.running.insert("gate".to_owned(), own);
+        });
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| tab.begin(None, window, cx));
+        });
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.is_held_back()));
+        tab.read_with(told.cx, |tab, cx| {
+            assert!(!tab.is_running(cx) && tab.terminal_that_runs().is_none());
+        });
+        hub.update(told.cx, |hub, _| hub.state.running.clear());
+        told.until(|cx| tab.read_with(cx, |tab, _| !tab.is_held_back()));
+        drop((tab, hub));
         told.end();
     }
 

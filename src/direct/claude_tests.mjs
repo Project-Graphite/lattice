@@ -33,10 +33,23 @@ let helpers = []
 let lastWords = ''
 let transcript = []
 let hears = () => {}
+let lose = () => {}
+let lost = breaks()
 
 const pause = (time = 1) => new Promise((resolve) => setTimeout(resolve, time))
 const never = () => new Promise(() => {})
 const hash = (...said) => createHash('sha256').update([key, ...said, key].join('\n')).digest('base64')
+
+function breaks() {
+  const gone = new Promise((_, reject) => {
+    lose = () => {
+      lost = breaks()
+      reject(new Error('Lattice is gone'))
+    }
+  })
+  gone.catch(() => {})
+  return gone
+}
 
 async function until(what) {
   for (let left = 2000; left > 0; left--) {
@@ -102,7 +115,7 @@ const $ = {
       const sent = JSON.parse(body)
       key ||= sent.key
       assert.equal(sent.proof, hash(sent.said))
-      const said = JSON.stringify(await lattice(JSON.parse(sent.said)))
+      const said = JSON.stringify(await Promise.race([lattice(JSON.parse(sent.said)), lost]))
       return { text: JSON.stringify({ said, proof: hash(sent.said, said) }) }
     },
   },
@@ -569,4 +582,55 @@ heard.length = 0
 await rests([], [])
 await until(() => ruled().length === 1)
 assert.deepEqual(ruled(), [false])
+
+await fire('state.set', { plugin: 'engine', key: 'mode', value: 'default' }, async () => {})
+const listing = () => asks.filter(({ input }) => input?.command === 'ls gate')
+const shows = () => heard.filter((said) => said.k === 'asks' && said.input.command === 'ls gate')
+void call('Bash', 'k1', { command: 'ls gate' })
+await until(() => listing().length === 1 && shows().length === 1)
+const [{ at }] = shows()
+heard.length = 0
+lose()
+await until(() => listing().length === 2 && shows().length === 1)
+assert.deepEqual([last('session').id, shows()[0].at], ['s1', at])
+listing()[1].answer({ decision: 'allow' })
+await until(() => heard.some((said) => said.k === 'answered' && said.at === at))
+
+const pieces = []
+let goesOn = () => {}
+async function* answer() {
+  while (true) {
+    while (pieces.length > 0) yield pieces.shift()
+    await new Promise((resolve) => (goesOn = resolve))
+  }
+}
+const writes = (piece) => {
+  pieces.push(piece)
+  goesOn()
+}
+const fits = hooks.find((hook) => hook.name === 'turn.step')
+const step = fits.run($, { turnId: 't', index: 0 }, answer)
+void (async () => {
+  for await (const _ of step);
+})()
+const written = (k) => heard.filter((said) => said.k === k).map(({ piece }) => piece).join('')
+await begins('Go on')
+writes({ kind: 'text', index: 0, text: 'The gate ' })
+writes({ kind: 'text', index: 0, text: 'opens ' })
+await until(() => written('text') === 'The gate opens ')
+heard.length = 0
+lose()
+writes({ kind: 'text', index: 0, text: 'again' })
+await until(() => written('text') === 'The gate opens again')
+const firsts = ['session', 'turn', 'text'].map((k) => heard.findIndex((said) => said.k === k))
+assert.deepEqual(firsts, firsts.toSorted((one, other) => one - other))
+writes({ kind: 'tool', index: 1, id: 'b1', name: 'Bash' })
+writes({ kind: 'input', index: 1, json: '{"command":' })
+writes({ kind: 'input', index: 1, json: '"ls"}' })
+writes({ kind: 'stop', stopReason: 'tool_use' })
+await until(() => last('stop'))
+heard.length = 0
+lose()
+await until(() => last('stop'))
+assert.deepEqual([written('text'), last('tool').id, written('input')], ['', 'b1', '{"command":"ls"}'])
 process.exit()
