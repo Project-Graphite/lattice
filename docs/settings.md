@@ -149,7 +149,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 
 ## Shared with the other Graphite apps
 
-On Windows, Lattice, Beacon, Duet and Slate share the position and display time of notifications. The settings are in `%LOCALAPPDATA%\Graphite\notifications.json`, and [the notifications page](https://github.com/Project-Graphite/modules/tree/main/notifications#settings) describes it.
+On Windows, Lattice, Beacon, Duet and Slate share the screen, position and display time of notifications. The settings are in `%LOCALAPPDATA%\Graphite\notifications.json`, and [the notifications page](https://github.com/Project-Graphite/modules/tree/main/notifications#settings) describes it.
 
 ## Language servers
 

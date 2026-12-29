@@ -152,7 +152,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - **A floating pill** shows a mark for each session over any program, and names whoever needs you. Open it with `Ctrl+Alt+Space`, and place it under **Settings > Alerts** or by dragging. It remembers its place for each arrangement of your screens.
 - **Its panel** groups your sessions, answers requests, and opens a session with its plan, steps and a box for the next prompt. Type to filter, or use [its keys](shortcuts.md#floating-pill). Snooze one session or all of them, and hide what you are done with.
 - **Compact** makes the pill as small as it gets, with one line for each session in the panel. Right-click the pill to switch.
-- **Notifications** use [the shared Graphite cards](https://github.com/Project-Graphite/modules/tree/main/notifications) on Windows and your desktop's own on Linux. Drag a card to choose where they appear.
+- **Notifications** use [the shared Graphite cards](https://github.com/Project-Graphite/modules/tree/main/notifications) on Windows and your desktop's own on Linux. Drag a card to choose where they appear, or pick the screen in **Settings > Alerts**.
 - **Alerts after closing Lattice.** Turn on **When Lattice is closed** under **Settings > Alerts**. The menu of the tray icon can then snooze and acknowledge, and on Windows, pointing at the icon shows how many need you. If you only want to wait for the agents that work now, choose **Keep running** when you close Lattice.
 - **Codex and Antigravity** show their progress here and ask their questions in their own terminal or conversation.
 

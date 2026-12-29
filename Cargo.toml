@@ -62,7 +62,7 @@ ureq = { version = "3.6", features = ["json"] }
 wry = { version = "0.57", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-graphite-notifications = { git = "https://github.com/Project-Graphite/modules", tag = "notifications/v0.2.0" }
+graphite-notifications = { git = "https://github.com/Project-Graphite/modules", tag = "notifications/v0.4.0" }
 polling = "3.12"
 webview2-com = "0.39"
 windows-core = "0.62"

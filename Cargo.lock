@@ -3823,8 +3823,8 @@ dependencies = [
 
 [[package]]
 name = "graphite-notifications"
-version = "0.2.0"
-source = "git+https://github.com/Project-Graphite/modules?tag=notifications%2Fv0.2.0#268dcda157cd9c23829af392cc602c8c901e852f"
+version = "0.4.0"
+source = "git+https://github.com/Project-Graphite/modules?tag=notifications%2Fv0.4.0#e21ab443e0b578452ccee295647780b5b08a727b"
 dependencies = [
  "serde",
  "serde_json",
