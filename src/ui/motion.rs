@@ -31,8 +31,7 @@ const RING: [(u8, u8); 8] = [
     (0, 1),
 ];
 const DIM: f32 = 0.2;
-pub const GENTLE: Duration = Duration::from_millis(32);
-const TOGETHER: Duration = Duration::from_millis(3);
+pub const BREATHES: Duration = Duration::from_millis(32);
 
 #[derive(Clone, Copy)]
 struct Pace {
@@ -85,7 +84,6 @@ impl Pace {
 
 thread_local! {
     static PACE: Cell<Pace> = const { Cell::new(Pace::USUAL) };
-    static GENTLY: Cell<Option<Instant>> = const { Cell::new(None) };
     static MARK: Cell<WorkingMark> = const { Cell::new(WorkingMark::Lap) };
 }
 
@@ -106,18 +104,22 @@ pub fn idles() -> Duration {
     PACE.get().idles
 }
 
-pub fn is_due(drawn: Option<Instant>, least: Duration, now: Instant) -> bool {
-    let since = |then: Instant| now.saturating_duration_since(then);
-    let passed = drawn.map_or(least, since);
-    if least < GENTLE {
-        return passed >= least;
+pub fn refresh(window: &Window, cx: &App) -> Duration {
+    window.refresh_interval(cx).unwrap_or_default()
+}
+
+#[derive(Default)]
+pub struct Beat(Option<Instant>);
+
+impl Beat {
+    pub fn falls(&mut self, every: Duration, now: Instant) -> bool {
+        let (next, early) = (self.0.unwrap_or(now), now + every / 2);
+        let falls = early >= next;
+        if falls {
+            self.0 = Some(next.max(now) + every);
+        }
+        falls
     }
-    let joins = GENTLY.get().is_some_and(|then| since(then) < TOGETHER);
-    let is_due = passed >= least || joins && passed >= least / 2;
-    if is_due {
-        GENTLY.set(Some(now));
-    }
-    is_due
 }
 
 pub fn vigour() -> f32 {
@@ -648,6 +650,33 @@ mod tests {
         }
         let built = cx.update(|window, _| window.layout_stats().views_built);
         assert!(built >= RING.len() as u64, "{built}");
+    }
+
+    #[test]
+    fn a_beat_follows_the_screen_on_a_clock_that_is_faster_or_uneven() {
+        let start = Instant::now();
+        let falls = |screen: u32, clock: u32, uneven: u64| {
+            let mut beat = Beat::default();
+            let ticks = (0..clock * 4).map(|at| {
+                let late = Duration::from_micros(u64::from(at % 2) * uneven);
+                start + Duration::from_secs(1) * at / clock + late
+            });
+            let every = Duration::from_secs(1) / screen;
+            ticks.filter(|now| beat.falls(every, *now)).count() as u32 / 4
+        };
+        assert_eq!(falls(240, 240, 0), 240);
+        assert_eq!(falls(240, 240, 1_200), 240);
+        assert_eq!(falls(60, 60, 1_200), 60);
+        assert!(
+            (58..=61).contains(&falls(60, 240, 0)),
+            "{}",
+            falls(60, 240, 0)
+        );
+        assert!(
+            (170..=181).contains(&falls(180, 240, 0)),
+            "{}",
+            falls(180, 240, 0)
+        );
     }
 
     struct Loads(usize, Instant);

@@ -156,8 +156,7 @@ pub fn grabbed<E: InteractiveElement + ParentElement>(
     )
 }
 
-pub fn listening<V: Holds>(is_lifted: bool, cx: &Context<V>) -> impl IntoElement + use<V> {
-    let this = cx.entity();
+pub fn listening<V: Holds>(is_lifted: bool, this: Entity<V>) -> impl IntoElement + use<V> {
     let listens = canvas(
         move |_, window, _| {
             if is_lifted {

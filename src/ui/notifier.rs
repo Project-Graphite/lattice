@@ -516,6 +516,7 @@ impl Notifier {
             is_resizable: false,
             is_minimizable: false,
             window_background: WindowBackgroundAppearance::Transparent,
+            inactive_frame_interval: None,
             ..Default::default()
         };
         let hub = self.hub.clone();

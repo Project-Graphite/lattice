@@ -59,7 +59,7 @@ pub use spaces::{
 };
 
 use super::changes::{ChangesTab, What, review};
-use super::companions::Company;
+use super::companions::{Company, are_out};
 use super::customise::Customise;
 use super::customised::ModPart;
 use super::desk::{Desk, DeskEvent};
@@ -4066,7 +4066,7 @@ impl Render for Workspace {
             }))
             .children(switcher)
             .child(body)
-            .when(self.company.read(cx).is_out(cx), |this| {
+            .when(are_out(&self.hub, &self.desk, cx), |this| {
                 this.child(self.company.clone())
             })
             .children(drives::bars(&self.hub, cx))
@@ -4133,8 +4133,10 @@ impl Render for Workspace {
 mod tests {
     use super::spaces::tests::pane;
     use super::*;
-    use crate::settings::{Settings, State};
+    use crate::settings::{Companions, Settings, State};
     use crate::ui::Paths;
+    use crate::ui::saying::tests::live;
+    use crate::ui::session::tests::Told;
     use gpui_kit::TestAppContext;
     use gpui_kit::component::Root;
     use std::prelude::v1::test;
@@ -4263,6 +4265,36 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_companion_moves_without_the_window_being_drawn_again(cx: &mut TestAppContext) {
+        let mut told = Told::new("companion-alone", cx);
+        let hub = told.hub.clone();
+        hub.update(told.cx, |hub, _| {
+            hub.settings.companions = Companions::Characters;
+            hub.live.sessions = vec![live("pear", Activity::Working, 0)];
+        });
+        let workspace = told.cx.update(|window, cx| {
+            let hub = hub.clone();
+            cx.new(|cx| Workspace::new(hub, window, cx))
+        });
+        told.show(&workspace);
+        let company = workspace.read_with(told.cx, |this, _| this.company.clone());
+        let built = |notify: &dyn Fn(&mut App), told: &mut Told| {
+            told.cx.update(|window, cx| {
+                window.reset_layout_stats();
+                notify(cx);
+            });
+            told.cx.run_until_parked();
+            told.cx
+                .update(|window, _| window.layout_stats().views_built)
+        };
+        let whole = built(&|cx| workspace.update(cx, |_, cx| cx.notify()), &mut told);
+        let step = built(&|cx| company.update(cx, |_, cx| cx.notify()), &mut told);
+        assert!(step > 0 && step < whole, "{step} of {whole}");
+        drop((company, workspace, hub));
+        told.end();
     }
 
     #[gpui_kit::test]
