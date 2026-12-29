@@ -555,8 +555,8 @@ fn every_link_gets_a_tab_of_its_own_and_an_open_page_is_shown_again(cx: &mut Tes
         let mut follow = |page: &str| {
             let url = format!("https://example.com/{page}");
             let private = false;
-            this.open(Open::Tab { url, private }, window, cx);
-            (this.active().unwrap(), this.tabs.len())
+            let tab = this.place(Open::Tab { url, private }, None, window, cx);
+            (tab.unwrap(), this.tabs.len())
         };
         let (first, second, again) = (follow("one"), follow("two"), follow("one"));
         assert_ne!(first.0, second.0);
