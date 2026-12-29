@@ -871,13 +871,13 @@ impl Explorer {
 
     fn take_back(&mut self, done: Done, when: SystemTime, cx: &mut Context<Self>) {
         let undoing = async move {
-            let problem = ops::undo(&done).err();
-            let (back, left) = match &done {
-                Done::Moved(pairs) if problem.is_some() => {
-                    pairs.iter().cloned().partition(ops::is_back)
+            let (back, left, problem) = match &done {
+                Done::Moved(pairs) => {
+                    let (left, problem) = ops::move_back(pairs);
+                    let (left, back) = pairs.split_at(left);
+                    (back.to_vec(), left.to_vec(), problem)
                 }
-                Done::Moved(pairs) => (pairs.clone(), Vec::new()),
-                _ => Default::default(),
+                _ => (Vec::new(), Vec::new(), ops::undo(&done).err()),
             };
             (done, problem, back, left)
         };

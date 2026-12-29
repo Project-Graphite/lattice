@@ -886,17 +886,36 @@ impl FileTab {
         true
     }
 
-    fn write_now(&self, cx: &mut Context<Self>) -> Result<(), String> {
+    fn write_now(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(code) = self.code() else {
             return Ok(());
         };
-        let outgoing = code.outgoing(By::Leaving, cx)?;
-        let (disk, bytes) = (&code.disk, &outgoing.bytes);
-        safety::save(disk, &self.path, bytes, code.stamp, None, true, false)
+        let mut outgoing = code.outgoing(By::Leaving, cx)?;
+        let (disk, bytes) = (&code.disk, std::mem::take(&mut outgoing.bytes));
+        let stamp = safety::save(disk, &self.path, &bytes, code.stamp, None, true, false)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "the file changed on disk".to_owned())?;
-        self.keep_saved(outgoing.bytes, cx);
+        self.keep_saved(bytes, cx);
+        self.has_saved(outgoing, stamp, cx);
         Ok(())
+    }
+
+    fn has_saved(&mut self, outgoing: Outgoing, stamp: Stamp, cx: &mut Context<Self>) {
+        let Some(code) = self.code_mut() else {
+            return;
+        };
+        code.stamp = stamp;
+        code.shape = outgoing.shape;
+        code.converted = false;
+        code.saved = Rope::from(outgoing.tidied.as_str());
+        code.help.update(cx, |help, _| help.saved());
+        if outgoing.tidied != outgoing.before.as_ref()
+            && code.editor.read(cx).value() == outgoing.before
+        {
+            code.tidied = Some(outgoing.tidied);
+        }
+        self.gone = false;
+        cx.emit(FileEvent::Changed);
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
@@ -948,12 +967,7 @@ impl FileTab {
         let Some(code) = self.code_mut() else {
             return;
         };
-        let Outgoing {
-            before,
-            tidied,
-            shape,
-            bytes,
-        } = match code.outgoing(by, cx) {
+        let mut outgoing = match code.outgoing(by, cx) {
             Ok(outgoing) => outgoing,
             Err(problem) => {
                 code.cannot_save = true;
@@ -966,6 +980,7 @@ impl FileTab {
         let is_over = code.holds.first().map(|until| until.is_over.clone());
         let (known, disk, path) = (code.stamp, code.disk.clone(), self.path.clone());
         let data = self.hub.read(cx).paths.data.clone();
+        let bytes = std::mem::take(&mut outgoing.bytes);
         let writing = cx.background_spawn(async move {
             let is_over = is_over.as_deref();
             let written = safety::save(&disk, &path, &bytes, known, is_over, false, by == By::Hand);
@@ -983,19 +998,12 @@ impl FileTab {
             };
             code.writing = false;
             code.cannot_save = written.is_err();
-            code.holds.clear();
+            let holds = std::mem::take(&mut code.holds);
             let again = code.save_again.take();
+            let latest = *locked(&code.disk);
             match written {
-                Ok(Some(stamp)) => {
-                    code.stamp = stamp;
-                    code.shape = shape;
-                    code.converted = false;
-                    code.saved = Rope::from(tidied.as_str());
-                    code.help.update(cx, |help, _| help.saved());
-                    if tidied != before.as_ref() && code.editor.read(cx).value() == before {
-                        code.tidied = Some(tidied);
-                    }
-                    this.gone = false;
+                Ok(Some(stamp)) if latest == Some(stamp) => {
+                    this.has_saved(outgoing, stamp, cx);
                     this.hub.update(cx, |hub, cx| {
                         if by == By::Hand {
                             hub.say(format!("Saved {name}"), cx);
@@ -1003,18 +1011,20 @@ impl FileTab {
                         hub.reread_settings(cx);
                     });
                     this.tell_of_changes(cx);
-                    cx.emit(FileEvent::Changed);
                 }
                 Ok(None) if by == By::Hand && again != Some(By::Hand) => {
                     this.fail(format!("Not saved: {name} changed on disk"), cx);
                 }
-                Ok(None) => {}
+                Ok(_) => {}
                 Err(error) => this.fail(format!("Not saved: {error}"), cx),
             }
             this.settle(cx);
             this.keep_draft(cx);
             if let Some(by) = again {
                 this.write(by, cx);
+                if let Some(code) = this.code_mut().filter(|code| code.writing) {
+                    code.holds = holds;
+                }
             }
             cx.notify();
         }));

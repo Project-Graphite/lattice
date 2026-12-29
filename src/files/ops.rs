@@ -185,8 +185,18 @@ pub fn move_into(sources: &[PathBuf], folder: &Path) -> (Done, Option<String>) {
     (Done::Moved(moved), None)
 }
 
-pub fn is_back((from, to): &(PathBuf, PathBuf)) -> bool {
-    is_there(from) && !is_there(to)
+pub fn move_back(pairs: &[(PathBuf, PathBuf)]) -> (usize, Option<String>) {
+    for (at, (from, to)) in pairs.iter().enumerate().rev() {
+        let problem = if is_there(from) && !same(from, to) {
+            Some(taken(from))
+        } else {
+            relocate(to, from).err().map(|error| told(to, error))
+        };
+        if problem.is_some() {
+            return (at + 1, problem);
+        }
+    }
+    (0, None)
 }
 
 pub fn undo(done: &Done) -> Result<(), String> {
@@ -203,12 +213,7 @@ pub fn undo(done: &Done) -> Result<(), String> {
                 recycle(&there)
             }
         }
-        Done::Moved(pairs) => pairs.iter().rev().try_for_each(|(from, to)| {
-            if is_there(from) && !same(from, to) {
-                return Err(taken(from));
-            }
-            relocate(to, from).map_err(|error| told(to, error))
-        }),
+        Done::Moved(pairs) => move_back(pairs).1.map_or(Ok(()), Err),
         Done::Deleted(paths) => paths.iter().try_for_each(|path| restore(path)),
     }
 }
@@ -297,24 +302,25 @@ mod tests {
         let root = scratch("partly");
         let to = root.join("to");
         fs::create_dir_all(&to).unwrap();
-        let sources = ["a.txt", "b.txt"].map(|name| root.join(name));
+        let sources = ["a.txt", "b.txt", "c.txt"].map(|name| root.join(name));
         for source in &sources {
             fs::write(source, "mine").unwrap();
         }
         let (moved, problem) = move_into(&sources, &to);
         assert_eq!(problem, None);
-        fs::write(&sources[0], "in the way").unwrap();
-        assert!(undo(&moved).is_err());
         let Done::Moved(pairs) = moved else {
             unreachable!();
         };
-        let (back, rest) = pairs.iter().cloned().partition::<Vec<_>, _>(is_back);
-        assert_eq!(
-            (back, &rest),
-            (vec![pairs[1].clone()], &vec![pairs[0].clone()])
-        );
-        fs::remove_file(&sources[0]).unwrap();
-        undo(&Done::Moved(rest)).unwrap();
+        let aside = root.join("aside.txt");
+        fs::rename(&pairs[1].1, &aside).unwrap();
+        fs::write(&sources[1], "someone else").unwrap();
+        let (left, problem) = move_back(&pairs);
+        assert_eq!((left, problem), (2, Some(taken(&sources[1]))));
+        assert_eq!(fs::read_to_string(&sources[2]).unwrap(), "mine");
+        assert!(!sources[0].exists());
+        fs::rename(&aside, &pairs[1].1).unwrap();
+        fs::remove_file(&sources[1]).unwrap();
+        assert_eq!(move_back(&pairs[..left]), (0, None));
         assert!(sources.iter().all(|source| source.is_file()));
         fs::remove_dir_all(root).unwrap();
     }

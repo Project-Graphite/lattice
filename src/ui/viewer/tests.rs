@@ -967,6 +967,82 @@ fn what_changes_during_a_save_is_saved_on_a_pause_and_on_closing(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn a_file_saved_on_closing_that_stays_open_knows_what_it_saved(cx: &mut TestAppContext) {
+    let opened = open(cx, "stays.txt", "one\n");
+    let path = opened.folder.join("stays.txt");
+    let file = opened.file.clone();
+    let on_disk = || fs::read_to_string(&path).unwrap();
+    let change = |typed: &str, by: Option<By>, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            file.update(cx, |file, cx| {
+                let editor = file.code().unwrap().editor.clone();
+                text::replace_text(&editor, typed, window, cx);
+                file.settle(cx);
+                if let Some(by) = by {
+                    file.write(by, cx);
+                }
+            });
+        });
+    };
+    file.update(opened.cx, |file, cx| {
+        file.hub.clone().update(cx, |hub, cx| {
+            hub.change_settings(
+                |settings| settings.editor.autosave = Autosave::AfterPause,
+                cx,
+            );
+        });
+    });
+    for typed in ["mine\n", "one\n"] {
+        change(typed, None, opened.cx);
+        assert!(file.read_with(opened.cx, |file, _| file.unsaved));
+        assert!(file.update(opened.cx, |file, cx| file.close(cx)));
+        assert_eq!(on_disk(), typed);
+    }
+    change("first\n", Some(By::Pause), opened.cx);
+    while on_disk() != "first\n" {
+        assert!(opened.cx.executor().tick());
+    }
+    change("second\n", None, opened.cx);
+    file.update(opened.cx, |file, cx| {
+        assert!(file.code().unwrap().writing);
+        assert!(file.close(cx));
+    });
+    opened.cx.run_until_parked();
+    assert_eq!(on_disk(), "second\n");
+    assert!(file.read_with(opened.cx, |file, _| file.is_saved()));
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn claude_waits_for_the_save_that_has_the_newest_text(cx: &mut TestAppContext) {
+    let opened = open(cx, "newest.txt", "one\n");
+    let path = opened.folder.join("newest.txt");
+    let file = opened.file.clone();
+    let hub = file.read_with(opened.cx, |file, _| file.hub.clone());
+    opened.cx.simulate_input("a ");
+    file.update(opened.cx, |file, cx| {
+        file.write(By::Pause, cx);
+        assert!(file.code().unwrap().writing);
+    });
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| {
+            let editor = file.code().unwrap().editor.clone();
+            text::replace_text(&editor, "newest\n", window, cx);
+            file.settle(cx);
+        });
+    });
+    let (until, saved) = Until::new();
+    hub.update(opened.cx, |_, cx| {
+        cx.emit(HubEvent::Save(path.clone(), until));
+    });
+    while saved.try_recv() == Err(TryRecvError::Empty) {
+        assert!(opened.cx.executor().tick());
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), "newest\n");
+    opened.done();
+}
+
+#[gpui_kit::test]
 fn a_moved_file_follows_the_rules_of_its_new_folder(cx: &mut TestAppContext) {
     let opened = open(cx, "moves.txt", "one  \n");
     let (file, folder) = (opened.file.clone(), opened.folder.join("strict"));

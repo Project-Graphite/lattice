@@ -221,13 +221,22 @@ impl SessionTab {
         let Some(id) = self.id.clone() else {
             return;
         };
-        let words = as_a_prompt(message.whole());
-        self.hub
-            .update(cx, |hub, _| hub.first_words.insert(id, words));
+        let waits = !message.pictures.is_empty();
+        if !waits {
+            let words = as_a_prompt(message.whole());
+            self.hub
+                .update(cx, |hub, _| hub.first_words.insert(id, words));
+        }
         self.launch(window, cx);
         if self.terminal.is_some() {
-            self.clear_box(window, cx);
-            self.show_said(&message);
+            if waits {
+                self.goes_on(true, cx);
+                self.look_at_place(cx);
+                self.say_once_up(message, window, cx);
+            } else {
+                self.clear_box(window, cx);
+                self.show_said(&message);
+            }
             (self.reading, self.awaits) = (true, None);
             cx.emit(SessionEvent::Changed);
         }
