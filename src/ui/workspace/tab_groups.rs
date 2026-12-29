@@ -33,6 +33,10 @@ pub(super) enum Joins {
     Link(Open),
 }
 
+fn is_empty(closed: &Open) -> bool {
+    matches!(closed, Open::Closed { tabs, .. } if tabs.is_empty())
+}
+
 impl Joins {
     fn join(
         self,
@@ -731,12 +735,13 @@ impl Workspace {
         let active = self.active();
         let mut tabs = group.tabs.clone();
         tabs.sort_by_key(|&tab| Some(tab) == active);
+        self.closed.retain(|open| !is_empty(open));
         self.closed.push(Open::Closed {
             tabs: Vec::new(),
             group,
             whole: true,
         });
-        self.close_several(tabs, window, cx);
+        self.close_several(tabs, Some(id), window, cx);
     }
 
     pub(super) fn note_closed(&mut self, tab: u64, open: Open, group: Option<TabGroup<u64>>) {
@@ -752,7 +757,7 @@ impl Workspace {
                     tabs,
                     group: known,
                     whole: true,
-                } if known.id == group.id => Some(tabs),
+                } if known.id == group.id && self.closing_group == Some(group.id) => Some(tabs),
                 _ => None,
             });
         match whole {
@@ -767,7 +772,6 @@ impl Workspace {
 
     pub(super) fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut closed = std::iter::from_fn(|| self.closed.pop());
-        let is_empty = |open: &Open| matches!(open, Open::Closed { tabs, .. } if tabs.is_empty());
         let (tabs, group) = match closed.find(|open| !is_empty(open)) {
             Some(Open::Closed { tabs, group, .. }) => (tabs, Some(group)),
             Some(open) => (vec![(0, open)], None),
@@ -1097,7 +1101,7 @@ impl Workspace {
                     &this,
                     format!("Close {}", plural(tabs.len(), "tab")),
                     IconName::Close,
-                    move |this, window, cx| this.close_several(tabs.clone(), window, cx),
+                    move |this, window, cx| this.close_several(tabs.clone(), None, window, cx),
                 ))
         })
     }

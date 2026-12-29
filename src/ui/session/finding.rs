@@ -9,6 +9,7 @@ use gpui_kit::base::TextSelection;
 use gpui_kit::component::input::{IndentInline, InputEvent, InputState, SelectAll};
 use gpui_kit::*;
 use regex::{Regex, RegexBuilder};
+use std::collections::HashSet;
 
 pub type Spot = (u64, Option<usize>);
 
@@ -210,8 +211,24 @@ impl SessionTab {
         self.said().place(index) == Some(place)
             && match nth {
                 Some(nth) => self.nth_there(index) == nth,
-                None => !self.said().entries[index].is_hidden(),
+                None => self.shown_there(index) == Some(index),
             }
+    }
+
+    fn shown_there(&self, index: usize) -> Option<usize> {
+        let said = self.said();
+        let first = index - self.nth_there(index);
+        let there =
+            (first..said.entries.len()).take_while(|&at| said.place(at) == said.place(index));
+        let mut shown = there.filter(|&at| !said.entries[at].is_hidden());
+        let wanted = self
+            .search
+            .as_ref()
+            .and_then(|search| search.wanted.as_ref());
+        shown
+            .clone()
+            .find(|&at| wanted.is_some_and(|wanted| holds(&said.entries[at], wanted)))
+            .or_else(|| shown.next())
     }
 
     pub(super) fn line_found(&self, index: usize, text: &str) -> Option<usize> {
@@ -225,10 +242,7 @@ impl SessionTab {
         let entries = self.said().entries.iter().enumerate();
         entries
             .filter(|(_, entry)| holds(entry, wanted))
-            .filter_map(|(at, entry)| {
-                let nth = entry.is_hidden().then(|| self.nth_there(at));
-                Some((self.said().place(at)?, nth))
-            })
+            .filter_map(|(at, _)| Some((self.said().place(at)?, Some(self.nth_there(at)))))
             .collect()
     }
 
@@ -253,16 +267,18 @@ impl SessionTab {
             let parts = saved.and_then(|(agent, path, _)| saved::parts(agent, &path).ok());
             let parts = parts.unwrap_or_default();
             let own = parts.last().map_or(0, |part| part.from);
+            let held = known.iter().map(|&(place, _)| place);
+            let held = held.collect::<HashSet<_>>();
             let mut places = known;
             for part in parts {
                 let found = said::places(&database, &query, &part.path).unwrap_or_default();
                 let within = found.into_iter().map(|place| part.from + place);
-                let within = within.filter(|place| *place < part.until);
+                let within = within.filter(|place| *place < part.until && !held.contains(place));
                 places.extend(within.map(|place| (place, None)));
             }
             places.sort_unstable();
             places.dedup();
-            (places, wanted.map(|place| (own + place, None)))
+            (places, wanted.map(|place| own + place))
         });
         if let Some(search) = &mut self.search {
             search.finding = Some(after(finding, cx, |this, (places, wanted), cx| {
@@ -271,7 +287,16 @@ impl SessionTab {
         }
     }
 
-    fn found(&mut self, places: Vec<Spot>, wanted: Option<Spot>, cx: &mut Context<Self>) {
+    fn found(&mut self, places: Vec<Spot>, wanted: Option<u64>, cx: &mut Context<Self>) {
+        let wanted = wanted.map(|place| {
+            let shown = (0..self.said().entries.len()).find(|&at| self.is_at(at, (place, None)));
+            let spot = (place, shown.map(|at| self.nth_there(at)));
+            if places.contains(&spot) {
+                spot
+            } else {
+                (place, None)
+            }
+        });
         let Some(search) = &mut self.search else {
             return;
         };
@@ -484,6 +509,52 @@ mod tests {
         tab.read_with(told.cx, |tab, _| {
             assert_eq!(tab.search.as_ref().unwrap().places.len(), 1);
             assert_eq!(tab.line_found(121, "The hinge\nThe latch"), Some(1));
+        });
+        drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn every_match_in_one_line_of_the_history_is_reached(cx: &mut TestAppContext) {
+        let mut told = Told::new("found-beside", cx);
+        let hub = told.hub.clone();
+        let path = hub.read_with(told.cx, |hub, _| hub.paths.home.clone());
+        let path = path.join(".claude/projects/orchard/gate.jsonl");
+        let words = ["The post", "The hinge creaks", "The hinge is oiled"];
+        let words = words.map(|text| json!({ "type": "text", "text": text }));
+        let line = json!({ "type": "assistant", "message": { "stop_reason": "end_turn", "content": words } });
+        let mut file = fs::File::options().append(true).open(path).unwrap();
+        writeln!(file, "{line}").unwrap();
+        drop(file);
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.said().entries.len() == 124));
+        let found = |tab: &SessionTab| tab.search.as_ref().unwrap().found;
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.search("hinge".to_owned(), window, cx);
+                tab.find_again(None, cx);
+            });
+        });
+        told.until(|cx| tab.read_with(cx, |tab, _| found(tab).is_some()));
+        tab.update(told.cx, |tab, cx| {
+            assert_eq!(tab.search.as_ref().unwrap().places.len(), 2);
+            assert_eq!(found(tab), Some(Row::Entry(123)));
+            tab.step(-1, cx);
+            assert_eq!(found(tab), Some(Row::Entry(122)));
+            assert_eq!(tab.line_found(121, "The post"), None);
+            let place = tab.said().place(122).unwrap();
+            assert!(tab.is_at(122, (place, None)) && !tab.is_at(121, (place, None)));
+            tab.find_again(Some(place), cx);
+        });
+        told.cx.run_until_parked();
+        tab.read_with(told.cx, |tab, _| {
+            assert_eq!(tab.search.as_ref().unwrap().places.len(), 2);
+            assert_eq!(found(tab), Some(Row::Entry(122)));
         });
         drop((tab, hub));
         told.end();

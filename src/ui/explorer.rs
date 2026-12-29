@@ -839,7 +839,7 @@ impl Explorer {
             return;
         };
         let Done::Made(made) = &done else {
-            self.take_back(done, cx);
+            self.take_back(done, when, cx);
             return;
         };
         let title = match made.as_slice() {
@@ -850,7 +850,7 @@ impl Explorer {
         let looking = async move { made.iter().any(|path| ops::edited_since(path, when)) };
         spawn_then_in(window, cx, looking, move |this, edited, window, cx| {
             if !edited {
-                this.take_back(done, cx);
+                this.take_back(done, when, cx);
                 return;
             }
             this.done = Some((done.clone(), when));
@@ -860,7 +860,7 @@ impl Explorer {
                 format!("Move to {BIN}"),
                 move |this, cx| {
                     this.done = None;
-                    this.take_back(done.clone(), cx);
+                    this.take_back(done.clone(), when, cx);
                 },
                 window,
                 cx,
@@ -869,28 +869,35 @@ impl Explorer {
         .detach();
     }
 
-    fn take_back(&mut self, done: Done, cx: &mut Context<Self>) {
-        let undone = done.clone();
-        spawn_then(cx, async move { ops::undo(&undone) }, |this, result, cx| {
-            match result {
-                Ok(()) => {
-                    match done {
-                        Done::Made(paths) => {
-                            this.tell(HubEvent::FilesRemoved(paths), cx);
-                        }
-                        Done::Moved(pairs) => {
-                            let back = pairs
-                                .into_iter()
-                                .map(|(from, to)| (to, from))
-                                .collect::<Vec<_>>();
-                            this.keep_open(&back, cx);
-                            this.tell(HubEvent::FilesMoved(back), cx);
-                        }
-                        Done::Deleted(_) => {}
-                    }
-                    this.hub.say("Undone", cx);
+    fn take_back(&mut self, done: Done, when: SystemTime, cx: &mut Context<Self>) {
+        let undoing = async move {
+            let (back, left, problem) = match &done {
+                Done::Moved(pairs) => {
+                    let (left, problem) = ops::move_back(pairs);
+                    let (left, back) = pairs.split_at(left);
+                    (back.to_vec(), left.to_vec(), problem)
                 }
-                Err(problem) => this.hub.fail(problem, cx),
+                _ => (Vec::new(), Vec::new(), ops::undo(&done).err()),
+            };
+            (done, problem, back, left)
+        };
+        spawn_then(cx, undoing, move |this, (done, problem, back, left), cx| {
+            if !back.is_empty() {
+                let back = back.into_iter().map(|(from, to)| (to, from));
+                let back = back.collect::<Vec<_>>();
+                this.keep_open(&back, cx);
+                this.tell(HubEvent::FilesMoved(back), cx);
+            }
+            if !left.is_empty() && this.done.is_none() {
+                this.done = Some((Done::Moved(left), when));
+            }
+            if let Some(problem) = problem {
+                this.hub.fail(problem, cx);
+            } else {
+                if let Done::Made(paths) = done {
+                    this.tell(HubEvent::FilesRemoved(paths), cx);
+                }
+                this.hub.say("Undone", cx);
             }
             this.refresh(cx);
         })

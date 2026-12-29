@@ -1,7 +1,7 @@
 use super::rpc::{Out, Protocol};
 use super::{
-    Answer, Asked, Command, Event, Model, Offer, Offers, Sandbox, Status, list, offer, questions,
-    refused, text, unnamed,
+    Answer, Asked, Command, Event, Model, Offer, Offers, Sandbox, Status, list, offer, picked,
+    questions, refused, text, told_apart, unnamed,
 };
 use crate::agents::edits::Kind;
 use crate::agents::proposal;
@@ -338,18 +338,22 @@ fn permissions(params: &Value) -> Request {
 }
 
 fn asked_question(params: &Value) -> Request {
-    let asked = questions(list(&params["questions"]).map(|one| {
+    let named =
+        list(&params["questions"]).map(|one| (text(&one["question"]), text(&one["header"])));
+    let told = told_apart(named);
+    let asked = told.iter().zip(list(&params["questions"]));
+    let asked = questions(asked.map(|(question, one)| {
         let options = list(&one["options"])
             .map(|option| (text(&option["label"]), text(&option["description"])));
         (
-            text(&one["question"]),
+            question.clone(),
             text(&one["header"]),
             false,
             options.collect(),
         )
     }));
-    let ids = list(&params["questions"]).map(|one| (text(&one["question"]), text(&one["id"])));
-    let reply = Reply::Questions(ids.collect());
+    let ids = list(&params["questions"]).map(|one| text(&one["id"]));
+    let reply = Reply::Questions(told.into_iter().zip(ids).collect());
     ("AskUserQuestion".to_owned(), asked, None, reply)
 }
 
@@ -376,19 +380,19 @@ fn choices(field: &Value) -> Vec<(String, Value)> {
 fn asked_for<'a>(
     fields: impl Iterator<Item = (&'a String, &'a Value)>,
 ) -> Vec<(String, &'a String, &'a Value)> {
-    let mut asked = Vec::<(String, _, _)>::new();
-    for (name, field) in fields {
+    let fields = fields.collect::<Vec<_>>();
+    let told = told_apart(fields.iter().map(|(name, field)| {
         let title = field["title"].as_str().unwrap_or(name);
-        let mut question = match field["description"].as_str() {
+        let question = match field["description"].as_str() {
             Some(about) => format!("{title}: {about}"),
             None => title.to_owned(),
         };
-        while asked.iter().any(|(known, ..)| *known == question) {
-            question = format!("{question} ({name})");
-        }
-        asked.push((question, name, field));
-    }
+        (question, name.to_string())
+    }));
+    let asked = told.into_iter().zip(fields);
     asked
+        .map(|(question, (name, field))| (question, name, field))
+        .collect()
 }
 
 fn filled(field: &Value, answer: &str) -> Value {
@@ -398,7 +402,21 @@ fn filled(field: &Value, answer: &str) -> Value {
         known.map_or_else(|| label.into(), |(_, value)| value.clone())
     };
     match field["type"].as_str() {
-        Some("array") => answer.split(", ").map(chosen).collect(),
+        Some("array") => {
+            let (mut rest, mut values) = (answer, Vec::new());
+            while !rest.is_empty() {
+                let labels = choices.iter().map(|(label, _)| label.as_str());
+                if let Some((at, more)) = picked(rest, labels) {
+                    values.push(choices[at].1.clone());
+                    rest = more;
+                } else {
+                    let (one, more) = rest.split_once(", ").unwrap_or((rest, ""));
+                    values.push(one.into());
+                    rest = more;
+                }
+            }
+            values.into()
+        }
         Some("number" | "integer") => {
             serde_json::from_str(answer).unwrap_or_else(|_| answer.into())
         }
@@ -1222,10 +1240,10 @@ impl Codex {
     }
 
     fn ask_later(&mut self, key: String, asked: &Value, out: &mut Out) {
-        let titles = list(asked).map(|one| text(&one["title"])).collect();
-        let input = questions(list(asked).map(|one| {
+        let titles = told_apart(list(asked).map(|one| (text(&one["title"]), String::new())));
+        let input = questions(titles.iter().zip(list(asked)).map(|(title, one)| {
             let options = list(&one["options"]).map(|label| (text(label), String::new()));
-            (text(&one["title"]), String::new(), false, options.collect())
+            (title.clone(), String::new(), false, options.collect())
         }));
         out.tell(Event::Asks(Asked::new(
             &key,
@@ -2288,6 +2306,33 @@ mod tests {
         );
         talk.ask(5, "item/tool/requestUserInput", params);
         assert_eq!(talk.say("5", deny(None, false)), json!({"answers": {}}));
+    }
+
+    #[test]
+    fn questions_with_the_same_words_keep_their_own_answers() {
+        let mut talk = Talk::open();
+        let same =
+            |id: &str, header: &str| json!({"id": id, "header": header, "question": "Which one?"});
+        let params = json!({"questions": [same("a", "Gate"), same("b", "Fence"), same("c", "")]});
+        let asked = talk.ask(4, "item/tool/requestUserInput", params);
+        let told = asked.input["questions"].as_array().unwrap().iter();
+        let told = told.map(|one| text(&one["question"])).collect::<Vec<_>>();
+        assert_eq!(told, ["Which one?", "Which one? (Fence)", "Which one? (3)"]);
+        let given = json!({&told[0]: "Red", &told[1]: "Blue", &told[2]: "Green"});
+        assert_eq!(
+            talk.say("4", answers(given)),
+            json!({"answers": {"a": {"answers": ["Red"]}, "b": {"answers": ["Blue"]},
+                "c": {"answers": ["Green"]}}})
+        );
+    }
+
+    #[test]
+    fn choices_with_commas_are_told_apart() {
+        let field = json!({"type": "array", "items": {"anyOf": [{"const": 1, "title": "Red"},
+            {"const": 2, "title": "Red, dark"}, {"const": 3, "title": "Blue"}]}});
+        assert_eq!(filled(&field, "Red, dark, Blue"), json!([2, 3]));
+        assert_eq!(filled(&field, "Red, Blue"), json!([1, 3]));
+        assert_eq!(filled(&field, "Red, Rose, Blue"), json!([1, "Rose", 3]));
     }
 
     #[test]

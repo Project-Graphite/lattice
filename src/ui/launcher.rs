@@ -183,12 +183,16 @@ impl Launcher {
             self.hub.update(cx, |hub, cx| {
                 let (settings, home) = (&hub.settings, &hub.paths.home);
                 let name = hub.naming.take();
-                let launch = match what {
+                let (launch, answers) = match what {
                     What::Agent(agent) => {
                         let account = self.account_config().filter(|_| agent == Agent::Claude);
-                        launch::start(agent, cwd, account.as_deref(), settings, home)
+                        let launch =
+                            launch::start(agent, cwd.clone(), account.as_deref(), settings, home);
+                        let answers = launch.as_ref().ok();
+                        let answers = answers.and_then(|launch| hub.answers(agent, &cwd, launch));
+                        (launch, answers)
                     }
-                    _ => Ok(launch::shell(Some(cwd), settings)),
+                    _ => (Ok(launch::shell(Some(cwd), settings)), None),
                 };
                 let launch = launch.map(|mut launch| {
                     if let Some(name) = name {
@@ -196,7 +200,7 @@ impl Launcher {
                     }
                     launch
                 });
-                hub.open_in_windows_terminal(&wt, launch, cx);
+                hub.open_in_windows_terminal(wt, launch, answers, cx);
             });
             return cx.emit(PaletteEvent::Closed);
         }

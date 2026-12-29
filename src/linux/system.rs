@@ -174,6 +174,10 @@ pub fn is_running(pid: u32) -> bool {
     stat(pid).is_some_and(|stat| !stat.ended)
 }
 
+pub fn created(pid: u32) -> Option<u64> {
+    stat(pid).map(|stat| stat.started)
+}
+
 pub fn end_if_it_stays(pid: u32) {
     let Some(stat) = stat(pid) else {
         return;

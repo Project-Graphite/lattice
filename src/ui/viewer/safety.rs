@@ -151,7 +151,7 @@ pub fn save(
     brings_back: bool,
 ) -> io::Result<Option<Stamp>> {
     let mut last = locked(disk);
-    let held = is_over.map(|_| fs::read(path));
+    let held = fs::read(path);
     let changed = match fs::metadata(path) {
         Ok(metadata) => {
             let found = Stamp::of(&metadata);
@@ -162,16 +162,18 @@ pub fn save(
     if changed {
         return Ok(None);
     }
-    if let Some((is_over, held)) = is_over.zip(held.transpose()?) {
-        let is_swapped = files::swap_when(path, Some(&held), bytes, || {
+    let is_written = match (held, is_over) {
+        (Err(error), None) if brings_back && error.kind() == io::ErrorKind::NotFound => {
+            files::write(path, bytes).map(|()| true)
+        }
+        (held, None) => files::write_over(path, &held?, bytes),
+        (held, Some(is_over)) => files::swap_when(path, Some(&held?), bytes, || {
             let is_over = locked(is_over);
             (!*is_over).then_some(is_over)
-        })?;
-        if !is_swapped {
-            return Ok(None);
-        }
-    } else {
-        files::write(path, bytes)?;
+        }),
+    };
+    if !is_written? {
+        return Ok(None);
     }
     let stamp = Stamp::of(&fs::metadata(path)?);
     *last = Some(stamp);

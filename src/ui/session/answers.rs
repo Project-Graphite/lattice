@@ -29,6 +29,7 @@ pub struct Answers {
     opened: HashSet<u64>,
     arrived: Arrivals,
     pub is_stale: bool,
+    pub problem: Option<String>,
     _counting: Option<Task<()>>,
 }
 
@@ -76,11 +77,13 @@ impl SessionTab {
                         this.answers.arrived.add(place, now);
                     }
                     this.answers.shown = shown;
+                    this.answers.problem = None;
                     this.list.remeasure_items(0..this.rows.len());
                     cx.notify();
                 }
                 Err(error) => {
-                    this.problem = Some(format!("Couldn't read changes: {error}"));
+                    this.answers.problem = Some(format!("Couldn't read changes: {error}"));
+                    cx.notify();
                 }
             }
             this.count_answers(cx);

@@ -37,6 +37,7 @@ pub use shells::tagged;
 
 use crate::mailbox::Mailbox;
 use crate::theme::ink;
+use crate::trusting::Answers;
 use crate::ui::asker::About;
 use crate::ui::autoscroll::{self, Autoscroll, Autoscrolls, autoscrolled};
 use crate::ui::list::List;
@@ -56,6 +57,7 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -153,7 +155,6 @@ pub enum TerminalEvent {
     Standing,
     #[cfg(windows)]
     Missing,
-    #[cfg(windows)]
     Failed(String),
 }
 
@@ -233,7 +234,9 @@ pub struct Terminal {
     folder: Option<PathBuf>,
     tags: tags::Tags,
     problems: Option<(Entity<List>, Subscription)>,
+    early: RefCell<Vec<u8>>,
     _listing: Option<Task<()>>,
+    _starting: Option<Task<()>>,
 }
 
 impl EventEmitter<TerminalEvent> for Terminal {}
@@ -421,6 +424,56 @@ impl Terminal {
         Self::attach(launch.start()?, launch, settings, cx)
     }
 
+    pub fn open_after(
+        answers: Option<Answers>,
+        launch: Launch,
+        settings: &Settings,
+        cx: &mut App,
+    ) -> std::io::Result<Entity<Self>> {
+        let Some(answers) = answers else {
+            return Self::open(launch, settings, cx);
+        };
+        launch.check_folder()?;
+        let listener = listener();
+        let term = screen(listener.clone(), settings);
+        let saved = cx.background_spawn(async move { answers.save() });
+        Ok(cx.new(|cx| {
+            let mut this = Self::new(term, launch, settings, cx);
+            this._events = Some(Self::listen(listener.clone(), cx));
+            this._starting = Some(cx.spawn(async move |this, cx| {
+                saved.await;
+                this.update(cx, |this: &mut Self, cx| {
+                    if !this.stopped {
+                        let early = this.early.take();
+                        this.start_here(listener, early, cx);
+                    }
+                })
+                .ok();
+            }));
+            this
+        }))
+    }
+
+    fn start_here(&mut self, listener: Listener, early: Vec<u8>, cx: &mut Context<Self>) {
+        let started = self
+            .launch
+            .start()
+            .and_then(|pty| run(pty, self.term.clone(), listener));
+        match started {
+            Ok((sender, pid)) => {
+                self.sender = Some(sender);
+                self.pid = pid;
+                self.began = Instant::now();
+                let size = std::mem::replace(&mut self.size, FIRST_SIZE);
+                self.resize(size);
+                if !early.is_empty() {
+                    self.write(early);
+                }
+            }
+            Err(problem) => cx.emit(TerminalEvent::Failed(problem.to_string())),
+        }
+    }
+
     fn attach(
         pty: tty::Pty,
         launch: Launch,
@@ -457,7 +510,9 @@ impl Terminal {
             replay: None,
             tags: tags::Tags::new(&launch),
             problems: None,
+            early: RefCell::default(),
             _listing: None,
+            _starting: None,
             launch,
             size: FIRST_SIZE,
             bounds: Bounds::default(),
@@ -637,6 +692,8 @@ impl Terminal {
             kept.write(&bytes.into());
         } else if let Some(sender) = &self.sender {
             let _ = sender.send(Msg::Input(bytes.into()));
+        } else {
+            self.early.borrow_mut().extend_from_slice(&bytes.into());
         }
     }
 
@@ -1550,6 +1607,39 @@ pub mod tests {
         wait_for(&terminal, cx, |terminal| {
             terminal.screen_text().contains("42")
         });
+    }
+
+    #[gpui_kit::test]
+    fn what_is_typed_before_the_program_starts_reaches_it(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (args, typed, pasted): (&[&str], _, _) = if cfg!(windows) {
+            (&["/q"], "set /a 40", "+2\r")
+        } else {
+            (&["-c", "echo '>'; exec sh"], "echo $((40", "+2))\r")
+        };
+        let home = std::env::temp_dir().join(format!("lattice-early-{}", std::process::id()));
+        let folder = home.join("orchard");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(home.join(".claude.json"), r#"{"projects":{}}"#).unwrap();
+        let settings = Settings {
+            trust_folders: true,
+            ..Settings::default()
+        };
+        let launch = command(args, None);
+        let answers = Answers::missing(Agent::Claude, &folder, &launch, &settings, &home);
+        assert!(answers.is_some());
+        let terminal = cx
+            .update(|cx| Terminal::open_after(answers, launch, &settings, cx))
+            .unwrap();
+        terminal.update(cx, |terminal, cx| {
+            assert_eq!(terminal.pid(), None);
+            terminal.write(typed.as_bytes());
+            terminal.paste_text(pasted, cx);
+        });
+        wait_for(&terminal, cx, |terminal| {
+            terminal.screen_text().contains("42")
+        });
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[gpui_kit::test]

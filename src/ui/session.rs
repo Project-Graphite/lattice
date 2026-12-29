@@ -23,7 +23,7 @@ use crate::agents::options::Picks;
 use crate::agents::transcript::{self, Transcript};
 use crate::agents::{Agent, Origin, SessionRecord, antigravity, launch};
 use crate::files;
-use crate::live::{Activity, InBeacon, LiveSession};
+use crate::live::{self, Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
 use crate::settings::Settings;
 use crate::standing::{Doing, Mark};
@@ -186,6 +186,7 @@ pub struct SessionTab {
     seen_ms: u64,
     pub rang: bool,
     problem: Option<String>,
+    unread: Option<String>,
     place: Place,
     reported: usize,
     composer: Entity<Composer>,
@@ -324,6 +325,7 @@ impl SessionTab {
             seen_ms: 0,
             rang: false,
             problem: None,
+            unread: None,
             place: Place::default(),
             reported: 0,
             _reading: None,
@@ -766,6 +768,9 @@ impl SessionTab {
         }
         self.rang = false;
         self.answers.is_stale = true;
+        if self.unread.is_some() {
+            self.read_ms = None;
+        }
         if !self.is_open_here() && self.problem.is_none() && !self.reading {
             self.launch(window, cx);
         }
@@ -1101,7 +1106,6 @@ impl SessionTab {
             }
             #[cfg(windows)]
             TerminalEvent::Missing => self.is_missing(window, cx),
-            #[cfg(windows)]
             TerminalEvent::Failed(problem) => {
                 self.terminal = None;
                 self.problem = Some(not_started(problem));
@@ -1124,13 +1128,17 @@ impl SessionTab {
             self.look = look;
             self.list.remeasure();
         }
+        self.follow_its_job(cx);
         self.adopt_meant(cx);
+        self.own_up(cx);
         if self.agent.is_some()
             && self.id.is_none()
             && !self.has_meant()
             && self.terminal.as_ref().is_some_and(|terminal| {
                 let terminal = terminal.read(cx);
-                terminal.exit_code().is_none() && (terminal.sent || self.prompt.is_some())
+                terminal.pid().is_some()
+                    && terminal.exit_code().is_none()
+                    && (terminal.sent || self.prompt.is_some())
             })
         {
             self.adopt(cx);
@@ -1325,6 +1333,7 @@ impl SessionTab {
         self.rested = None;
         self.read_ms = None;
         self.read_to = None;
+        self.unread = None;
         self.answers = Answers::default();
         self._reading = None;
         self.opened.clear();
@@ -1348,7 +1357,54 @@ impl SessionTab {
         self.measure_from(0);
     }
 
+    pub fn is_still_unnamed(&self, cx: &App) -> bool {
+        self.id.is_none() && self.is_running(cx)
+    }
+
+    fn follow_its_job(&mut self, cx: &App) {
+        if let Some((id, terminal)) = self.id.as_ref().zip(self.terminal.as_ref()) {
+            let args = terminal.read(cx).args();
+            let attached = self.hub.read(cx).jobs.iter().find(|job| {
+                let mut pairs = args.windows(2);
+                pairs.any(|pair| pair[0] == "attach" && pair[1] == job.id)
+            });
+            if let Some(job) = attached.filter(|job| job.session_id != *id) {
+                self.direct.meant = Some(job.session_id.clone());
+            }
+        }
+    }
+
+    fn own_session(&self, cx: &App) -> Option<String> {
+        let terminal = self.terminal.as_ref().filter(|_| self.is_running(cx))?;
+        let pid = terminal.read(cx).pid()?;
+        self.direct.meant.clone().or_else(|| {
+            let home = &self.hub.read(cx).paths.home;
+            live::session_of(home, pid).filter(|_| self.agent == Some(Agent::Claude))
+        })
+    }
+
+    fn own_up(&self, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let is_strange = |session: &LiveSession| {
+            session.agent == self.agent
+                && !hub.claimed.contains(&session.id)
+                && hub.session(&session.id).is_none()
+        };
+        if self.id.is_some() || self.agent.is_none() || !hub.live.sessions.iter().any(is_strange) {
+            return;
+        }
+        let own = self.own_session(cx);
+        if let Some(id) = own.filter(|id| self.hub.read(cx).live_session(id).is_some()) {
+            let tab = cx.weak_entity();
+            self.hub.update(cx, |hub, cx| {
+                hub.unnamed.insert(id, tab);
+                hub.hear_again(cx);
+            });
+        }
+    }
+
     fn adopt(&mut self, cx: &mut Context<Self>) {
+        let own = self.own_session(cx);
         let hub = self.hub.read(cx);
         let live = hub.live.sessions.iter();
         let live = live.map(|live| (&live.id, live.agent, &live.cwd));
@@ -1372,7 +1428,12 @@ impl SessionTab {
                 && !hub.claimed.contains(*id)
                 && is_new(id)
         });
-        if let Some(id) = found.map(|(id, ..)| id.clone()) {
+        let is_known = |id: &String| hub.unnamed.contains_key(id) || hub.session(id).is_some();
+        let found = match own {
+            Some(own) => Some(own).filter(|id| is_known(id) && !hub.claimed.contains(id)),
+            None => found.map(|(id, ..)| id.clone()),
+        };
+        if let Some(id) = found {
             self.hub.update(cx, |hub, _| hub.claimed.insert(id.clone()));
             self.id = Some(id);
             self.fetch_board(cx);
@@ -1432,7 +1493,12 @@ impl SessionTab {
                 let same = read.as_ref().is_ok_and(|read| !read.has_news())
                     && !this.conversation.is_live();
                 match read {
-                    Ok(read) if same => this.read_to = Some((path, read.read_to)),
+                    Ok(read) if same => {
+                        this.read_to = Some((path, read.read_to));
+                        if this.unread.take().is_some() {
+                            cx.notify();
+                        }
+                    }
                     read => this.take(read, path),
                 }
                 this.find_answers(cx);
@@ -1451,12 +1517,18 @@ impl SessionTab {
         }));
     }
 
+    fn what_failed(&self) -> Option<&String> {
+        let unread = self.unread.as_ref().or(self.answers.problem.as_ref());
+        self.problem.as_ref().or(unread)
+    }
+
     fn take(&mut self, read: std::io::Result<Transcript>, path: PathBuf) {
         match read {
             Ok(transcript) => {
                 let turn = self.conversation.turn();
                 let is_new = transcript.from_the_start;
                 self.read_to = Some((path, transcript.read_to));
+                self.unread = None;
                 self.conversation.take(transcript);
                 self.follow_new_names();
                 self.work.is_stale = true;
@@ -1473,7 +1545,7 @@ impl SessionTab {
                 }
             }
             Err(error) => {
-                self.problem = Some(format!("Couldn't read session history: {error}"));
+                self.unread = Some(format!("Couldn't read session history: {error}"));
             }
         }
     }
@@ -1959,8 +2031,9 @@ impl Render for SessionTab {
                 }
             }))
             .when_some(self.agent, |this, agent| this.child(self.header(agent, cx)))
-            .when_some(self.problem.clone(), |this, problem| {
-                let is_missing = self.cwd.as_deref().and_then(wsl::split).is_none()
+            .when_some(self.what_failed().cloned(), |this, problem| {
+                let is_missing = self.problem.is_some()
+                    && self.cwd.as_deref().and_then(wsl::split).is_none()
                     && self
                         .agent
                         .is_some_and(|agent| !self.hub.read(cx).is_installed(agent));
@@ -2370,6 +2443,85 @@ pub(super) mod tests {
             })
         });
         drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_history_that_could_not_be_read_once_does_not_stop_the_session(cx: &mut TestAppContext) {
+        let mut told = Told::new("history-unread", cx);
+        let hub = told.hub.clone();
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.said().entries.len() == 121));
+        told.until(|cx| tab.read_with(cx, |tab, _| !tab.answers.is_stale));
+        let path = told.folder.join(".claude/projects/orchard/gate.jsonl");
+        let aside = path.with_extension("aside");
+        fs::rename(&path, &aside).unwrap();
+        let read_again = |told: &mut Told| {
+            tab.update(told.cx, |tab, cx| {
+                tab.read_ms = None;
+                tab.answers.is_stale = true;
+                tab.read(cx);
+            });
+        };
+        read_again(&mut told);
+        told.until(|cx| {
+            tab.read_with(cx, |tab, _| {
+                tab.unread.is_some() && tab.answers.problem.is_some()
+            })
+        });
+        tab.read_with(told.cx, |tab, _| {
+            assert_eq!(tab.problem, None);
+            assert_eq!(tab.what_failed(), tab.unread.as_ref());
+        });
+        fs::rename(&aside, &path).unwrap();
+        read_again(&mut told);
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.what_failed().is_none()));
+        tab.read_with(told.cx, |tab, _| assert_eq!(tab.said().entries.len(), 121));
+        drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_draft_comes_back_with_the_pictures_that_are_still_there(cx: &mut TestAppContext) {
+        let mut told = Told::new("draft-pictures", cx);
+        let hub = told.hub.clone();
+        let pictures = ["kept.pdf", "gone.pdf"].map(|name| told.folder.join(name));
+        for picture in &pictures {
+            fs::write(picture, "").unwrap();
+        }
+        let open = |told: &mut Told| {
+            let tab = told.cx.update(|window, cx| {
+                cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+            });
+            told.cx.run_until_parked();
+            tab
+        };
+        let first = open(&mut told);
+        first.update(told.cx, |tab, cx| {
+            tab.composer
+                .update(cx, |composer, cx| composer.attach(&pictures, cx));
+        });
+        told.cx.run_until_parked();
+        drop(first);
+        fs::remove_file(&pictures[1]).unwrap();
+        let again = open(&mut told);
+        again.read_with(told.cx, |tab, cx| {
+            assert_eq!(tab.composer.read(cx).pictures(), pictures[..1]);
+            let kept = &tab.hub.read(cx).state.draft_pictures;
+            assert_eq!(kept["gate"], pictures[..1]);
+        });
+        told.cx
+            .update(|window, cx| again.update(cx, |tab, cx| tab.clear_box(window, cx)));
+        told.cx.run_until_parked();
+        hub.read_with(told.cx, |hub, _| {
+            assert!(hub.state.draft_pictures.is_empty())
+        });
+        drop((again, hub));
         told.end();
     }
 

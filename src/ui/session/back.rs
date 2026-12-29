@@ -310,6 +310,7 @@ impl SessionTab {
                 hub.terminals.remove(old);
                 hub.tabs.remove(old);
                 hub.keep_draft(old, String::new(), cx);
+                hub.keep_draft_pictures(old, Vec::new(), cx);
             }
         });
         self.direct.move_on();

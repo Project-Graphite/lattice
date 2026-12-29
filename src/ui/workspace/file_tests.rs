@@ -1,6 +1,6 @@
 use super::*;
 use crate::lsp::text::uri as text_uri;
-use crate::settings::{Settings, State};
+use crate::settings::{Autosave, Settings, State};
 use crate::ui::Paths;
 use gpui_kit::component::Root;
 use gpui_kit::component::dialog::Confirm;
@@ -486,6 +486,45 @@ fn every_kind_of_closed_tab_comes_back_and_several_close_at_once(cx: &mut TestAp
     assert_eq!(titles(cx), all[..2]);
     cx.dispatch_action(CloseAll);
     assert!(titles(cx).is_empty());
+    cx.executor().advance_clock(Duration::from_secs(2));
+    close(root, workspace, cx);
+}
+
+#[gpui_kit::test]
+fn a_file_that_can_be_kept_nowhere_keeps_its_tab_and_its_workspace(cx: &mut TestAppContext) {
+    let root = project("kept-nowhere");
+    let beta = root.join("beta.txt");
+    let (workspace, cx) = open(&root, cx);
+    workspace.update_in(cx, |this, window, cx| {
+        this.open(Open::Workspace(root.join("src")), window, cx);
+        this.open(Open::File(root.join("src").join("alpha.rs")), window, cx);
+        this.open(Open::Kept(Box::new(Open::File(beta.clone()))), window, cx);
+        this.hub.update(cx, |hub, cx| {
+            hub.change_settings(
+                |settings| settings.editor.autosave = Autosave::AfterPause,
+                cx,
+            );
+        });
+    });
+    until(cx, |cx| shown(&workspace, cx) == Some(beta.clone()));
+    let drafts = root.join(".data").join("drafts");
+    fs::write(&drafts, "in the way").unwrap();
+    cx.simulate_input("mine ");
+    fs::write(&beta, "someone else").unwrap();
+    workspace.update_in(cx, |this, window, cx| {
+        let id = this.active().unwrap();
+        this.drop_tab(id, window, cx);
+        assert_eq!(this.active(), Some(id));
+        let (tabs, space) = (this.tabs.len(), this.spaces[this.shown].id);
+        this.drop_space(space, window, cx);
+        assert_eq!((this.tabs.len(), this.spaces.len()), (tabs, 2));
+        assert_eq!(this.spaces[this.shown].id, space);
+        fs::remove_file(&drafts).unwrap();
+        this.drop_space(space, window, cx);
+        assert_eq!(this.spaces.len(), 1);
+    });
+    assert_eq!(fs::read_dir(&drafts).unwrap().count(), 1);
+    assert_eq!(fs::read_to_string(&beta).unwrap(), "someone else");
     cx.executor().advance_clock(Duration::from_secs(2));
     close(root, workspace, cx);
 }

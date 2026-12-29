@@ -3,6 +3,7 @@ use crate::keeper::Keeper;
 use crate::scripts::Script;
 use crate::settings::Settings;
 use crate::theme::Ink;
+use crate::trusting::Answers;
 use alacritty_terminal::event::WindowSize;
 use gpui_kit::*;
 use std::io;
@@ -61,6 +62,7 @@ impl Terminal {
         _: Launch,
         _: Option<Script>,
         _: TabNote,
+        _: Option<Answers>,
         _: &Settings,
         _: &mut App,
     ) -> io::Result<Entity<Self>> {

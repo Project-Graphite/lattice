@@ -1,4 +1,4 @@
-use super::ops::{relocate, taken, told};
+use super::ops::{is_there, relocate, taken, told};
 use crate::lsp::text;
 use crate::system;
 use std::ffi::{CString, OsString};
@@ -120,7 +120,7 @@ fn described(note: &Path) -> Option<(String, PathBuf)> {
 }
 
 pub fn restore(path: &Path) -> Result<(), String> {
-    if path.exists() {
+    if is_there(path) {
         return Err(taken(path));
     }
     let gone = || format!("{} is not in the trash", super::name(path));

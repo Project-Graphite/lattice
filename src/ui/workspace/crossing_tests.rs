@@ -782,6 +782,36 @@ fn a_file_with_different_unsaved_text_in_two_windows_is_asked_about(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn replacing_leaves_out_a_file_with_unsaved_text_in_another_window(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-replaced", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    let (theirs, free) = (rig.at("one/d.txt"), rig.at("one/e.txt"));
+    types_into(&other, theirs.clone(), "yours", &mut beside);
+    for path in [&theirs, &free] {
+        std::fs::write(path, "needle").unwrap();
+    }
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.search.update(cx, |search, cx| {
+            search.start(Some("needle".to_owned()), window, cx);
+        });
+    });
+    super::file_tests::until(&mut window, |cx| {
+        workspace.read_with(cx, |this, cx| this.search.read(cx).count() == Some(2))
+    });
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.search.update(cx, |search, cx| {
+            search.replace_with("thread", window, cx);
+            cx.emit(SearchEvent::Replace(crate::ui::search_panel::Target::All));
+        });
+    });
+    super::file_tests::until(&mut window, |_| {
+        std::fs::read_to_string(&free).unwrap() == "thread"
+    });
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "needle");
+    close(rig, vec![(workspace, window), (other, beside)]);
+}
+
+#[gpui_kit::test]
 fn an_unsaved_file_stays_when_it_can_no_longer_be_opened_as_text(cx: &mut TestAppContext) {
     let rig = Rig::new("crossing-grown", cx);
     let ((workspace, mut window), (other, beside)) = two_windows(&rig, cx);
