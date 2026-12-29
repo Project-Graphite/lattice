@@ -25,7 +25,8 @@ use crate::ui::linked::Linked;
 use crate::ui::now_ms;
 use crate::ui::plan::Plan;
 use crate::ui::requests::{Keys, RequestCard, WITH_ALT, show_keys};
-use crate::ui::saying::{COMMAND_ENDS, Message, type_into};
+use crate::ui::resuming::is_ours;
+use crate::ui::saying::{COMMAND_ENDS, Message, type_into, written};
 use crate::wsl;
 use beacon_core::PermissionKind;
 use gpui_kit::*;
@@ -108,7 +109,7 @@ pub struct Direct {
     pub question: Option<Question>,
     chose: Option<(usize, String)>,
     _pointing: Option<Task<()>>,
-    seems: Option<Activity>,
+    pub seems: Option<Activity>,
     pub is_returning: bool,
     pub is_stale: bool,
     pub returns_with: Option<Status>,
@@ -664,12 +665,12 @@ impl SessionTab {
     pub(super) fn let_go(&mut self, cx: &mut App) {
         self.diagrams.let_go(cx);
         let is_asleep = self.is_asleep(cx);
+        let terminal = self.terminal.as_ref().filter(|_| self.agent.is_some());
+        let typed = terminal.and_then(|terminal| terminal.read(cx).unsent());
+        let typed = typed.filter(|typed| typed.is_plain).map(|typed| typed.text);
         let direct = &mut self.direct;
-        let Some(id) = self
-            .id
-            .clone()
-            .filter(|_| direct.link.is_some() || direct.taking.is_some() || is_asleep)
-        else {
+        let is_told = direct.link.is_some() || direct.taking.is_some() || typed.is_some();
+        let Some(id) = self.id.clone().filter(|_| is_told || is_asleep) else {
             return;
         };
         let outgoing = std::mem::take(&mut direct.outgoing).into_iter();
@@ -680,15 +681,8 @@ impl SessionTab {
             hub.unlink(&id, cx);
             hub.wake_up(&id, cx);
             let draft = hub.state.drafts.get(&id).cloned();
-            let unsent = unsent.chain(hub.take_back(&id)).flat_map(Message::apart);
-            let unsent = unsent.filter(|message| message.about.is_none());
-            let unsent = unsent.flat_map(|message| {
-                let text = message.shown();
-                let pictures = message.pictures.into_iter();
-                let pictures = pictures.map(|path| path.display().to_string());
-                [text].into_iter().chain(pictures)
-            });
-            let texts = unsent.chain(draft).filter(|text| !text.is_empty());
+            let texts = written(unsent.chain(hub.take_back(&id)));
+            let texts = texts.into_iter().chain(draft).chain(typed);
             hub.keep_draft(&id, texts.collect::<Vec<_>>().join("\n\n"), cx);
         });
     }
@@ -1066,6 +1060,16 @@ impl SessionTab {
             self.direct.told = Some((moment, linked.clone()));
             self.hub.update(cx, |hub, cx| hub.link(&id, linked, cx));
         }
+        let (now, started) = (self.settings_now(cx), &self.picks);
+        let status = Status {
+            model: now.model.or_else(|| started.model.clone()),
+            effort: now.effort,
+            speed: now.speed,
+            mode: now.mode.or_else(|| started.permissions.clone()),
+            ..Status::default()
+        };
+        self.hub
+            .update(cx, |hub, cx| hub.know_settings(&id, status, cx));
     }
 
     pub(super) fn asks_after_the_turn(&self) -> bool {
@@ -1310,6 +1314,7 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         let messages = messages.into_iter().flat_map(Message::apart);
+        let messages = messages.filter(|message| !is_ours(&message.text));
         let messages = messages.filter_map(|message| self.back_on_its_card(message, cx));
         let messages = messages.collect::<Vec<_>>();
         if messages.iter().all(Message::is_empty) {
@@ -1687,14 +1692,18 @@ impl SessionTab {
     }
 
     pub(super) fn keep_settings(&mut self, cx: &App) {
+        self.direct.returns_with = Some(self.settings_now(cx));
+    }
+
+    fn settings_now(&self, cx: &App) -> Status {
         let now = self.direct.now();
-        self.direct.returns_with = Some(Status {
+        Status {
             mode: now
                 .mode
                 .clone()
                 .or_else(|| self.mode(cx).filter(|mode| mode != "skip")),
             ..now
-        });
+        }
     }
 
     pub(super) fn known(&self, cx: &App) -> Status {

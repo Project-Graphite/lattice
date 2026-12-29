@@ -277,6 +277,10 @@ fn quiet(program: &str) -> Command {
     command
 }
 
+pub fn is_ending() -> bool {
+    false
+}
+
 pub fn stay_awake(is_needed: bool) {
     static HELD: Mutex<Option<Child>> = Mutex::new(None);
     let mut held = locked(&HELD);

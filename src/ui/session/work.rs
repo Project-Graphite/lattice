@@ -130,15 +130,17 @@ impl SessionTab {
         helpers.filter(|helper| helper.ended.is_none()).count()
     }
 
-    pub(super) fn still_runs(&self, cx: &App) -> bool {
+    pub(super) fn count_running(&self, cx: &App) -> usize {
         let commands = self.direct.status.background;
-        match self.direct.still_runs.or(commands) {
-            Some(_) => self.direct.still_runs.max(commands) > Some(0),
-            None if self._keeping_up.is_some() => {
-                self.helpers_at_work() > 0 || !self.commands(cx).is_empty()
-            }
-            None => false,
+        match self.direct.still_runs.max(commands) {
+            Some(count) => count,
+            None if self._keeping_up.is_some() => self.helpers_at_work() + self.commands(cx).len(),
+            None => 0,
         }
+    }
+
+    pub(super) fn still_runs(&self, cx: &App) -> bool {
+        self.count_running(cx) > 0
     }
 
     pub(super) fn task_of(&self, step: &Step) -> Option<String> {

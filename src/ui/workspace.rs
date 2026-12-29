@@ -16,6 +16,8 @@ mod layouts;
 mod lending;
 mod looking;
 pub mod packing;
+#[cfg(test)]
+mod restart_tests;
 mod rules;
 mod running;
 pub mod saved;
@@ -71,6 +73,7 @@ use super::notes::{Here, NotesPanel};
 use super::notifier::{Notifier, NotifierEvent};
 use super::palette::{Act, Choice, Glyph, Kind, Mode, Palette, PaletteEvent};
 use super::preferences::Preferences;
+use super::restarting;
 use super::scripts::ScriptsPanel;
 use super::search_panel::{SearchEvent, SearchPanel};
 use super::session::{SessionEvent, SessionTab};
@@ -2932,7 +2935,9 @@ impl Workspace {
             }
             return false;
         }
-        self.nothing_is_lost(false, window, cx)
+        let leaves = self.nothing_is_lost(false, window, cx);
+        self.hub.update(cx, |hub, _| hub.screens.leaving |= leaves);
+        leaves
     }
 
     fn nothing_is_lost(
@@ -2957,7 +2962,11 @@ impl Workspace {
                 risks = risks.and(other.update(cx, |other, cx| other.risks(cx)));
             }
         }
+        if restart {
+            risks.busy = 0;
+        }
         let reason = [
+            self.hub.read(cx).restarting.stops().filter(|_| restart),
             risks.reason(),
             updating.then(|| "An update is being put in place.".to_owned()),
         ]
@@ -2968,20 +2977,21 @@ impl Workspace {
         if self.leaving || reason.is_empty() {
             return true;
         }
-        self.confirm(
-            if restart {
-                ("Restart Lattice?", "Restart")
-            } else {
-                ("Close Lattice?", "Close it")
-            },
-            reason,
-            |this, _, cx| {
-                this.leaving = true;
-                this.leave_all(cx);
-            },
-            window,
-            cx,
-        );
+        let leave = |this: &mut Self, cx: &mut Context<Self>| {
+            this.leaving = true;
+            this.leave_all(cx);
+        };
+        if restart {
+            restarting::ask(self.hub.clone(), reason, leave, window, cx);
+        } else {
+            self.confirm(
+                ("Close Lattice?", "Close it"),
+                reason,
+                move |this, _, cx| leave(this, cx),
+                window,
+                cx,
+            );
+        }
         false
     }
 
@@ -3766,7 +3776,7 @@ impl Workspace {
                         this.open(Open::Usage, window, cx);
                     }))
             }))
-            .children(hub.update.waits().map(|label| {
+            .children(hub.what_waits().map(|label| {
                 item("status-update", label.to_owned())
                     .text_color(ink.text)
                     .child(icon(IconName::ArrowDownToLine, 12.))

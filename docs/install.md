@@ -79,6 +79,17 @@ When a new version is available, a banner appears at the bottom of the window. *
 it while you keep working. The new version runs when you choose **Restart now** or reopen Lattice. If it fails to start,
 Lattice rolls back to the previous version.
 
+While agents work, **Restart when idle** waits for them and then restarts by itself. The banner shows whom it waits for, and
+**Cancel** ends the wait. Lattice waits for:
+
+- agents at work, with their helpers, background commands and scheduled wake-ups
+- commands and scripts in terminals
+- an agent's question, for up to five minutes
+- typing, unsaved files, notes or messages, downloads, calls and open dialogs
+
+Then it counts down five seconds, and goes back to waiting if work starts. Closing Lattice ends the wait. If you restart at
+once, sessions that were interrupted [go on by themselves](features.md#sessions).
+
 Under **Settings > About**, you can choose **Check for updates** or turn off **Check automatically**.
 
 **What's new** in the banner opens the changelog in **Settings > About**, with the release notes of each version. Once

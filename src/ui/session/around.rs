@@ -1,11 +1,13 @@
 use super::SessionTab;
 use crate::agents::Agent;
 use crate::agents::transcript::Entry;
-use crate::direct::{Command, Sandbox};
+use crate::direct::{Command, Sandbox, Status};
 use crate::theme::ink;
-use crate::ui::parts::{HubExt, small_button};
+use crate::ui::parts::{HubExt, dispatches, small_button};
+use crate::ui::resuming::{Cannot, MESSAGE};
 use crate::ui::saying::Message;
-use crate::ui::{Open, tool};
+use crate::ui::workspace::SetUp;
+use crate::ui::{Open, now_ms, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::*;
@@ -77,7 +79,11 @@ impl SessionTab {
         let id = self.id.as_ref();
         last.is_some_and(|last| !matches!(last, Entry::Reply(_)))
             && id.is_some_and(|id| self.hub.read(cx).was_cut_short(id))
-            && self.can_go_on(cx)
+            && (self.can_go_on(cx) || self.why_not(cx).is_some())
+    }
+
+    fn why_not(&self, cx: &App) -> Option<Cannot> {
+        self.hub.read(cx).why_not(self.id.as_ref()?)
     }
 
     fn forget_cut(&self, cx: &mut Context<Self>) {
@@ -86,17 +92,82 @@ impl SessionTab {
         }
     }
 
-    fn pick_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget_cut(cx);
-        let written = self.composer.read(cx).message(cx);
-        let message = Message {
-            takes_over: self.can_take_over(cx),
-            ..Message::new("Go on where you stopped".to_owned(), Vec::new())
+    pub fn pick_up(&mut self, by_itself: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, agent)) = self.id.clone().zip(self.agent) else {
+            return;
         };
-        self.go_on(message, window, cx);
+        let kept = self
+            .hub
+            .update(cx, |hub, cx| hub.take_up(&id, by_itself, cx));
+        let written = self.composer.read(cx).message(cx);
+        let takes_over = self.can_take_over(cx);
+        let status = Status {
+            model: kept.model,
+            effort: kept.effort,
+            speed: kept.speed,
+            mode: kept.mode,
+            ..Status::default()
+        };
+        if takes_over && status != Status::default() {
+            self.direct.picked = vec![(now_ms(), status)];
+        } else if !takes_over {
+            self.direct.returns_with = Some(status);
+        }
+        let message = Message {
+            takes_over,
+            ..Message::new(MESSAGE.to_owned(), Vec::new())
+        };
+        let hub = self.hub.read(cx);
+        if takes_over || hub.can_be_told(agent, self.cwd.as_deref()).is_ok() {
+            self.go_on(message, window, cx);
+        } else {
+            self.launch(window, cx);
+            if self.terminal.is_some() {
+                self.say_once_up(message, window, cx);
+            }
+        }
         if self.composer.read(cx).is_empty(cx) {
             self.put_in_box(vec![written], window, cx);
         }
+        self.say_whether_it_resumed(cx);
+    }
+
+    pub(super) fn say_whether_it_resumed(&self, cx: &mut Context<Self>) {
+        if let Some(id) = self.id.as_ref().filter(|_| !self.is_running(cx)) {
+            self.hub.update(cx, |hub, cx| {
+                if hub.is_coming_back(id) {
+                    hub.cannot_resume(id, Cannot::Session, cx);
+                }
+            });
+        }
+    }
+
+    fn cut_bar(&self, cx: &mut Context<Self>) -> Div {
+        let hub = self.hub.read(cx);
+        let why = self.why_not(cx);
+        let waits = self.id.as_ref().is_some_and(|id| hub.waited_for_you(id));
+        let words = match why {
+            Some(why) => format!("Interrupted by restart · {}", why.label()),
+            None if waits => "Interrupted by restart · Waiting for you".to_owned(),
+            None => "Interrupted by restart".to_owned(),
+        };
+        let signed_out = self
+            .agent
+            .filter(|agent| why == Some(Cannot::SignIn) && hub.is_signed_out(*agent));
+        let act = match signed_out {
+            Some(agent) => Button::new("sign-in")
+                .label("Sign in")
+                .on_click(dispatches(SetUp(agent))),
+            None => Button::new("pick-up")
+                .label("Resume")
+                .on_click(cx.listener(|this, _, window, cx| this.pick_up(false, window, cx))),
+        };
+        self.bar("cut", IconName::CirclePause, ink(cx).muted, words)
+            .child(act)
+            .child(
+                tool("leave-it", IconName::Close, "Dismiss")
+                    .on_click(cx.listener(|this, _, _, cx| this.forget_cut(cx))),
+            )
     }
 
     fn hide(&self, id: impl Into<ElementId>, words: &str, cx: &mut Context<Self>) -> Button {
@@ -114,20 +185,7 @@ impl SessionTab {
         let ink = ink(cx);
         let mut rows = Vec::new();
         if self.was_cut_short(cx) {
-            let agent = self.agent.map_or("the agent", Agent::name);
-            let words = format!("Lattice closed while {agent} was working");
-            rows.push(
-                self.bar("cut", IconName::CirclePause, ink.muted, words)
-                    .child(
-                        Button::new("pick-up")
-                            .label("Resume")
-                            .on_click(cx.listener(|this, _, window, cx| this.pick_up(window, cx))),
-                    )
-                    .child(
-                        tool("leave-it", IconName::Close, "Dismiss")
-                            .on_click(cx.listener(|this, _, _, cx| this.forget_cut(cx))),
-                    ),
-            );
+            rows.push(self.cut_bar(cx));
         }
         let hub = self.hub.read(cx);
         let is_shown = |words: &String| !hub.state.hidden_notices.contains(words);
@@ -179,12 +237,14 @@ impl SessionTab {
 mod tests {
     use super::*;
     use crate::agents::steps::Ending;
-    use crate::direct::{Event, Offer, Offers, Status, Until};
+    use crate::direct::{Event, Offer, Offers, Until};
     use crate::live::Activity;
+    use crate::settings::Interrupted;
     use crate::terminal::Terminal;
     use crate::ui::HubEvent;
     use crate::ui::saying::tests::{echoing, live};
     use crate::ui::session::link::tests::Wire;
+    use crate::ui::session::sleep::tests::install_an_agent;
     use crate::ui::session::tests::Told;
     use gpui_kit::TestAppContext;
     use serde_json::json;
@@ -367,6 +427,58 @@ mod tests {
         assert_eq!(at_work(Activity::Idle, &mut told), ["gate"]);
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((tab, terminal, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_cut_session_goes_on_as_it_was_and_keeps_your_draft(cx: &mut TestAppContext) {
+        let mut told = Told::new("picks-up", cx);
+        install_an_agent(&mut told);
+        let hub = told.hub.clone();
+        hub.update(told.cx, |hub, _| {
+            hub.cut_short.insert("gate".to_owned());
+            let kept = Interrupted {
+                worked: Some(true),
+                model: Some("plum-1".to_owned()),
+                mode: Some("plan".to_owned()),
+                ..Interrupted::default()
+            };
+            hub.state.interrupted.insert("gate".to_owned(), kept);
+            let draft = "Half a".to_owned();
+            hub.state.drafts.insert("gate".to_owned(), draft);
+        });
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.pick_up(true, window, cx);
+                let terminal = tab.terminal.as_ref().unwrap().read(cx);
+                assert!(terminal.args().iter().any(|arg| arg == MESSAGE));
+                let args = terminal.args().join(" ");
+                assert!(args.contains("--resume gate"), "{args}");
+                assert!(args.contains("plum-1") && args.contains("plan"), "{args}");
+                assert_eq!(tab.composer.read(cx).text(cx), "Half a");
+            });
+            let hub = hub.read(cx);
+            assert!(hub.is_coming_back("gate") && !hub.was_cut_short("gate"));
+            assert_eq!(hub.state.interrupted["gate"].times, 1);
+        });
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.clear_box(window, cx);
+                let ours = Message::new(MESSAGE.to_owned(), Vec::new());
+                let yours = Message::new("Oil it".to_owned(), Vec::new());
+                tab.put_in_box(vec![ours, yours], window, cx);
+                assert_eq!(tab.composer.read(cx).text(cx), "Oil it");
+                if let Some(terminal) = &tab.terminal {
+                    terminal.update(cx, |terminal, cx| terminal.stop(cx));
+                }
+            });
+        });
+        told.until(|cx| hub.read_with(cx, |hub, _| hub.was_cut_short("gate")));
+        assert!(tab.read_with(told.cx, |tab, cx| tab.why_not(cx) == Some(Cannot::Session)));
+        drop((tab, hub));
         told.end();
     }
 }

@@ -13,6 +13,7 @@ use crate::ui::composer::{Adding, Beside, Composer, ComposerEvent, Situation, pl
 use crate::ui::context::{self, Fill};
 use crate::ui::nearby::Nearby;
 use crate::ui::parts::{HubExt, Pressed};
+use crate::ui::resuming::is_ours;
 use crate::ui::saying::{Message, NOT_READY, as_a_prompt, type_into};
 use crate::ui::scripts::lasted;
 use crate::ui::session_details::SessionDetails;
@@ -306,7 +307,11 @@ impl SessionTab {
     fn sends_again(&self, cx: &App) -> bool {
         let over = self.direct.over.as_ref();
         over.is_some_and(|over| over.ending == Ending::Failed)
-            && self.direct.failed_with.is_some()
+            && self
+                .direct
+                .failed_with
+                .as_ref()
+                .is_some_and(|sent| !is_ours(&sent.text))
             && !self.was_turn_blocked()
             && !self.is_working
             && self.takes_messages(cx)
