@@ -476,9 +476,12 @@ pub fn replace(
         None => &file.hits,
     };
     let after = replaced(&before, hits, with).ok_or_else(stale)?;
-    local_history::keep_bytes(data, &file.path, &before, Why::Replaced)
-        .and_then(|()| files::write(&file.path, &after))
+    let is_written = local_history::keep_bytes(data, &file.path, &before, Why::Replaced)
+        .and_then(|()| files::write_over(&file.path, &before, &after))
         .map_err(problem)?;
+    if !is_written {
+        return Err(stale());
+    }
     Ok(Change {
         path: file.path.clone(),
         before,
@@ -490,8 +493,8 @@ pub fn undo(changes: &[Change]) -> Result<(), String> {
     let kept = changes
         .iter()
         .filter(|change| {
-            let untouched = fs::read(&change.path).is_ok_and(|now| now == change.after);
-            !untouched || files::write(&change.path, &change.before).is_err()
+            let written = files::write_over(&change.path, &change.after, &change.before);
+            !matches!(written, Ok(true))
         })
         .map(|change| files::name(&change.path))
         .collect::<Vec<_>>();

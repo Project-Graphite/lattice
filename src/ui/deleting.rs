@@ -94,6 +94,7 @@ impl Hub {
         self.state.archived.remove(id);
         self.state.kept.remove(id);
         self.state.drafts.remove(id);
+        self.state.draft_pictures.remove(id);
         self.state.names.remove(id);
         self.state.unread.remove(id);
         self.state.copies.remove(id);

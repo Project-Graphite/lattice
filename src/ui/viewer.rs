@@ -24,7 +24,7 @@ mod text;
 use super::asker::About;
 use super::composer::{Adding, Beside};
 use super::desk::Desk;
-use super::parts::{HubExt, after, after_in};
+use super::parts::{HubExt, after, after_in, spawn_then};
 use super::remarks::Remarks;
 use super::saying::Piece;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
@@ -75,12 +75,12 @@ enum Shown {
     Both,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum By {
-    Hand,
     Pause,
     Leaving,
     Decision,
+    Hand,
 }
 
 struct Outgoing {
@@ -351,6 +351,16 @@ impl FileTab {
                 let path = self.path.clone();
                 help.update(cx, |help, cx| help.moved(path, cx));
             }
+            let path = self.path.clone();
+            let reading = async move { (Rules::of(&path), path) };
+            spawn_then(cx, reading, |this, (rules, path), _| {
+                if this.path == path
+                    && let Some(code) = this.code_mut()
+                {
+                    code.rules = rules;
+                }
+            })
+            .detach();
             self.keep_draft(cx);
             self.load_history(cx);
             self.watch(window, cx);
@@ -745,7 +755,7 @@ impl FileTab {
         let Some(code) = self.code() else {
             return;
         };
-        let unsaved = code.converted || *code.editor.read(cx).text() != code.saved;
+        let unsaved = code.converted || code.writing || *code.editor.read(cx).text() != code.saved;
         if unsaved != self.unsaved {
             self.unsaved = unsaved;
             cx.emit(FileEvent::Changed);
@@ -854,22 +864,26 @@ impl FileTab {
             && (self.gone || self.conflict.is_some() || self.settings(cx).autosave == Autosave::Off)
     }
 
-    pub fn close(&mut self, cx: &mut Context<Self>) {
+    pub fn close(&mut self, cx: &mut Context<Self>) -> bool {
         let autosaved = self.unsaved && !self.loses_text(cx);
         let Some(code) = self.code_mut() else {
-            return;
+            return true;
         };
         code.drafting = None;
         if autosaved && let Err(problem) = self.write_now(cx) {
-            self.keep_draft_now(cx);
+            let is_kept = self.keep_draft_now(cx);
             let name = files::name(&self.path);
-            return self.fail(
-                format!("Couldn't save {name}, your text is kept: {problem}"),
-                cx,
-            );
+            let then = if is_kept {
+                "your text is kept"
+            } else {
+                "so it stays open"
+            };
+            self.fail(format!("Couldn't save {name}, {then}: {problem}"), cx);
+            return is_kept;
         }
         self.unsaved = false;
         self.has_kept(self.drafts.put_now(None), cx);
+        true
     }
 
     fn write_now(&self, cx: &mut Context<Self>) -> Result<(), String> {
@@ -920,9 +934,7 @@ impl FileTab {
 
     fn write(&mut self, by: By, cx: &mut Context<Self>) {
         if let Some(code) = self.code_mut().filter(|code| code.writing) {
-            if by == By::Hand || by == By::Decision && code.save_again.is_none() {
-                code.save_again = Some(by);
-            }
+            code.save_again = code.save_again.max(Some(by));
             return;
         }
         let wanted = if self.gone {
@@ -984,8 +996,6 @@ impl FileTab {
                         code.tidied = Some(tidied);
                     }
                     this.gone = false;
-                    this.settle(cx);
-                    this.keep_draft(cx);
                     this.hub.update(cx, |hub, cx| {
                         if by == By::Hand {
                             hub.say(format!("Saved {name}"), cx);
@@ -1001,6 +1011,8 @@ impl FileTab {
                 Ok(None) => {}
                 Err(error) => this.fail(format!("Not saved: {error}"), cx),
             }
+            this.settle(cx);
+            this.keep_draft(cx);
             if let Some(by) = again {
                 this.write(by, cx);
             }

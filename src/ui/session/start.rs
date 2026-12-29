@@ -1,7 +1,7 @@
 use super::SessionTab;
 use super::sleep::in_its_window;
 use crate::ui::parts::HubExt;
-use crate::ui::saying::{COMMAND_ENDS, Message, type_into};
+use crate::ui::saying::{COMMAND_ENDS, Message, landing, type_into};
 use gpui_kit::*;
 use std::time::{Duration, Instant};
 
@@ -61,8 +61,11 @@ impl SessionTab {
             self.show_by_itself(true, window, cx);
         }
         let next = self.next_unsent();
-        let is_last = next.as_ref().is_none_or(|(_, is_last)| *is_last);
-        if is_last {
+        let is_over = next.as_ref().is_none_or(|(message, is_last)| {
+            *is_last && (message.pictures.is_empty() || message.is_command())
+        });
+        let lands = next.as_ref().map(|(message, _)| landing(message));
+        if is_over {
             self._coming_up = None;
         }
         if let Some((message, _)) = next {
@@ -82,7 +85,7 @@ impl SessionTab {
             }
         }
         cx.notify();
-        (!is_last).then_some(COMMAND_ENDS)
+        lands.filter(|_| !is_over).map(|lands| lands + COMMAND_ENDS)
     }
 
     pub(super) fn say_once_up(
@@ -131,7 +134,7 @@ mod tests {
     use crate::ui::session::link::tests::Wire;
     use crate::ui::session::sleep::tests::{install_an_agent, show_a_prompt};
     use crate::ui::session::tests::Told;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use std::prelude::v1::test;
 
     fn opened(told: &mut Told, conversation_first: bool) -> Entity<SessionTab> {
@@ -369,6 +372,35 @@ mod tests {
             terminal.read_with(told.cx, |terminal, _| times(terminal)),
             once
         );
+        end(told, tab, terminal);
+    }
+
+    #[gpui_kit::test]
+    fn a_message_waits_until_the_pictures_before_it_have_landed(cx: &mut TestAppContext) {
+        let mut told = Told::new("sent-with-pictures", cx);
+        install_an_agent(&mut told);
+        let tab = opened(&mut told, true);
+        let pictures = ["a.pdf", "b.pdf", "c.pdf"].map(std::path::PathBuf::from);
+        tab.update(told.cx, |tab, cx| {
+            tab.composer
+                .update(cx, |composer, cx| composer.attach(&pictures, cx));
+        });
+        send(&mut told, &tab, "Oil the hinge");
+        send(&mut told, &tab, "Paint the gate");
+        let terminal = terminal_of(&mut told, &tab);
+        show_a_prompt(told.cx, &terminal, "");
+        let said = |cx: &mut VisualTestContext| {
+            terminal.read_with(cx, |terminal, _| terminal.last_lines(30))
+        };
+        let has_oil = std::cell::Cell::new(false);
+        told.until(|cx| {
+            let said = said(cx);
+            let (oil, paint) = (said.find("Oil the hinge"), said.find("Paint the gate"));
+            assert!(paint.is_none() || has_oil.get() || oil.is_some_and(|oil| Some(oil) < paint));
+            has_oil.set(has_oil.get() || oil.is_some());
+            show_a_prompt(cx, &terminal, "");
+            paint.is_some()
+        });
         end(told, tab, terminal);
     }
 

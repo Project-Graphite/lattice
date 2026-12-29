@@ -259,13 +259,17 @@ pub fn toggle_comment(text: &str, selections: &Selections, style: Comment) -> Op
                 };
                 let start = indent_of(&page.lines[first]).len();
                 let end = page.lines[last].trim_end().len();
+                let is_one = first == last;
                 if page.lines[first][start..].starts_with(open)
                     && page.lines[last][..end].ends_with(close)
+                    && (!is_one || end - start >= open.len() + close.len())
                 {
+                    let inner = start + open.len();
                     let before = usize::from(page.lines[last][..end - close.len()].ends_with(' '));
-                    let after =
-                        usize::from(page.lines[first][start + open.len()..].starts_with(' '));
                     let at = end - close.len() - before;
+                    let has_more = !is_one || at > inner;
+                    let after =
+                        usize::from(has_more && page.lines[first][inner..].starts_with(' '));
                     edits.push((last, at, close.len() + before, String::new()));
                     edits.push((first, start, open.len() + after, String::new()));
                 } else {
@@ -620,6 +624,10 @@ mod tests {
         let block = |t: &str, at: &Selections| toggle_comment(t, at, Comment::Block("/*", "*/"));
         assert_eq!(shown("a {|}", block), "/* a {|} */");
         assert_eq!(shown("/* a {|} */", block), "a {|}");
+        assert_eq!(shown("/* |*/", block), "|");
+        assert_eq!(shown("/*|*/", block), "|");
+        assert_eq!(shown("|/*/", block), "/* |/*/ */");
+        assert_eq!(shown("</*\n*/>", block), "<\n>");
     }
 
     #[test]

@@ -407,6 +407,32 @@ fn a_group_closes_and_reopens_whole_and_one_tab_goes_back_into_it(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn a_tab_closed_after_a_group_was_only_half_closed_comes_back_alone(cx: &mut TestAppContext) {
+    let (rig, state) = rig("tab-group-half-closed", 4, cx);
+    let (workspace, mut window) = rig.open(state, cx);
+    let (own, view) = run(&workspace, &rig.at("one"), &mut window);
+    window.run_until_parked();
+    workspace.update_in(&mut window, |this, window, cx| {
+        let mut both = tabs(this, "b c", cx);
+        both.push(own);
+        let id = this.group_tabs(both, "Web".to_owned(), window, cx).unwrap();
+        this.close_group(id, window, cx);
+        assert!(window.has_active_dialog(cx));
+        window.close_dialog(cx);
+        assert_eq!(this.tab_group(id).unwrap().tabs, [own]);
+        let late = tab(this, "a", cx);
+        this.add_to_group(vec![late], id, window, cx);
+        this.close(late, window, cx);
+        this.reopen_tab(window, cx);
+        assert_eq!(this.tab_group(id).unwrap().tabs.len(), 2);
+        this.reopen_tab(window, cx);
+        assert_eq!(this.tab_group(id).unwrap().tabs.len(), 4);
+    });
+    drop(view);
+    done(rig, workspace, window);
+}
+
+#[gpui_kit::test]
 fn a_group_moves_whole_to_a_pane_a_workspace_and_a_window(cx: &mut TestAppContext) {
     let (rig, state) = rig("tab-group-moves", 5, cx);
     let (workspace, mut window) = rig.open(state, cx);

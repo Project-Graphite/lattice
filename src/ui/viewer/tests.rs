@@ -1,5 +1,5 @@
 use super::format::Encoding;
-use super::{Drafts, FileEvent, FileTab, commands, text};
+use super::{By, Drafts, FileEvent, FileTab, commands, text};
 use crate::direct::Until;
 use crate::features::FEATURES;
 use crate::git::{self, tests::repository_with};
@@ -927,6 +927,91 @@ fn a_save_asked_for_during_a_save_is_not_lost(cx: &mut TestAppContext) {
     opened.done();
 }
 
+#[gpui_kit::test]
+fn what_changes_during_a_save_is_saved_on_a_pause_and_on_closing(cx: &mut TestAppContext) {
+    let opened = open(cx, "meanwhile.txt", "one\n");
+    let path = opened.folder.join("meanwhile.txt");
+    let file = opened.file.clone();
+    file.update(opened.cx, |file, cx| {
+        file.hub.clone().update(cx, |hub, cx| {
+            hub.change_settings(
+                |settings| settings.editor.autosave = Autosave::AfterPause,
+                cx,
+            );
+        });
+    });
+    let mut types = |typed: &str, closes: bool| {
+        opened.cx.update(|window, cx| {
+            file.update(cx, |file, cx| {
+                let editor = file.code().unwrap().editor.clone();
+                text::replace_text(&editor, "a one\n", window, cx);
+                file.settle(cx);
+                file.write(By::Pause, cx);
+                assert!(file.code().unwrap().writing);
+                text::replace_text(&editor, typed, window, cx);
+                file.settle(cx);
+                assert!(file.unsaved);
+                if closes {
+                    assert!(file.close(cx));
+                } else {
+                    file.write(By::Pause, cx);
+                }
+            });
+        });
+        opened.cx.run_until_parked();
+        assert_eq!(fs::read_to_string(&path).unwrap(), typed);
+    };
+    types("a b one\n", false);
+    types("a b one\n", true);
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_moved_file_follows_the_rules_of_its_new_folder(cx: &mut TestAppContext) {
+    let opened = open(cx, "moves.txt", "one  \n");
+    let (file, folder) = (opened.file.clone(), opened.folder.join("strict"));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join(".editorconfig"),
+        "root = true\n[*]\ntrim_trailing_whitespace = true\n",
+    )
+    .unwrap();
+    let path = folder.join("moves.txt");
+    fs::rename(opened.folder.join("moves.txt"), &path).unwrap();
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.moved_to(path.clone(), window, cx));
+    });
+    opened.cx.run_until_parked();
+    opened.cx.simulate_input("a ");
+    file.update(opened.cx, |file, cx| file.save(cx));
+    opened.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a one\n");
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_file_stays_open_when_its_text_can_be_kept_nowhere(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "nowhere.txt", "one\n");
+    let file = opened.file.clone();
+    fs::write(opened.folder.join("drafts"), "in the way").unwrap();
+    file.update(opened.cx, |file, cx| {
+        file.hub.clone().update(cx, |hub, cx| {
+            hub.change_settings(
+                |settings| settings.editor.autosave = Autosave::AfterPause,
+                cx,
+            );
+        });
+    });
+    opened.cx.simulate_input("mine ");
+    fs::write(opened.folder.join("nowhere.txt"), "someone else\n").unwrap();
+    assert!(!file.update(opened.cx, |file, cx| file.close(cx)));
+    assert!(file.read_with(opened.cx, |file, _| file.unsaved));
+    assert_eq!(opened.text(), "mine one\n");
+    fs::remove_file(opened.folder.join("drafts")).unwrap();
+    assert!(file.update(opened.cx, |file, cx| file.close(cx)));
+    opened.done();
+}
+
 fn claude_reads(hub: &Entity<Hub>, path: PathBuf, cx: &mut VisualTestContext) {
     let (until, saved) = Until::new();
     hub.update(cx, |_, cx| cx.emit(HubEvent::Save(path, until)));
@@ -1227,6 +1312,17 @@ fn the_settings_file_counts_when_it_is_saved_and_is_never_overwritten(cx: &mut T
     assert_eq!(aside.unwrap(), mistaken);
     fs::write(&path, r#"{"terminal_history": 2, "sounds": true}"#).unwrap();
     assert_eq!(sounds(false), 2);
+    let aside = path.with_extension("json.bad");
+    fs::remove_file(&aside).unwrap();
+    fs::create_dir(&aside).unwrap();
+    fs::write(&path, mistaken).unwrap();
+    for _ in 0..2 {
+        hub.update(opened.cx, |hub, cx| {
+            hub.change_settings(|settings| settings.sounds = true, cx);
+            assert!(!hub.settings.sounds);
+        });
+        assert_eq!(fs::read_to_string(&path).unwrap(), mistaken);
+    }
     opened.done();
 }
 

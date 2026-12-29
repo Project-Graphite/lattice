@@ -408,11 +408,11 @@ impl ChangesTab {
         let (root, file) = (self.root.clone(), file.clone());
         let saving = async move {
             let place = file.on_disk(&root);
-            if fs::read_to_string(&place).ok() != Some(known) {
+            let is_saved = files::write_over(&place, known.as_bytes(), text.as_bytes())
+                .map_err(|error| format!("{}: {error}", place.display()))?;
+            if !is_saved {
                 return Err("File changed. Review again before saving".to_owned());
             }
-            files::write(&place, text.as_bytes())
-                .map_err(|error| format!("{}: {error}", place.display()))?;
             git::stage(&root, &[file.path])
         };
         spawn_then(cx, saving, |this, saved, cx| {

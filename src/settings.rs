@@ -1068,6 +1068,7 @@ pub struct State {
     pub board_height: Option<f32>,
     pub prompt_picks: BTreeMap<String, Picks>,
     pub drafts: BTreeMap<String, String>,
+    pub draft_pictures: BTreeMap<String, Vec<PathBuf>>,
     pub names: BTreeMap<String, Named>,
     pub unread: BTreeSet<String>,
     pub copies: BTreeMap<String, Copied>,
