@@ -52,7 +52,7 @@ pub fn sessions(gemini: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
             let home = if home.is_empty() { folder } else { &home };
             Ok(SessionRecord {
                 agent: Agent::Antigravity,
-                title: text::titled([&title, &preview]),
+                title: text::titled(Agent::Antigravity, [&title, &preview]),
                 cwd: serde_json::from_str::<Vec<String>>(&uris)
                     .unwrap_or_default()
                     .first()

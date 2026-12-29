@@ -782,3 +782,50 @@ fn back_and_forward_go_through_every_file_and_place(cx: &mut TestAppContext) {
     until(cx, |cx| on_overview(cx));
     close(root, workspace, cx);
 }
+
+#[gpui_kit::test]
+fn closing_an_unsaved_file_saves_it_or_leaves_it_open(cx: &mut TestAppContext) {
+    let root = project("save-to-close");
+    let (workspace, cx) = open(&root, cx);
+    let alpha = root.join("src").join("alpha.rs");
+    let begin = |text: &str, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |this, window, cx| {
+            this.open(Open::File(alpha.clone()), window, cx);
+        });
+        until(cx, |cx| {
+            shown(&workspace, cx) == Some(alpha.clone())
+                && cx.update(|window, cx| window.focused_input(cx).is_some())
+        });
+        cx.simulate_input(text);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-w");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(window.has_active_dialog(cx)));
+    };
+    let enter = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("enter");
+        let keystroke = Keystroke::parse("enter").unwrap();
+        cx.simulate_event(KeyUpEvent { keystroke });
+    };
+    begin("new ", cx);
+    enter(cx);
+    cx.run_until_parked();
+    assert_eq!(shown(&workspace, cx), None);
+    assert_eq!(fs::read_to_string(&alpha).unwrap(), "new one\ntwo needle\n");
+
+    begin("mine ", cx);
+    fs::write(&alpha, "someone else\n").unwrap();
+    enter(cx);
+    cx.run_until_parked();
+    assert_eq!(shown(&workspace, cx), Some(alpha.clone()));
+    assert_eq!(fs::read_to_string(&alpha).unwrap(), "someone else\n");
+    workspace.read_with(cx, |this, cx| {
+        let Some(View::File(file)) = this.active().and_then(|id| this.view(id)) else {
+            panic!("the file stays open");
+        };
+        assert!(file.read(cx).loses_text(cx));
+    });
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    close(root, workspace, cx);
+}

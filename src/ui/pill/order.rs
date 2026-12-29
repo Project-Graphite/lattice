@@ -669,7 +669,7 @@ mod tests {
         );
         assert_eq!(
             line(&at("b", Activity::NeedsYou), Group::NeedsYou),
-            Line::State(State::Asks, "Waiting for you".to_owned())
+            Line::State(State::Asks, "Needs you".to_owned())
         );
         assert_eq!(
             line(&at("c", Activity::Idle), Group::Ended),

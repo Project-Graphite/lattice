@@ -647,16 +647,13 @@ impl Render for Home {
                         this.child(rise(
                             "waiting",
                             1,
-                            v_flex()
-                                .gap_3()
-                                .child(heading("Waiting for you", cx))
-                                .child(
-                                    lattice(ink.outline_strong).flex().flex_col().children(
-                                        self.cards.iter().map(|card| {
-                                            div().bg(ink.background).child(card.clone())
-                                        }),
-                                    ),
+                            v_flex().gap_3().child(heading("Needs you", cx)).child(
+                                lattice(ink.outline_strong).flex().flex_col().children(
+                                    self.cards
+                                        .iter()
+                                        .map(|card| div().bg(ink.background).child(card.clone())),
                                 ),
+                            ),
                         ))
                     })
                     .when(table, |this| {

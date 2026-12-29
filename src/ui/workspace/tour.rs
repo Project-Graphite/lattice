@@ -56,7 +56,7 @@ const STOPS: [Stop; 5] = [
     Stop {
         spot: "overview",
         title: "See who needs you",
-        about: "The overview shows everything waiting for you. While you use another program, a small pill tells you when an agent needs you.",
+        about: "The overview shows everything that needs you. While you use another program, a small pill tells you when an agent needs you.",
         keys: &[],
         mood: Mood::Sipping,
     },

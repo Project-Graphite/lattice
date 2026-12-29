@@ -405,6 +405,19 @@ fn standing(session: &Session, activity: Activity) -> Standing {
     }
 }
 
+fn title(session: &Session) -> String {
+    let title = display_title(session);
+    let is_listed = session.listed_name.as_deref().map(str::trim) == Some(&title);
+    let is_named = [&session.title, &session.ai_title, &session.last_prompt]
+        .into_iter()
+        .flatten()
+        .any(|name| !name.trim().is_empty());
+    match Agent::from_provider(session.provider) {
+        Some(agent) if !is_named && !is_listed => agent.unnamed(),
+        _ => title,
+    }
+}
+
 pub fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
     let activity = match session.state {
         state if state.needs_input() => Activity::NeedsYou,
@@ -436,7 +449,7 @@ pub fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
         },
         agent: Agent::from_provider(session.provider),
         activity,
-        title: display_title(session),
+        title: title(session),
         cwd: session.cwd.as_ref().map(PathBuf::from),
         branch: session.branch.clone(),
         doing: doing.map(|doing| doing.split_whitespace().collect::<Vec<_>>().join(" ")),
@@ -558,9 +571,7 @@ fn from_its_file(running: Running) -> LiveSession {
             _ => Activity::Idle,
         },
         agent: Some(Agent::Claude),
-        title: running
-            .name
-            .unwrap_or_else(|| running.session_id.chars().take(8).collect()),
+        title: running.name.unwrap_or_else(|| Agent::Claude.unnamed()),
         id: running.session_id,
         cwd: running.cwd.map(PathBuf::from),
         branch: None,
@@ -769,6 +780,18 @@ mod tests {
             wsl: None,
             lattice: None,
         }
+    }
+
+    #[test]
+    fn a_session_nobody_named_is_called_new_and_not_by_its_folder() {
+        let mut session = Session::new("a", 1);
+        session.cwd = Some("C:/work/orchard".to_owned());
+        let told = |session: &Session| live_session(session, None).title;
+        assert_eq!(told(&session), "New Claude Code session");
+        session.last_prompt = Some("Prune the trees".to_owned());
+        assert_eq!(told(&session), "Prune the trees");
+        session.title = Some("Pruning".to_owned());
+        assert_eq!(told(&session), "Pruning");
     }
 
     #[test]

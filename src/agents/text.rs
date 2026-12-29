@@ -1,10 +1,10 @@
+use super::Agent;
 pub use graphite_usage_limits::iso_ms;
 use regex::{Captures, Regex};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-pub const UNTITLED: &str = "Untitled session";
 const TITLE_CHARS: usize = 120;
 const ADDED_BY_AGENTS: [&str; 8] = [
     "agent-",
@@ -70,11 +70,11 @@ pub fn title(text: &str) -> Option<String> {
     Some(title)
 }
 
-pub fn titled<const N: usize>(texts: [&str; N]) -> String {
+pub fn titled<const N: usize>(agent: Agent, texts: [&str; N]) -> String {
     texts
         .into_iter()
         .find_map(title)
-        .unwrap_or_else(|| UNTITLED.to_owned())
+        .unwrap_or_else(|| agent.unnamed())
 }
 
 pub fn spoken(text: &str) -> Option<String> {

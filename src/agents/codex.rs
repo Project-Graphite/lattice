@@ -51,8 +51,8 @@ pub fn sessions(home: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
             let title = names
                 .remove(&id)
                 .or(name)
-                .unwrap_or_else(|| text::titled([&title, &first]));
-            let own_title = Some(text::titled([&first])).filter(|own| *own != title);
+                .unwrap_or_else(|| text::titled(Agent::Codex, [&title, &first]));
+            let own_title = Some(text::titled(Agent::Codex, [&first])).filter(|own| *own != title);
             let path = |at: usize| -> rusqlite::Result<PathBuf> {
                 let path: String = row.get(at)?;
                 Ok(path.trim_start_matches(LONG).into())

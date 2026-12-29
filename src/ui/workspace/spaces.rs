@@ -617,19 +617,21 @@ impl Workspace {
             self.say("Only one workspace".into(), false, cx);
             return;
         }
-        let tabs = self.tabs_within(&self.with_layouts(id)).into_iter();
+        let tabs = self.tabs_within(&self.with_layouts(id));
         let risky = tabs
-            .filter_map(|tab| self.at_risk(tab, cx))
+            .iter()
+            .filter_map(|&tab| self.at_risk(tab, cx))
             .collect::<Vec<_>>();
         let reason = match &risky[..] {
             [] => return self.drop_space(id, window, cx),
             [reason] => reason.to_owned(),
             _ => format!(
-                "Tabs with running tasks or unsaved changes: {}. Closing stops them and discards unsaved changes.",
+                "Tabs with running tasks or unsaved changes: {}. Closing stops what runs.",
                 risky.len()
             ),
         };
-        self.confirm(
+        self.ask_to_close(
+            &tabs,
             ("Close workspace?", "Close it"),
             reason,
             move |this, window, cx| this.drop_space(id, window, cx),

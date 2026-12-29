@@ -8,6 +8,7 @@ use crate::agents::edits::Kind;
 use crate::agents::steps::{Change, Ending, Picture, Step};
 use crate::agents::transcript::Entry;
 use crate::files;
+use crate::live::Activity;
 use crate::system::local_time;
 use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::kinds::file_icon;
@@ -573,9 +574,15 @@ impl SessionTab {
                         .filter(|_| !working)
                         .map(|took| div().flex_shrink_0().child(took)),
                 )
-                .when(working, |this| this.child(motion::working(ink.muted)))
+                .when(working && !self.needs_you(cx), |this| {
+                    this.child(motion::working(ink.muted))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.turn_steps(from, to, cx))),
         )
+    }
+
+    fn needs_you(&self, cx: &App) -> bool {
+        self.standing(cx).doing.activity() == Activity::NeedsYou
     }
 
     fn does(&self, entry: &Entry) -> String {
@@ -894,7 +901,7 @@ impl SessionTab {
         let ink = ink(cx);
         let this = h_flex().flex_shrink_0().gap_2().ml_auto();
         let Some(outcome) = &step.outcome else {
-            return this.when(self.is_at_work(index), |this| {
+            return this.when(self.is_at_work(index) && !self.needs_you(cx), |this| {
                 this.child("running").child(motion::working(ink.muted))
             });
         };

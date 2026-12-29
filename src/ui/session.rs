@@ -615,7 +615,7 @@ impl SessionTab {
         known
             .or_else(|| self.name.clone())
             .unwrap_or_else(|| match self.agent {
-                Some(agent) => format!("New {} session", agent.name()),
+                Some(agent) => agent.unnamed(),
                 None => self
                     .heading
                     .clone()
@@ -1763,6 +1763,7 @@ impl SessionTab {
             .border_b_1()
             .border_color(ink.outline)
             .text_size(px(12.))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(about)
             .child(actions)
     }
