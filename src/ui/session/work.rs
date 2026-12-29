@@ -104,8 +104,8 @@ impl SessionTab {
         self.part.is_some() && self.helper_said().is_none()
     }
 
-    pub(super) fn is_watched(&self) -> bool {
-        self.reading || self.details.is_some()
+    pub(super) fn is_watched(&self, cx: &App) -> bool {
+        self.reading || self.details.is_some() || self.awaits_an_answer(cx)
     }
 
     fn is_alive(&self, cx: &App) -> bool {

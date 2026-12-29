@@ -31,6 +31,7 @@ const retried = new Map()
 const blocked = new Map()
 const asking = new Map()
 const questions = new Map()
+const comments = new Map()
 const answers = new Map()
 let address = ''
 let program = ''
@@ -174,9 +175,16 @@ async function halt($, id) {
   tell(deny || isError ? { k: 'kept', why: deny } : { k: 'ended', id })
 }
 
+async function comment($, { id, text, about }) {
+  if (about) comments.set(text, about)
+  const entered = await $.prompt.submit({ text, asUser: true, ...(!about && { wait: false }) }).catch(() => ({ drop: true }))
+  tell({ k: entered.drop ? 'returned' : 'took', id })
+  comments.delete(text)
+}
+
 async function listen($, mine) {
   while (line === mine) {
-    const { front, stop, end = [], again = [], unsaved, name, look: looks, beside: open } = await post($, { role: 'hear', front: isInFront, unsaved: isUnsaved, beside })
+    const { front, stop, end = [], again = [], comments: said = [], unsaved, name, look: looks, beside: open } = await post($, { role: 'hear', front: isInFront, unsaved: isUnsaved, beside })
     isInFront = front
     isUnsaved = unsaved === true
     beside = open
@@ -188,6 +196,7 @@ async function listen($, mine) {
       tell({ k: 'again', id, why: call ? undefined : 'Claude Code no longer knows this step' })
     }
     for (const id of end) void halt($, id)
+    for (const one of said) void comment($, one)
     if (stop && running) await $.turn.abort({ turnId: running }).catch(() => {})
   }
 }
@@ -281,7 +290,8 @@ export function register(on) {
   on('prompt.submit', async ($, e, next) => {
     const isTold = beside && !e.command && e.origin.kind === 'composer' && !e.text.includes('<open_file>')
     const released = release(e.text, !e.turnId)
-    const entered = await next(isTold ? { ...e, context: [...(e.context ?? []), beside] } : e)
+    const told = isTold ? beside : comments.get(e.text)
+    const entered = await next(told ? { ...e, context: [...(e.context ?? []), told] } : e)
     for (const retry of released) Object.assign(retry, entered?.drop ? { isGranted: false, isLast: false } : { entered })
     return entered
   })

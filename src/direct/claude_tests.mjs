@@ -15,6 +15,7 @@ const orders = []
 const steps = []
 const tools = []
 const boards = []
+const submits = []
 const rules = {
   'PowerShell npm run dev': { decision: 'allow' },
   'Bash npm run dev': { decision: 'allow' },
@@ -82,6 +83,13 @@ const $ = {
     check: async ({ tool, input }) => rules[`${tool} ${input.command}`] ?? { decision: 'ask', reason: 'No rule' },
   },
   clock: { sleep: () => pause(0) },
+  prompt: {
+    submit: async (said) => {
+      submits.push(said)
+      if (said.text === 'Too late') throw new Error('It is closing')
+      return enters(said.text, { text: said.text }, { origin: { kind: 'plugin' }, turnId: said.wait === false ? 't' : undefined })
+    },
+  },
   http: {
     fetch: async (_, { body }) => {
       const sent = JSON.parse(body)
@@ -204,6 +212,21 @@ await pause(20)
 await enters(once, { text: once })
 assert.deepEqual(context, [file])
 assert.equal(await check(push), 'allow')
+await ends()
+for (const [said, submitted, about, k] of [
+  [{ id: 'said-1', text: 'ripe', about: 'On Plums' }, {}, ['On Plums'], 'took'],
+  [{ id: 'said-2', text: 'On Pears: sweet', about: null }, { wait: false }, undefined, 'took'],
+  [{ id: 'said-3', text: 'Too late', about: 'On Plums' }, {}, undefined, 'returned'],
+]) {
+  context = undefined
+  order({ comments: [said] })
+  await until(() => heard.some((one) => one.k === k && one.id === said.id))
+  assert.deepEqual(submits.pop(), { text: said.text, asUser: true, ...submitted })
+  assert.deepEqual(context, about)
+  if (k === 'took' && about) await ends()
+}
+await enters('ripe', { text: 'ripe' }, { origin: { kind: 'plugin' } })
+assert.equal(context, undefined)
 await ends()
 
 await again('c1', once)

@@ -1,14 +1,15 @@
+use super::Agent;
 use super::saved::Saved;
 use super::steps::{self, Outcome, Picture, Step};
+use super::text::{self, OnCard};
 use super::work::{self, Settled};
-use super::{Agent, text};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 const TAIL_BYTES: u64 = 6 * 1024 * 1024;
-pub(super) const STOPPED: &str = "You stopped the turn";
+pub const STOPPED: &str = "You stopped the turn";
 const SUMMARISED: &str = "What was said before is summarised from here on";
 const ON_A_CALL: &str = "voice-call";
 const YOU_ON_A_CALL: &str = "User (voice): ";
@@ -71,6 +72,7 @@ pub struct Transcript {
     pub entries: Vec<Entry>,
     pub places: Vec<u64>,
     pub times: Vec<(u64, u64)>,
+    pub on_cards: Vec<(u64, OnCard)>,
     pub outcomes: Vec<(String, Outcome)>,
     pub settled: Vec<(u64, Settled)>,
     pub truncated: bool,
@@ -152,7 +154,7 @@ fn part(
     }
     let ended = reader.fill_buf()?.is_empty();
     let (mut read, mut places, mut times) = (Found::default(), Vec::new(), Vec::new());
-    let mut notes = Vec::new();
+    let (mut notes, mut on_cards) = (Vec::new(), Vec::new());
     let whole = String::from_utf8_lossy(&bytes);
     let aloud = whole.lines().filter(|line| {
         line.contains(r#""requestUuid":""#) && line.contains(&format!("\\n{YOU_ON_A_CALL}"))
@@ -180,6 +182,13 @@ fn part(
                 if is_said {
                     times.extend(text::at_ms(&line).map(|at_ms| (read_to, at_ms)));
                 }
+                let mut new = read.entries[places.len()..].iter();
+                if new.any(|entry| matches!(entry, Entry::User(_)))
+                    || line["attachment"]["type"] == "hook_additional_context"
+                {
+                    let found = text::on_cards(&line).into_iter();
+                    on_cards.extend(found.map(|card| (read_to, card)));
+                }
                 places.resize(read.entries.len(), read_to);
                 notes.resize(read.settled.len(), read_to);
             }
@@ -193,6 +202,7 @@ fn part(
         entries: read.entries,
         places,
         times,
+        on_cards,
         outcomes,
         settled: notes.into_iter().zip(read.settled).collect(),
         truncated: from > 0,
@@ -414,6 +424,9 @@ fn claude(line: &Value, read: &mut Found) {
             let said = &line["attachment"];
             if said["type"] == "queued_command" {
                 match said["origin"]["kind"].as_str() {
+                    Some("plugin") if said["origin"]["asUser"] == true => {
+                        told(&said["prompt"], entries);
+                    }
                     Some("human") => told(&said["prompt"], entries),
                     _ => entries.extend(heard(&said["origin"])),
                 }

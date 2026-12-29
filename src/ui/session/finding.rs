@@ -134,7 +134,7 @@ impl SessionTab {
         cx.notify();
     }
 
-    fn reach(&mut self, item_ix: usize) {
+    pub(super) fn reach(&mut self, item_ix: usize) {
         self.scroll_to_row(item_ix);
         self.reached = match self.rows[item_ix] {
             Row::Entry(index) => Some(index),

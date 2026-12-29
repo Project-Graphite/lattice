@@ -54,6 +54,7 @@ struct Session {
     looks: bool,
     ends: Vec<Value>,
     retries: Vec<Value>,
+    comments: Vec<Value>,
 }
 
 struct Shared {
@@ -122,7 +123,11 @@ impl Session {
             if let Some(beside) = &self.beside {
                 told["beside"] = json!(beside);
             }
-            for (name, ids) in [("end", &mut self.ends), ("again", &mut self.retries)] {
+            for (name, ids) in [
+                ("end", &mut self.ends),
+                ("again", &mut self.retries),
+                ("comments", &mut self.comments),
+            ] {
                 if !ids.is_empty() {
                     told[name] = std::mem::take(ids).into();
                 }
@@ -213,7 +218,8 @@ impl Shared {
         {
             let mut session = locked(&self.session);
             session.hears = Some(call.clone());
-            let has_ids = !session.ends.is_empty() || !session.retries.is_empty();
+            let lists = [&session.ends, &session.retries, &session.comments];
+            let has_ids = lists.into_iter().any(|ids| !ids.is_empty());
             let waits = session.stops || session.looks || session.name.is_some();
             if has_ids
                 || waits
@@ -260,6 +266,7 @@ impl Shared {
         (session.in_front, session.takes_forms, session.is_unsaved) = (false, false, false);
         session.ends.clear();
         session.retries.clear();
+        session.comments.clear();
         if let Some(call) = session.hears.take() {
             let _ = call.stream.shutdown(Shutdown::Both);
         }
@@ -407,6 +414,12 @@ impl Shared {
             Command::Retry { id, words } => {
                 let mut session = locked(&self.session);
                 session.retries.push(json!({"id": id, "words": words}));
+                let _ = session.say();
+            }
+            Command::Comment { id, text, about } => {
+                let mut session = locked(&self.session);
+                let comment = json!({"id": id, "text": text, "about": about});
+                session.comments.push(comment);
                 let _ = session.say();
             }
             Command::Seen { key, seen, picture } => {
@@ -633,6 +646,16 @@ mod tests {
         assert_eq!(
             said(hears(true)),
             json!({"front": true, "stop": false, "again": [{"id": "c1", "words": "Once more"}]})
+        );
+        connection.tell(Command::Comment {
+            id: "said-1".to_owned(),
+            text: "ripe".to_owned(),
+            about: Some("On Plums".to_owned()),
+        });
+        let comments = json!([{"id": "said-1", "text": "ripe", "about": "On Plums"}]);
+        assert_eq!(
+            said(hears(true)),
+            json!({"front": true, "stop": false, "comments": comments})
         );
         let ask = |heard: &mut Heard| {
             let asks = say(question.clone());

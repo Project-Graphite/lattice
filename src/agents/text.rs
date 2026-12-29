@@ -17,6 +17,31 @@ const ADDED_BY_AGENTS: [&str; 8] = [
     "user-prompt-",
 ];
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnCard {
+    pub name: String,
+    pub at_ms: u64,
+}
+
+pub fn on_cards(said: &Value) -> Vec<OnCard> {
+    static TAGS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"<board_comment on="([^"]*)" at="(\d+)">"#).unwrap());
+    match said {
+        Value::String(text) => TAGS
+            .captures_iter(text)
+            .filter_map(|tag| {
+                Some(OnCard {
+                    name: tag[1].to_owned(),
+                    at_ms: tag[2].parse().ok()?,
+                })
+            })
+            .collect(),
+        Value::Array(parts) => parts.iter().flat_map(on_cards).collect(),
+        Value::Object(parts) => parts.values().flat_map(on_cards).collect(),
+        _ => Vec::new(),
+    }
+}
+
 pub fn of(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
 }
@@ -55,7 +80,8 @@ pub fn titled<const N: usize>(texts: [&str; N]) -> String {
 pub fn spoken(text: &str) -> Option<String> {
     static MARKS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"(?s)<open_file>.*?</open_file>\s*|<[/\\]?pasted_content\b[^>]*>\r?\n?|",
+            r"(?s)<open_file>.*?</open_file>\s*|<board_comment\b.*?</board_comment>\s*|",
+            r"<[/\\]?pasted_content\b[^>]*>\r?\n?|",
             r"(?m:^)<system-reminder>.*?</system-reminder>([^\n]*)\s*"
         ))
         .unwrap()
@@ -182,6 +208,28 @@ mod tests {
             let told = format!("{typed}\n<system-reminder>\nIt is late\n</system-reminder>\n");
             assert_eq!(spoken(&told).as_deref(), Some(typed));
         }
+    }
+
+    #[test]
+    fn a_comment_on_a_card_is_read_without_what_tells_the_agent_which_card() {
+        let tag = |name: &str, at: u64| {
+            format!(
+                "<board_comment on=\"{name}\" at=\"{at}\">\nOn the card \"{name}\":\n</board_comment>"
+            )
+        };
+        let told = format!(
+            "{}\n\nToo ripe\n\n{}\n\nSell",
+            tag("Plums", 7),
+            tag("Pears", 8)
+        );
+        assert_eq!(spoken(&told).as_deref(), Some("Too ripe\n\nSell"));
+        let card = |name: &str, at_ms| OnCard {
+            name: name.to_owned(),
+            at_ms,
+        };
+        let line = serde_json::json!({"payload": {"content": [{"text": told}]}});
+        assert_eq!(on_cards(&line), [card("Plums", 7), card("Pears", 8)]);
+        assert_eq!(on_cards(&"<board_comment> is a tag".into()), []);
     }
 
     #[test]

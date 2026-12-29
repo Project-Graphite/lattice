@@ -8,7 +8,7 @@ use std::{fs, io};
 
 mod spots;
 
-pub use spots::{Fold, Holds, Moves, OnBoard, Section, Spot, mark};
+pub use spots::{Comment, Fold, Holds, Moves, OnBoard, Section, Spot, Went, mark};
 
 const LONGEST: usize = 64 << 10;
 const POINTS: RangeInclusive<usize> = 2..=12;
@@ -328,6 +328,8 @@ pub struct Kept {
     pub folds: Vec<Fold>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opened: Vec<Spot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
 }
 
 fn place(data: &Path, session: &str) -> PathBuf {
@@ -376,7 +378,7 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
             };
             let is_closed = kept.as_ref().is_some_and(|kept| kept.is_closed);
             let carried = kept.as_ref().map(|kept| kept.carried(&board));
-            let (folds, opened) = carried.unwrap_or_default();
+            let (folds, opened, comments) = carried.unwrap_or_default();
             kept.filter(|kept| kept.board == board)
                 .unwrap_or(Kept {
                     board,
@@ -385,6 +387,7 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
                     has_news: is_closed,
                     folds,
                     opened,
+                    comments,
                 })
                 .keep(data, session)
                 .map_err(|problem| format!("Lattice could not keep the board: {problem}"))?;

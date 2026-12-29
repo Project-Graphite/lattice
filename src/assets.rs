@@ -52,6 +52,7 @@ icon_assets!(
         ShieldAlert,
         SquareKanban,
         SquarePen,
+        StickyNote,
         Trash,
         ToggleRight,
         Triangle,

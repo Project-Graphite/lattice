@@ -795,6 +795,7 @@ impl Codex {
             | Command::Retry { .. }
             | Command::Seen { .. }
             | Command::Look
+            | Command::Comment { .. }
             | Command::Front(_)
             | Command::FrontForForms(_)
             | Command::Unsaved(_)
@@ -1578,6 +1579,7 @@ impl Protocol for Codex {
             }
             Command::Seen { .. }
             | Command::Look
+            | Command::Comment { .. }
             | Command::Front(_)
             | Command::FrontForForms(_)
             | Command::Unsaved(_)

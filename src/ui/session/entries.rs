@@ -9,7 +9,7 @@ use crate::agents::transcript::Entry;
 use crate::files;
 use crate::system::local_time;
 use crate::theme::{Ink, corner, ink, mono};
-use crate::ui::parts::{HubExt, Pressed, after, chevron, one_line, plural};
+use crate::ui::parts::{HubExt, Pressed, after, chevron, one_line, plural, tip};
 use crate::ui::request_body::{CODE_LINE, small};
 use crate::ui::scripts::lasted;
 use crate::ui::usage::date;
@@ -100,6 +100,44 @@ fn keys(entries: &[Entry], within: &str) -> Vec<String> {
         format!("{within}#{turn}.{nth}")
     });
     keys.collect()
+}
+
+impl SessionTab {
+    fn on_cards(&self, index: usize, cx: &Context<Self>) -> Option<Div> {
+        let ink = ink(cx);
+        let cards = self.cards_of(index, cx);
+        let board = self.board.as_ref().map(|board| board.read(cx));
+        let marks = cards.iter().enumerate().map(|(nth, card)| {
+            let (tab, shown) = (cx.weak_entity(), card.clone());
+            let place = board.and_then(|board| board.place_of(card));
+            let mark = h_flex()
+                .id(("on-card", index * 100 + nth))
+                .min_w_0()
+                .gap_1()
+                .child(icon(IconName::StickyNote, 12.))
+                .child(div().min_w_0().truncate().child(card.name.clone()));
+            match place {
+                Some(place) => mark
+                    .pressable(format!("On the board: {place}"), ink)
+                    .tooltip(tip(place))
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(ink.text))
+                    .on_click(move |_, window, cx| Self::show_card(&tab, &shown, window, cx)),
+                None => mark.tooltip(tip("Removed from board")),
+            }
+        });
+        (!cards.is_empty()).then(|| {
+            h_flex()
+                .absolute()
+                .top(px(3.))
+                .left_4()
+                .max_w(relative(0.6))
+                .gap_3()
+                .text_size(px(12.))
+                .text_color(ink.muted)
+                .children(marks)
+        })
+    }
 }
 
 fn at_work(entries: &[Entry]) -> Option<&Entry> {
@@ -658,6 +696,7 @@ impl SessionTab {
                                     ),
                             ),
                     )
+                    .children(self.on_cards(index, cx))
                     .child(copy(text, false).top_0())
                     .when(is_sending, |this| {
                         this.child(
