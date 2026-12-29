@@ -12,6 +12,7 @@ use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::cast::model_name;
 use crate::ui::composer::{Adding, Beside, Composer, ComposerEvent, Situation, place, quoted};
 use crate::ui::context::{self, Fill};
+use crate::ui::links::on_link;
 use crate::ui::nearby::Nearby;
 use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::resuming::is_ours;
@@ -639,7 +640,8 @@ impl SessionTab {
                             .text_size(px(self.look.0))
                             .child(
                                 TextView::markdown("plan-text", plan)
-                                    .image_source(|link| linked(link, None)),
+                                    .image_source(|link| linked(link, None))
+                                    .on_link_click(on_link(self.hub.clone(), self.cwd.clone())),
                             )
                     }))
                     .children(read.map(|read| h_flex().child(read)))

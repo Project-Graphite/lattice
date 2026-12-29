@@ -1,4 +1,5 @@
 use super::layout::{NARROWEST, Parts};
+use super::linking::Destination;
 use super::rules::{self, Sort};
 use super::switcher::{colours, painted};
 use super::{Load, Pane, Panel, USED_KEPT, View, Workspace, fresh};
@@ -26,8 +27,33 @@ pub(super) struct Lifted {
     group: Option<TabGroup<u64>>,
 }
 
+#[derive(Clone)]
+pub(super) enum Joins {
+    Tabs(Vec<u64>),
+    Link(Open),
+}
+
+impl Joins {
+    fn join(
+        self,
+        group: Option<u64>,
+        this: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        match (self, group) {
+            (Self::Tabs(tabs), Some(group)) => this.add_to_group(tabs, group, window, cx),
+            (Self::Tabs(tabs), None) => this.new_tab_group(tabs, window, cx),
+            (Self::Link(open), group) => {
+                let to = group.map_or(Destination::NewGroup, Destination::Group);
+                this.send_to(open, to, window, cx);
+            }
+        }
+    }
+}
+
 pub(super) struct Joinable {
-    tabs: Vec<u64>,
+    joins: Joins,
     own: Option<u64>,
     groups: Vec<(u64, String, Accent)>,
 }
@@ -40,40 +66,42 @@ impl Joinable {
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        let Self { tabs, own, groups } = self;
+        let Self { joins, own, groups } = self;
         let new = {
-            let (this, tabs) = (this.clone(), tabs.clone());
+            let (this, joins) = (this.clone(), joins.clone());
             move || {
-                let tabs = tabs.clone();
-                let label = "New tab group…";
+                let joins = joins.clone();
+                let label = Destination::NewGroup.label();
                 menu_item(&this, label, IconName::Group, move |this, window, cx| {
-                    this.new_tab_group(tabs.clone(), window, cx);
+                    joins.clone().join(None, this, window, cx);
                 })
             }
         };
         if groups.is_empty() {
             return menu.item(new());
         }
-        let leaves = tabs[0];
-        let is_member = own.is_some() && tabs.len() == 1;
+        let member = match &joins {
+            Joins::Tabs(tabs) if own.is_some() && tabs.len() == 1 => Some(tabs[0]),
+            _ => None,
+        };
         let joined = this.clone();
         menu.submenu_with_icon(
             Some(icon(IconName::Group, 14.)),
-            "Add to tab group",
+            Destination::Group(0).label(),
             window,
             cx,
             move |menu, window, _| {
                 let menu = grows(menu.min_w(px(180.)), window).check_side(MenuSide::Right);
                 let menu = groups.iter().fold(menu, |menu, (id, name, colour)| {
                     let (id, name, colour) = (*id, name.clone(), *colour);
-                    let (this, tabs) = (joined.clone(), tabs.clone());
+                    let (this, joins) = (joined.clone(), joins.clone());
                     menu.item(
                         painted(name, Some(colour))
                             .checked(own == Some(id))
                             .on_click(move |_, window, cx| {
-                                let tabs = tabs.clone();
+                                let joins = joins.clone();
                                 this.update(cx, |this, cx| {
-                                    this.add_to_group(tabs, id, window, cx);
+                                    joins.join(Some(id), this, window, cx);
                                 })
                                 .ok();
                             }),
@@ -82,7 +110,7 @@ impl Joinable {
                 menu.separator().item(new())
             },
         )
-        .when(is_member, |menu| {
+        .when_some(member, |menu, leaves| {
             let label = "Take out of the tab group";
             menu.item(menu_item(
                 this,
@@ -833,6 +861,12 @@ impl Workspace {
     }
 
     pub(super) fn take_part(&mut self, id: u64, instead: Option<u64>, cx: &App) {
+        if matches!(
+            self.sending,
+            Some(Destination::Behind | Destination::NewGroup)
+        ) {
+            return;
+        }
         let Some(pane) = self.holder(id) else {
             return;
         };
@@ -1005,15 +1039,28 @@ impl Workspace {
         (state, is_unsaved)
     }
 
-    pub(super) fn joinable(&self, tabs: Vec<u64>, cx: &App) -> Option<Joinable> {
-        let first = *tabs.first()?;
+    pub(super) fn groups_here(&self, cx: &App) -> Option<Vec<(u64, String, Accent)>> {
         let groups = self.all_panes().flat_map(|pane| &pane.groups);
-        self.hub.read(cx).on("tab-groups").then(|| Joinable {
-            own: self.group_with(first).map(|group| group.id),
-            groups: groups
+        self.hub.read(cx).on("tab-groups").then(|| {
+            groups
                 .map(|group| (group.id, titled(group), group.colour))
-                .collect(),
-            tabs,
+                .collect()
+        })
+    }
+
+    pub(super) fn joinable(&self, tabs: Vec<u64>, cx: &App) -> Option<Joinable> {
+        self.joining(Joins::Tabs(tabs), cx)
+    }
+
+    pub(super) fn joining(&self, joins: Joins, cx: &App) -> Option<Joinable> {
+        let own = match &joins {
+            Joins::Tabs(tabs) => self.group_with(*tabs.first()?).map(|group| group.id),
+            Joins::Link(_) => None,
+        };
+        Some(Joinable {
+            own,
+            groups: self.groups_here(cx)?,
+            joins,
         })
     }
 

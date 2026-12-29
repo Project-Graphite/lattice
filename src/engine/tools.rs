@@ -1,11 +1,14 @@
 use crate::mailbox::Mailbox;
+use crate::menus::Listed;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_KEY_EVENT_KIND,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU, COREWEBVIEW2_KEY_EVENT_KIND,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, ICoreWebView2, ICoreWebView2_11,
+    ICoreWebView2ContextMenuItemCollection, ICoreWebView2ContextMenuRequestedEventArgs,
     ICoreWebView2DevToolsProtocolEventReceivedEventArgs2,
     ICoreWebView2DevToolsProtocolEventReceiver, ICoreWebView2Environment9,
 };
@@ -456,18 +459,96 @@ pub fn on_tools_key(
     .map_err(|error| error.to_string())
 }
 
-pub fn on_inspect(view: &WebView, asked: impl Fn((i32, i32)) + 'static) -> Result<(), String> {
+fn opens_in_a_tab(link: &str, page: &str) -> bool {
+    let link = link.to_lowercase();
+    link.starts_with("http://")
+        || link.starts_with("https://")
+        || link.starts_with("file://") && page.starts_with("file://")
+}
+
+fn link_in(
+    menu: &ICoreWebView2ContextMenuRequestedEventArgs,
+) -> windows_core::Result<Option<String>> {
+    unsafe {
+        let target = menu.ContextMenuTarget()?;
+        let mut has_link = Default::default();
+        target.HasLinkUri(&mut has_link)?;
+        if !has_link.as_bool() {
+            return Ok(None);
+        }
+        let link = said(|link| target.LinkUri(link))?;
+        let page = said(|page| target.PageUri(page))?;
+        Ok(opens_in_a_tab(&link, &page).then_some(link))
+    }
+}
+
+fn list<T: Clone + 'static>(
+    environment: &ICoreWebView2Environment9,
+    items: &ICoreWebView2ContextMenuItemCollection,
+    from: u32,
+    offers: &[Listed<T>],
+    link: &str,
+    picked: &Rc<impl Fn(String, T) + 'static>,
+) -> windows_core::Result<()> {
+    for (at, offer) in (from..).zip(offers) {
+        let (label, kind) = match offer {
+            Listed::Item(label, _) => (
+                label.replace('&', "&&"),
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+            ),
+            Listed::Under(label, _) => (
+                label.replace('&', "&&"),
+                COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SUBMENU,
+            ),
+            Listed::Line => (String::new(), COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR),
+        };
+        unsafe {
+            let item = environment.CreateContextMenuItem(&HSTRING::from(label), None, kind)?;
+            match offer {
+                Listed::Item(_, does) => {
+                    let (picked, link, does) = (picked.clone(), link.to_owned(), does.clone());
+                    item.add_CustomItemSelected(
+                        &CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                            picked(link.clone(), does.clone());
+                            Ok(())
+                        })),
+                        &mut 0,
+                    )?;
+                }
+                Listed::Under(_, within) => {
+                    list(environment, &item.Children()?, 0, within, link, picked)?;
+                }
+                Listed::Line => {}
+            }
+            items.InsertValueAtIndex(at, &item)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn on_menu<T: Clone + 'static>(
+    view: &WebView,
+    asked: impl Fn((i32, i32)) + 'static,
+    offers: Rc<RefCell<Vec<Listed<T>>>>,
+    picked: impl Fn(String, T) + 'static,
+) -> Result<(), String> {
     let environment = view.environment();
     let asked = Rc::new(asked);
+    let picked = Rc::new(picked);
     let handler = ContextMenuRequestedEventHandler::create(Box::new(move |_, menu| {
         let Some(menu) = menu else { return Ok(()) };
         unsafe {
             let items = menu.MenuItems()?;
             let mut count = 0;
             items.Count(&mut count)?;
+            let mut in_a_window = None;
             for at in 0..count {
                 let item = items.GetValueAtIndex(at)?;
-                if said(|name| item.Name(name))? != "inspectElement" {
+                let name = said(|name| item.Name(name))?;
+                if name == "openLinkInNewWindow" {
+                    in_a_window = Some(at);
+                }
+                if name != "inspectElement" {
                     continue;
                 }
                 let mut place = Default::default();
@@ -489,6 +570,14 @@ pub fn on_inspect(view: &WebView, asked: impl Fn((i32, i32)) + 'static) -> Resul
                 )?;
                 items.RemoveValueAtIndex(at)?;
                 items.InsertValueAtIndex(at, &ours)?;
+            }
+            if let Some(link) = link_in(&menu)? {
+                if let Some(at) = in_a_window {
+                    items.RemoveValueAtIndex(at)?;
+                }
+                let environment = environment.cast::<ICoreWebView2Environment9>()?;
+                let from = in_a_window.unwrap_or_default();
+                list(&environment, &items, from, &offers.borrow(), &link, &picked)?;
             }
         }
         Ok(())

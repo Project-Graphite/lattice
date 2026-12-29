@@ -509,7 +509,7 @@ impl Workspace {
         }
     }
 
-    fn tab_menu(
+    pub(super) fn tab_menu(
         &mut self,
         id: u64,
         window: &mut Window,
@@ -524,9 +524,6 @@ impl Workspace {
         let can_duplicate = self.can_duplicate(id, cx);
         let tab = self.entry(id);
         let (preview, pinned) = (tab.preview, tab.pinned);
-        let alone = self
-            .holder(id)
-            .is_none_or(|pane| self.pane(pane).tabs.len() == 1);
         let hub = self.hub.clone();
         let unpinned = self.unpinned_beside(id);
         let last = unpinned.last() == Some(&id);
@@ -549,8 +546,18 @@ impl Workspace {
             _ => (None, None, None),
         };
         let below = self.holder(id) == Some(BOTTOM);
-        let across = !alone || self.order().len() > 1;
         let splits = hub.read(cx).on("panes") && !below;
+        let ways = [
+            (Side::Left, "Move to the left", IconName::ArrowLeft),
+            (Side::Right, "Move to the right", IconName::ArrowRight),
+            (Side::Top, "Move up", IconName::ArrowUp),
+            (Side::Bottom, "Move down", IconName::ArrowDown),
+        ];
+        let pane = self.holder(id).filter(|_| splits);
+        let moves = ways.into_iter().filter_map(|(side, label, glyph)| {
+            Some((self.neighbour(pane?, side, window)?, label, glyph))
+        });
+        let moves = moves.collect::<Vec<_>>();
         let member = self.tab_member(id, cx);
         let others = self
             .spaces
@@ -637,6 +644,11 @@ impl Workspace {
                 })
                 .when(splits, |menu| {
                     menu.item(item(
+                        "Split left",
+                        IconName::Columns2,
+                        |this, id, window, cx| this.split_tab(id, Side::Left, window, cx),
+                    ))
+                    .item(item(
                         "Split right",
                         IconName::Columns2,
                         |this, id, window, cx| this.split_tab(id, Side::Right, window, cx),
@@ -646,9 +658,12 @@ impl Workspace {
                         IconName::Rows2,
                         |this, id, window, cx| this.split_tab(id, Side::Bottom, window, cx),
                     ))
-                    .when(across, |menu| {
-                        let label = "Move the tab to the other side";
-                        menu.item(item(label, IconName::ArrowRight, Self::move_across))
+                })
+                .map(|menu| {
+                    moves.into_iter().fold(menu, |menu, (pane, label, glyph)| {
+                        menu.item(menu_item(&this, label, glyph, move |this, window, cx| {
+                            this.move_to_pane(id, pane, window, cx);
+                        }))
                     })
                 })
                 .when_some(address, |menu, address| {

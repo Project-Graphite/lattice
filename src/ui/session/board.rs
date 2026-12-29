@@ -250,9 +250,11 @@ impl BoardView {
                     .code_block(StyleRefinement::default().text_size(px(TEXT - 0.5))),
             )
             .selectable(true)
-            .on_link_click(move |link, _, _, cx| {
+            .on_link_click(move |link, event, window, cx| {
                 tab.update(cx, |tab, cx| {
-                    if !tab.open_from_board(link, cx) {
+                    if event.is_right_click() {
+                        tab.offer_link(link, event.position(), window, cx);
+                    } else if !tab.open_from_board(link, cx) {
                         tab.follow_link(link, cx);
                     }
                 })
@@ -374,9 +376,9 @@ impl BoardView {
             .on_action(cx.listener(move |this, _: &WriteNote, window, cx| {
                 this.comment_on(&commented, window, cx);
             }))
-            .on_mouse_down(
+            .on_mouse_up(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
                     cx.stop_propagation();
                     this.offer(Some(&asked), event.position, window, cx);
                 }),
@@ -643,9 +645,9 @@ impl BoardView {
             .relative()
             .min_w_0()
             .gap_1p5()
-            .on_mouse_down(
+            .on_mouse_up(
                 MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
                     cx.stop_propagation();
                     this.offer(Some(&asked), event.position, window, cx);
                 }),
@@ -702,9 +704,9 @@ impl Render for BoardView {
                 this.comment_here(window, cx);
             }))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.chosen = None))
-            .on_mouse_down(
+            .on_mouse_up(
                 MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
                     this.offer(None, event.position, window, cx);
                 }),
             )

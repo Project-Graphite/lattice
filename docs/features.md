@@ -40,6 +40,7 @@ Sessions open in the terminal by default. Under **Settings > Agents**, set **New
 - **Open any step** to see the diff in colour, the command output, or the image the agent viewed.
 - **Pictures.** Click one to enlarge or save it. The pictures you sent and the ones the agent viewed are browsed separately.
 - **Diagrams and files.** Mermaid flowcharts and sequence diagrams are drawn in your theme's colours. File names open the file, folder names open in the **Files** panel, and review findings open at their line.
+- **Right-click a message** to copy it, save an answer as Markdown, go back to it or copy the session up to it. With text selected, the menu copies the selection or adds it to your message.
 - **Answer requests in place.** Permissions, questions, plans and MCP forms wait above the message box. **Always allow…** lets you edit the rule for Claude Code first.
 - **Edit a change before you allow it.** **Open the whole change** shows it in the full file. With Claude Code, you can remove parts or type over the text, and **Allow** applies your version once.
 - **Write notes to the agent.** Use the plus beside a line, or `Shift+Alt+K`, to comment on a file or a diff. Notes go with your next message. **Read the plan** opens a plan as a document, where you can comment before approving it.
@@ -83,10 +84,11 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - **Try something quickly.** **New scratch workspace** creates an empty folder in `Scratch` in your user folder.
 - **Everything is a tab.** Sessions, terminals, files, diffs, web pages and usage share one strip. Pin tabs, reopen closed ones with `Ctrl+Shift+T`, and go back and forward with `Alt+Left` and `Alt+Right`.
 - **Previews reuse one tab.** Files, diffs and past sessions you only look at share a tab with an italic title until you edit or double-click it. Every link opens in a tab of its own.
+- **Choose where a link opens.** Right-click a link in a conversation, board, plan, request, changelog, preview or shared session to open it in a new tab, in the background, in a new window, to the left, to the right or below, in a tab group, in a private tab or in another browser. Links to files offer the same places, and also their default app and the file list. Links to folders open a terminal, a workspace or the file list.
 - **Tab groups.** Right-click a tab, or tabs selected with `Ctrl` or `Shift` and a click, and choose **New tab group…**. Give it a name and colour, then drag tabs in and out. Click its label to fold it into one tab. Its menu can also move, duplicate or close the whole group.
 - **Side by side.** A tab group can show up to four of its tabs at once, such as a web page beside its code. Choose **Side by side** in the menu of its label. In a tall window they stand one above the other.
 - **Duplicate a tab.** Web pages, terminals, diffs and file histories open a second time with **Duplicate** in the tab's menu.
-- **Split panes.** Drag a tab to the edge of a pane to split it, or to the middle to move it there.
+- **Split panes.** Drag a tab to the edge of a pane to split it, or to the middle to move it there. A tab's menu does both too.
 - **Drag between windows.** Pull a tab, session, file or workspace out to open it in its own window. Whatever runs in it keeps running.
 - **Tall windows.** On an upright monitor the side panels move below your work, panes stack, a board sits above its conversation, and the round table grows into the height. Everything goes back when the window is wide again. **Settings > Look > Window layout** can keep it wide or tall.
 - **Layouts.** Save several arrangements of panes and panels per workspace and switch with `Ctrl+Alt+L`.
@@ -97,7 +99,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 ## Terminals
 
 - **Native terminals** with links, selection, scrollback, image paste and file drop.
-- **Open files from output.** `Ctrl`+click a name such as `src/main.rs:12:4` to open it at that line, or a folder to show it in the **Files** panel.
+- **Open files from output.** `Ctrl`+click a name such as `src/main.rs:12:4` to open it at that line, or a folder to show it in the **Files** panel. Right-click a link or a file name for the same menu as other links. Anywhere else, a right click pastes, or copies what you selected.
 - **Command results.** In PowerShell, bash and zsh, a mark beside each command shows whether it passed, its exit code and how long it took. Click it to copy the output, run the command again or ask an agent why it failed.
 - **Find your way.** `Ctrl+F` searches the output, and `Ctrl+Up` and `Ctrl+Down` move between commands.
 - **List problems** with `Ctrl+Shift+M`. Lattice reads the output of rustc, tsc, ESLint, C and C++ compilers, .NET, pytest and Go.
@@ -136,6 +138,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - Developer tools open beside the page with `F12`, or below it in a tall window.
 - On Windows, extensions from Edge, Chrome or another Chromium browser can run in web tabs. Turn them on under **Settings > Web**.
 - Open one page, or every link, in any other installed browser and profile.
+- On Windows, right-click a link in a page to open it in a new tab, elsewhere in Lattice or in another browser. Links from a private tab stay private and never offer another browser.
 - On Windows, the volume mixer shows the sound of Lattice, its pages and its agents as **Lattice**. SteelSeries Sonar does so for agents, and for pages when you turn on **Show page sound as Lattice in Sonar** under **Settings > Web**.
 - Suggestions from your browsers' bookmarks and history are off by default.
 - Claude Code, Codex and Antigravity can open, read and use pages when you ask them to, and on Windows read a page's errors and failed requests.

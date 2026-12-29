@@ -67,6 +67,7 @@ mod glance;
 mod heading;
 mod link;
 mod names;
+mod offering;
 mod place;
 mod sleep;
 mod start;
@@ -1026,6 +1027,12 @@ impl SessionTab {
             }
             TerminalEvent::Held => self.wake(cx),
             TerminalEvent::OpenUrl(url) => self.follow_link(url, cx),
+            TerminalEvent::Offered(at, named) => {
+                let folder = self.cwd.as_deref();
+                self.hub.update(cx, |hub, cx| {
+                    hub.offer_from_terminal(named, folder, *at, window, cx);
+                });
+            }
         }
         cx.notify();
     }
@@ -1798,7 +1805,11 @@ impl Render for SessionTab {
                     .capture_any_mouse_down(cx.listener(move |this, _, _, cx| ends(this, cx)))
             })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && this.helper_said().is_some() {
+                let Keystroke { key, modifiers, .. } = &event.keystroke;
+                let asks = key == "menu" || key == "f10" && modifiers.shift;
+                if asks && this.offer_reached(window, cx) {
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && this.helper_said().is_some() {
                     cx.stop_propagation();
                     this.close_helper(window, cx);
                 } else {

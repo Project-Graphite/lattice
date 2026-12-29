@@ -1,6 +1,7 @@
 mod line;
 
 use super::changes::{Proposal, Rewritten, open_proposal};
+use super::links::on_link;
 use super::motion::arriving;
 use super::parts::{HubExt, Pressed, follow_size, spawn_then};
 use super::plan::Plan;
@@ -602,9 +603,7 @@ impl RequestCard {
         let folder = self.request.cwd.as_deref().map(PathBuf::from);
         TextView::markdown(id, self.readable(text))
             .image_source(|link| linked(link, None))
-            .on_link_click(move |link, _, _, cx| {
-                hub.update(cx, |hub, cx| hub.follow_link(link, folder.as_deref(), cx));
-            })
+            .on_link_click(on_link(hub, folder))
     }
 
     fn previewed(&self, at: usize) -> Option<usize> {

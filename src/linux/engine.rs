@@ -1,9 +1,11 @@
 use crate::extensions::Kept;
 use crate::mailbox::Mailbox;
+use crate::menus::Listed;
 use gtk::prelude::ObjectExt;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::io;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 use wry::{Theme, WebView, WebViewBuilder, WebViewExtUnix};
@@ -79,7 +81,12 @@ pub fn on_tools_key(_: &WebView, _: &'static str, _: impl Fn() + 'static) -> Res
     Ok(())
 }
 
-pub fn on_inspect(_: &WebView, _: impl Fn((i32, i32)) + 'static) -> Result<(), String> {
+pub fn on_menu<T: Clone + 'static>(
+    _: &WebView,
+    _: impl Fn((i32, i32)) + 'static,
+    _: Rc<RefCell<Vec<Listed<T>>>>,
+    _: impl Fn(String, T) + 'static,
+) -> Result<(), String> {
     Ok(())
 }
 

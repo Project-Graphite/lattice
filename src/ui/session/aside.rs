@@ -3,6 +3,7 @@ use super::entries::copies_code;
 use crate::direct::{Connection, Event, aside};
 use crate::theme::{corner, ink};
 use crate::ui::composer::Adding;
+use crate::ui::links::on_link;
 use crate::ui::parts::HubExt;
 use crate::ui::saying::Message;
 use crate::ui::scroll::Scrolls;
@@ -227,6 +228,7 @@ impl SessionTab {
                 .children(answer.map(|answer| {
                     TextView::markdown("aside-answer", answer.clone())
                         .selectable(true)
+                        .on_link_click(on_link(self.hub.clone(), self.cwd.clone()))
                         .code_block_actions(|block, _, _| copies_code(block.code().to_string()))
                         .text_color(ink.text)
                 }))

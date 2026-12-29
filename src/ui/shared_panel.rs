@@ -1025,8 +1025,15 @@ impl SharedPanel {
                         .image_source(|_| ImageSource::from(|_: &mut Window, _: &mut App| None))
                         .style(TextViewStyle::default().code_block(size))
                         .selectable(true)
-                        .on_link_click(move |link, _, _, cx| {
-                            if is_web(link) {
+                        .on_link_click(move |link, event, window, cx| {
+                            if !is_web(link) {
+                                return;
+                            }
+                            if event.is_right_click() {
+                                hub.update(cx, |hub, cx| {
+                                    hub.offer_link(link, None, event.position(), window, cx);
+                                });
+                            } else {
                                 hub.open(Open::Web(link.to_string()), cx);
                             }
                         }),
