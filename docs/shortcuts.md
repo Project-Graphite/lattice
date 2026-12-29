@@ -52,6 +52,7 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+Shift+Y` | Send the selection to Strata |
 | `Ctrl+Shift+S`, `E`, `G`, `R` | Sessions, files, Git, scripts |
 | `Enter`, `Space`, `F2`, `Delete` | In the session list: open and go to it, open and stay in the list, rename, delete |
+| `Right`, `Left` | In the session list: show the jobs of a session, hide them or go back to the session |
 | `Ctrl+P`, `Ctrl+Alt+P` | Open a file by name |
 | `Ctrl+Shift+P` | Run a command |
 | `Ctrl+Shift+F` | Search inside files (`F4` and `Shift+F4` step through results) |

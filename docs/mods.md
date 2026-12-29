@@ -187,7 +187,8 @@ times out after one minute. If a run fails, the last tables stay, and **Details*
 printed.
 
 Lattice automatically seats child agents started from a session's shell as a council. If your table has the same `head`
-session as a council, yours replaces it.
+session as a council, yours replaces it. The session list shows a delegated job without a known starter under the `head` of the
+table where it is a guest.
 
 It prints JSON, either a list of tables or `{ "tables": [...] }`:
 

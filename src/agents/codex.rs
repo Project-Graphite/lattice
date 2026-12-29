@@ -119,6 +119,7 @@ struct Payload {
     approvals_reviewer: Value,
     #[serde(default)]
     thread_settings: Value,
+    parent_thread_id: Option<String>,
 }
 
 fn mode(asks: &Value, sandbox: &str, reviewer: &Value) -> String {
@@ -201,7 +202,10 @@ pub fn read_line(line: &str, limits: &mut Option<Limits>, tally: &mut Tally) -> 
     }
     let line: Line = serde_json::from_str(line).ok()?;
     let at_ms = text::iso_ms(&line.timestamp)?;
-    tally.started_ms.get_or_insert(at_ms);
+    if tally.started_ms.is_none() {
+        tally.started_by.clone_from(&line.payload.parent_thread_id);
+        tally.started_ms = Some(at_ms);
+    }
     if !usage {
         let set = &line.payload.thread_settings;
         if set.is_object() {
@@ -442,6 +446,35 @@ mod tests {
         }
         assert_eq!(tally.started_ms, Some(86_400_000));
         assert_eq!(tally.effort.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn only_the_first_line_names_the_session_a_helper_belongs_to() {
+        let line = |parent: &str| {
+            format!(
+                r#"{{"timestamp":"1970-01-02T00:00:00Z","type":"session_meta","payload":{{"id":"helper"{parent},"model_context_window":9}}}}"#
+            )
+        };
+        let mut tally = Tally::default();
+        read_line(
+            &line(r#","parent_thread_id":"lead""#),
+            &mut None,
+            &mut tally,
+        );
+        read_line(
+            &line(r#","parent_thread_id":"other""#),
+            &mut None,
+            &mut tally,
+        );
+        assert_eq!(tally.started_by.as_deref(), Some("lead"));
+        let mut tally = Tally::default();
+        read_line(&line(""), &mut None, &mut tally);
+        read_line(
+            &line(r#","parent_thread_id":"other""#),
+            &mut None,
+            &mut tally,
+        );
+        assert_eq!(tally.started_by, None);
     }
 
     #[test]

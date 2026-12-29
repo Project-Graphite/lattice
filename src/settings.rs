@@ -987,6 +987,7 @@ pub struct State {
     pub pinned_order: Vec<String>,
     pub session_order: Vec<String>,
     pub own_order: bool,
+    pub hides_jobs: bool,
     pub recent_files: Vec<PathBuf>,
     pub recent_commands: Vec<String>,
     pub reveal_off: bool,

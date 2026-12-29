@@ -45,6 +45,8 @@ pub struct Tally {
     #[serde(default)]
     pub own_title: Option<String>,
     pub started_ms: Option<u64>,
+    #[serde(default)]
+    pub started_by: Option<String>,
 }
 
 use crate::wsl;

@@ -548,6 +548,7 @@ impl Hub {
                     this.keep_names(cx);
                     this.leave_archive_to_codex(cx);
                     this.know_copies();
+                    this.remember_jobs();
                     if let Some(problem) = this.index.problem.clone() {
                         this.fail(format!("Session history: {problem}"), cx);
                     }

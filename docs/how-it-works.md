@@ -17,6 +17,11 @@ Lattice reads the session files each agent already keeps and never writes to the
 `%LOCALAPPDATA%\Lattice` (`~/.local/share/lattice` on Linux) makes later starts and searches fast. The conversations
 themselves stay in the agents' own files.
 
+Claude Code writes the session that started a delegated job into the job's own file, and Codex does the same for its helper
+threads. Other Codex and Antigravity jobs name no starter. While an agent works, Lattice therefore looks every few seconds
+at which agents run and which session started them, and keeps the pair of job and starter in its index, up to 5,000 pairs.
+When more than one job could be the right one, it keeps nothing.
+
 ## Conversations
 
 Conversation view also connects directly to the agent. For Claude Code, Lattice loads a small session plugin that streams

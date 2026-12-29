@@ -187,6 +187,13 @@ fn told_of(sessions: &[SessionRecord], held: usize, copied: usize) -> String {
     )
 }
 
+fn stay(jobs: usize) -> String {
+    match jobs {
+        0 => String::new(),
+        jobs => format!("\n\nDelegated jobs that stay in the list: {jobs}"),
+    }
+}
+
 pub fn confirm(
     hub: &Entity<Hub>,
     mut sessions: Vec<SessionRecord>,
@@ -200,7 +207,7 @@ pub fn confirm(
         }
         let session = session.clone();
         let job = known.job(&session.id).cloned();
-        let text = told(&session, job.is_some());
+        let text = told(&session, job.is_some()) + &stay(known.jobs_under(&sessions).len());
         let delete =
             move |hub: &mut Hub, window: &mut Window, cx: &mut Context<Hub>| match job.clone() {
                 Some(job) => hub.remove_job(job, None, Some(session.clone()), window, cx),
@@ -223,7 +230,8 @@ pub fn confirm(
         }
         return;
     }
-    let text = told_of(&sessions, alone - sessions.len(), asked - alone);
+    let left = known.jobs_under(&sessions).len();
+    let text = told_of(&sessions, alone - sessions.len(), asked - alone) + &stay(left);
     let delete = move |hub: &mut Hub, _: &mut Window, cx: &mut Context<Hub>| {
         hub.delete_sessions(sessions.clone(), cx);
     };
