@@ -21,6 +21,7 @@ use crate::ui::viewer::media::linked;
 use crate::ui::{Open, icon, motion, now_ms, tool};
 use crate::worktime::local_day;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::text::{TextView as YourText, TextViewMotion};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -699,21 +700,19 @@ impl SessionTab {
                             .py_3()
                             .rounded(corner(10.))
                             .bg(ink.yours)
-                            .when(is_sending, |this| this.opacity(0.7))
                             .child(
-                                markdown(text)
-                                    .stream_fade(false)
-                                    .text_color(ink.yours_text)
-                                    .style(
-                                        TextViewStyle::default()
-                                            .inline_code(HighlightStyle {
-                                                background_color: Some(
-                                                    ink.yours_text.opacity(0.14),
-                                                ),
-                                                ..Default::default()
-                                            })
-                                            .code_block(self.code_style(&self.key(index))),
-                                    ),
+                                YourText::markdown(("entry", index), text.clone())
+                                    .image_source(|link| linked(link, None))
+                                    .style(ink.on_yours(&self.code_style(&self.key(index))))
+                                    .selectable(true)
+                                    .motion(TextViewMotion::default())
+                                    .code_block_actions(self.code_tools(
+                                        self.key(index),
+                                        at,
+                                        false,
+                                        cx,
+                                    ))
+                                    .on_link_click(on_link(self.hub.clone(), self.cwd.clone())),
                             ),
                     )
                     .children(self.on_cards(index, cx))

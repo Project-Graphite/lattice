@@ -598,13 +598,13 @@ impl SessionTab {
                 .label(choice.words.clone())
                 .when(!choice.more.is_empty(), |this| {
                     let more = choice.more.clone();
-                    this.child(div().min_w_0().truncate().opacity(0.8).child(more.clone()))
+                    this.child(div().min_w_0().truncate().opacity(0.9).child(more.clone()))
                         .tooltip(format!("{} {more}", choice.words))
                 })
                 .child(
                     div()
                         .font_family(mono(cx))
-                        .opacity(0.8)
+                        .opacity(0.9)
                         .child(format!("Alt+{}", at + 1)),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.choose_in_terminal(at, cx)))

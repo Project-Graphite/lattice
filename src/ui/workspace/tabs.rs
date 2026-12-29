@@ -820,7 +820,6 @@ impl Workspace {
                             div()
                                 .flex_shrink_0()
                                 .text_size(px(LABEL_TEXT))
-                                .text_color(ink.muted)
                                 .child(count.to_string()),
                         )
                     })
@@ -1048,7 +1047,7 @@ impl Workspace {
                 .text_color(if active && focused {
                     ink.text
                 } else if is_shown || picked {
-                    ink.text.opacity(0.75)
+                    ink.text.opacity(0.85)
                 } else {
                     ink.muted
                 })

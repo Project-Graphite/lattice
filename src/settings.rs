@@ -26,35 +26,51 @@ pub enum Appearance {
     Light,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThemeName {
-    Graphite,
-    #[default]
-    SoftGraphite,
-    Black,
-    Fog,
-    Lamplight,
-    Moss,
-    Dusk,
-    Workbench,
-    Patrol,
-    Own,
+macro_rules! themes {
+    ($($(#[$mark:meta])? $theme:ident $file:literal)+) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum ThemeName {
+            $($(#[$mark])? $theme,)+
+            Own,
+        }
+
+        impl ThemeName {
+            pub const ALL: [Self; Self::Own as usize + 1] = [$(Self::$theme,)+ Self::Own];
+
+            pub fn file(self) -> &'static str {
+                match self {
+                    $(Self::$theme => include_str!(concat!("../assets/themes/", $file)),)+
+                    Self::Own => Self::Graphite.file(),
+                }
+            }
+        }
+    };
 }
 
-impl ThemeName {
-    pub const ALL: [Self; 10] = [
-        Self::Graphite,
-        Self::SoftGraphite,
-        Self::Black,
-        Self::Fog,
-        Self::Lamplight,
-        Self::Moss,
-        Self::Dusk,
-        Self::Workbench,
-        Self::Patrol,
-        Self::Own,
-    ];
+themes! {
+    Graphite "graphite.json"
+    #[default]
+    SoftGraphite "soft_graphite.json"
+    Black "black.json"
+    Fog "fog.json"
+    Workbench "workbench.json"
+    Lamplight "lamplight.json"
+    Moss "moss.json"
+    Dusk "dusk.json"
+    Patrol "patrol.json"
+    Paper "paper.json"
+    VoidCyan "void_cyan.json"
+    Ember "ember.json"
+    Reef "reef.json"
+    Arcade "arcade.json"
+    Lime "lime.json"
+    Catppuccin "catppuccin.json"
+    Gruvbox "gruvbox.json"
+    Nord "nord.json"
+    TokyoNight "tokyo_night.json"
+    HighContrast "high_contrast.json"
+    Signal "signal.json"
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

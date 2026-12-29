@@ -165,8 +165,8 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 
 ## Look and feel
 
-- **Themes.** Choose from nine colour themes, each with a dark and a light version, including true black for OLED screens. Or make your own from a background and an accent.
-- **Details.** Set the accent, message colours, corners, spacing, code font, icons and zoom.
+- **Themes.** Choose from 21 colour themes, each with a dark and a light version: calm ones, colourful ones, well-known palettes ([Catppuccin](https://github.com/catppuccin/palette), [Gruvbox](https://github.com/morhetz/gruvbox), [Nord](https://github.com/nordtheme/nord) and [Tokyo Night](https://github.com/tokyo-night/tokyo-night-vscode-theme)) and two that are easier to see. **Black**, **Void Cyan** and **Ember** are true black for OLED screens. **Signal** is made for people who can't tell red from green. Or make your own from a background and an accent.
+- **Details.** Set the accent, message colours with a live sample, corners, spacing, code font, icons and zoom.
 - **Motion.** Choose Off, Calm, Default or Lively. When your system requests reduced motion, Lattice disables animations.
 - **Round table.** Your agents appear as characters who type while they work, raise a hand when they need you and doze when idle. Click one to open its session, stroke it or throw it. Click the toy to switch between a paper ball, a paper plane, a rubber ball and a balloon. Set the table in a plain room, a library, a garden or space. Agents that another session started sit together as a council: the task crosses the table to them, their pages pile up while they work, and each answer goes to the lead's shelf as a book. A [mod](mods.md#tables-who-sits-together) can add tables of its own.
 - **Companions.** Under **Settings > Look**, let agents, bears, pups, cats, foxes, bunnies or penguins walk along the bottom of the window, one for each running session. Stroke them, throw them, give them a treat or throw the ball. Off by default.

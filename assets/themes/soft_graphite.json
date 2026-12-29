@@ -1,5 +1,6 @@
 {
   "name": "Soft Graphite",
+  "group": "calm",
   "dark": {
     "about": "Dark grey with softer words",
     "background": "#1E1E22",
@@ -39,22 +40,22 @@
     "attribute": "#DFC27F",
     "tag": "#F1929F",
     "terminal": [
-      "#3A3A42", "#E58A83", "#6FBF93", "#D7A54A", "#93ABCF", "#BFA3CC", "#86BDBF", "#C4C4CC",
-      "#8E8E99", "#F2A09A", "#8ED6AE", "#E9C06F", "#B0C5E4", "#D5BCE0", "#A5D6D8", "#F4F4F6"
+      "#3A3A42", "#E58A83", "#72BF89", "#D7A54A", "#82ACE4", "#C4A1CA", "#62C3CE", "#C4C4CC",
+      "#8E8E99", "#F2A09A", "#91D6A5", "#E9C06F", "#A1C6F8", "#D9BADF", "#88DCE6", "#F4F4F6"
     ]
   },
   "light": {
-    "about": "White and pale grey, the same as Graphite",
-    "background": "#F4F4F6",
-    "surface": "#FFFFFF",
-    "raised": "#EDEDF0",
-    "overlay": "#E4E4E8",
-    "outline": "#E4E4E8",
-    "outline_strong": "#D0D0D6",
-    "text": "#131316",
-    "muted": "#5C5C66",
-    "faint": "#64646E",
-    "line_number": "#8C8C95",
+    "about": "Pale stone grey with softer words",
+    "background": "#EAEAF0",
+    "surface": "#F4F4F8",
+    "raised": "#E0E0E8",
+    "overlay": "#D5D5DF",
+    "outline": "#D3D3DD",
+    "outline_strong": "#B8B8C6",
+    "text": "#22222B",
+    "muted": "#50505E",
+    "faint": "#555564",
+    "line_number": "#7E7E8D",
     "accent": "$text",
     "accent_hover": "#2C2C33",
     "accent_pressed": "$muted",
@@ -63,9 +64,9 @@
     "mark": "$text",
     "yours": "#52525C",
     "yours_text": "#FFFFFF",
-    "positive": "#1F7A4C",
-    "warning": "#8A5A00",
-    "danger": "#B3261E",
+    "positive": "#186B39",
+    "warning": "#8B4E10",
+    "danger": "#B1241C",
     "on_fill": "$surface",
     "shade": "#0C0C0E66",
     "code_text": "#2C2C33",
@@ -73,17 +74,17 @@
     "punctuation": "$muted",
     "operator": "#5C5C66",
     "keyword": "#6A3FC4",
-    "string": "#1D6B3F",
+    "string": "#1B693D",
     "escape": "#9C2A6B",
     "constant": "#94480A",
     "type": "#0A6670",
-    "function": "#1E5BB8",
+    "function": "#1C59B6",
     "property": "#2F5B86",
     "attribute": "#775700",
     "tag": "#AD2446",
     "terminal": [
-      "#131316", "#B3261E", "#1F7A4C", "#8A5A00", "#2F5C9E", "#7E3F93", "#1C6F78", "#5C5C66",
-      "#64646E", "#C43A31", "#2A8F5B", "#9C6A0A", "#3F6FB5", "#9152A6", "#26828C", "#2C2C33"
+      "#131316", "#B3261E", "#147446", "#8A5A00", "#2F5C9E", "#7E3F93", "#0D7079", "#5C5C66",
+      "#64646E", "#C0362D", "#057A37", "#7E6304", "#3969AF", "#8F50A4", "#2D728B", "#2C2C33"
     ]
   }
 }

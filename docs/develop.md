@@ -62,4 +62,5 @@ it its own Beacon engine.
 | `src/build_output.rs` | Parses errors and warnings from compilers, linters and test runners |
 | `src/log_text.rs`, `src/pictures.rs` | Strips ANSI escape codes from output, captures page screenshots and extracts app icons |
 | `assets/` | App icon, themes and third-party licence texts |
+| `assets/themes/` | One file for each colour theme. A new one also needs a line in `themes!` in `src/settings.rs` and its name in `docs/settings.md`; `cargo test theme` lists every colour that breaks a rule |
 | `scripts/`, `scripts/linux/` | Build, install, packaging and third-party notice scripts for Windows and Linux |

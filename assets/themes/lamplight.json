@@ -1,5 +1,6 @@
 {
   "name": "Lamplight",
+  "group": "calm",
   "dark": {
     "about": "Warm brown with cream words and little blue",
     "background": "#231E1A",
@@ -10,7 +11,7 @@
     "outline_strong": "#574B41",
     "text": "#DCCDB9",
     "muted": "#B5A48F",
-    "faint": "#AB9A85",
+    "faint": "#AF9E89",
     "line_number": "#75675A",
     "accent": "#D9A566",
     "accent_hover": "#E6BC87",
@@ -18,11 +19,11 @@
     "on_accent": "#231E1A",
     "link": "#E6BC87",
     "mark": "#D9A566",
-    "yours": "#6A5038",
+    "yours": "#684B30",
     "yours_text": "#FBF1E3",
-    "positive": "#A3BA74",
+    "positive": "#8FBF83",
     "warning": "#E0B15A",
-    "danger": "#EB9C86",
+    "danger": "#EC9998",
     "on_fill": "$background",
     "shade": "#000000B3",
     "code_text": "#D3C4AF",
@@ -36,11 +37,11 @@
     "type": "#9FBFA6",
     "function": "#E0C488",
     "property": "#CBB596",
-    "attribute": "#C9B86F",
-    "tag": "#EB9C86",
+    "attribute": "#C3B269",
+    "tag": "#E59584",
     "terminal": [
-      "#4A4037", "#E08D78", "#A3BA74", "#DBAA55", "#A9B3B0", "#CFA3A6", "#9DBCA5", "#CFC0AB",
-      "#93836F", "#EB9C86", "#BACB90", "#EBC580", "#C1CAC5", "#E0BCBC", "#B7D1BD", "#F0E4D2"
+      "#4A4037", "#E8867E", "#A3BA74", "#DBAA55", "#96B4CA", "#D29FB6", "#6CC5BA", "#CFC0AB",
+      "#948470", "#F3968E", "#BACB90", "#EBC580", "#ADCBE1", "#E4B8C8", "#89DCD1", "#F0E4D2"
     ]
   },
   "light": {
@@ -53,7 +54,7 @@
     "outline_strong": "#C6B69B",
     "text": "#3A2F25",
     "muted": "#675745",
-    "faint": "#6B5B49",
+    "faint": "#695947",
     "line_number": "#93836D",
     "accent": "#83531B",
     "accent_hover": "#6B4213",
@@ -63,9 +64,9 @@
     "mark": "#A06A28",
     "yours": "#6A5038",
     "yours_text": "#FFFBF3",
-    "positive": "#4C6420",
+    "positive": "#3B662D",
     "warning": "#7D4F00",
-    "danger": "#A2341F",
+    "danger": "#A9280E",
     "on_fill": "$surface",
     "shade": "#0C0C0E66",
     "code_text": "#43372C",
@@ -75,15 +76,15 @@
     "keyword": "#96421B",
     "string": "#4A5F1C",
     "escape": "#8E3440",
-    "constant": "#7D4F00",
+    "constant": "#7E4311",
     "type": "#2F6148",
     "function": "#73500C",
     "property": "#6A4E33",
-    "attribute": "#64570A",
-    "tag": "#A2341F",
+    "attribute": "#5E5100",
+    "tag": "#A23328",
     "terminal": [
-      "#3A2F25", "#A2341F", "#4C6420", "#7D4F00", "#4B5F63", "#84424B", "#2F6148", "#675745",
-      "#75644F", "#B5432C", "#587127", "#8F5E08", "#596E72", "#975059", "#3C7459", "#43372C"
+      "#3A2F25", "#A2341F", "#3B6721", "#745600", "#405E7D", "#814063", "#086260", "#675745",
+      "#75644F", "#B5432C", "#447528", "#866402", "#4C6B8B", "#924F73", "#197471", "#43372C"
     ]
   }
 }

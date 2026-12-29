@@ -1,5 +1,6 @@
 {
   "name": "Dusk",
+  "group": "calm",
   "dark": {
     "about": "Soft plum and lilac",
     "background": "#231F29",
@@ -10,7 +11,7 @@
     "outline_strong": "#574D64",
     "text": "#D8D1E0",
     "muted": "#B0A6BC",
-    "faint": "#A89DB5",
+    "faint": "#AA9FB8",
     "line_number": "#756A82",
     "accent": "#C5A9DB",
     "accent_hover": "#D7C2E6",
@@ -18,7 +19,7 @@
     "on_accent": "#231F29",
     "link": "#D2BAE4",
     "mark": "#C5A9DB",
-    "yours": "#604D74",
+    "yours": "#5F4975",
     "yours_text": "#F8F3FC",
     "positive": "#8CC79E",
     "warning": "#DDB46C",
@@ -35,12 +36,12 @@
     "constant": "#E6B187",
     "type": "#8CC8C6",
     "function": "#A9BDEB",
-    "property": "#BFC3DD",
+    "property": "#BFBAD4",
     "attribute": "#DAC287",
     "tag": "#F0A0A8",
     "terminal": [
-      "#463D51", "#E68F97", "#8CC79E", "#D7AE66", "#A3B1DC", "#CDADD9", "#94BFC6", "#CBC4D4",
-      "#92879F", "#F0A0A8", "#A8D8B5", "#E7C98B", "#BECAEA", "#DEC7E6", "#B0D5DA", "#F1ECF5"
+      "#463D51", "#E68F97", "#89C896", "#D7AE66", "#86B5F4", "#D9A6E1", "#74C7D0", "#CBC4D4",
+      "#92879F", "#F0A0A8", "#A6D9AF", "#E7C98B", "#AACDFC", "#E6C2EB", "#98DCE4", "#F1ECF5"
     ]
   },
   "light": {
@@ -82,8 +83,8 @@
     "attribute": "#6F5400",
     "tag": "#A92C41",
     "terminal": [
-      "#2C2535", "#A92C41", "#246A41", "#7D5000", "#3F559B", "#7C3F92", "#1F6972", "#60546C",
-      "#6E6179", "#BB3F52", "#2F7852", "#8F620A", "#5169B2", "#8E53A2", "#2B767F", "#372F41"
+      "#2C2535", "#A92C41", "#266A3A", "#7D5000", "#3F559B", "#7C3F92", "#146A72", "#60546C",
+      "#6E6179", "#BB3F52", "#337849", "#8F620A", "#5169B2", "#8E53A2", "#20767F", "#372F41"
     ]
   }
 }

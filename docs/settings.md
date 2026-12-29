@@ -45,10 +45,10 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `appearance` | `"system"` | `"system"`, `"dark"` or `"light"` |
-| `theme` | `"soft_graphite"` | Colour theme: `"graphite"`, `"soft_graphite"`, `"black"` (true black for OLED screens), `"fog"`, `"lamplight"`, `"moss"`, `"dusk"`, `"workbench"`, `"patrol"` or `"own"` (custom). Each has dark and light versions |
+| `theme` | `"soft_graphite"` | Colour theme: `"graphite"`, `"soft_graphite"`, `"black"` (true black for OLED screens), `"fog"`, `"workbench"`, `"lamplight"`, `"moss"`, `"dusk"`, `"patrol"`, `"paper"`, `"void_cyan"`, `"ember"` (both true black too), `"reef"`, `"arcade"`, `"lime"`, `"catppuccin"`, `"gruvbox"`, `"nord"`, `"tokyo_night"`, `"high_contrast"`, `"signal"` (for red-green colour blindness) or `"own"` (custom). Each has dark and light versions |
 | `own_theme` | `{ "dark": { "background": "#11161D", "accent": "#7FB4D8" }, "light": { "background": "#F2F5F8", "accent": "#2A5C80" } }` | Background and accent colours for your custom theme; Lattice derives all other colours from them |
-| `your_messages` | `null` | Background colour for your messages, such as `"#50505A"`. `null` uses the theme default |
-| `your_words` | `null` | Text colour for your messages. `null` picks the highest-contrast colour automatically; low-contrast colours are adjusted |
+| `your_messages` | `null` | Background colour for your messages, such as `"#50505A"`. `null` uses the theme default. A colour that neither light nor dark text can be read on is shown a little lighter or darker |
+| `your_words` | `null` | Text colour for your messages. `null` picks a readable colour automatically. A colour that is hard to read on the background is shown lighter or darker, and **Settings > Look** says so. Links, quotes, lists and tables in your messages follow it |
 | `accent` | `"of_the_theme"` | Accent colour for buttons, links, highlights and your messages: `"of_the_theme"`, `"graphite"`, `"frost"`, `"sage"`, `"steel"`, `"iris"`, `"rose"`, `"clay"` or `"amber"` |
 | `corners` | `"usual"` | Corner style: `"sharp"`, `"usual"` or `"round"` |
 | `icons` | `"lucide"` | Side bar icon set: `"lucide"` or `"material"` (Google Material Symbols) |

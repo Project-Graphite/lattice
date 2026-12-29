@@ -1,16 +1,17 @@
 {
   "name": "Graphite",
+  "group": "calm",
   "dark": {
     "about": "Near black with bright words",
     "background": "#0C0C0E",
     "surface": "#131316",
-    "raised": "#18181C",
-    "overlay": "#1F1F24",
-    "outline": "#1F1F24",
-    "outline_strong": "#2C2C33",
+    "raised": "#1B1B20",
+    "overlay": "#25252B",
+    "outline": "#25252B",
+    "outline_strong": "#36363E",
     "text": "#E8E8EA",
-    "muted": "#8B8B95",
-    "faint": "#81818B",
+    "muted": "#8C8C96",
+    "faint": "#8C8C96",
     "line_number": "#5F5F69",
     "accent": "$text",
     "accent_hover": "#FFFFFF",
@@ -39,8 +40,8 @@
     "attribute": "#DFC27F",
     "tag": "#F1929F",
     "terminal": [
-      "#26262C", "#E58A83", "#6FBF93", "#D7A54A", "#93ABCF", "#BFA3CC", "#86BDBF", "#C9C9CF",
-      "#6E6E78", "#F2A09A", "#8ED6AE", "#E9C06F", "#B0C5E4", "#D5BCE0", "#A5D6D8", "#F4F4F6"
+      "#26262C", "#E58A83", "#72BF89", "#D7A54A", "#82ACE4", "#C4A1CA", "#62C3CE", "#C9C9CF",
+      "#7A7A84", "#F2A09A", "#91D6A5", "#E9C06F", "#A1C6F8", "#D9BADF", "#88DCE6", "#F4F4F6"
     ]
   },
   "light": {
@@ -63,7 +64,7 @@
     "mark": "$text",
     "yours": "#52525C",
     "yours_text": "#FFFFFF",
-    "positive": "#1F7A4C",
+    "positive": "#167446",
     "warning": "#8A5A00",
     "danger": "#B3261E",
     "on_fill": "$surface",
@@ -82,8 +83,8 @@
     "attribute": "#775700",
     "tag": "#AD2446",
     "terminal": [
-      "#131316", "#B3261E", "#1F7A4C", "#8A5A00", "#2F5C9E", "#7E3F93", "#1C6F78", "#5C5C66",
-      "#64646E", "#C43A31", "#2A8F5B", "#9C6A0A", "#3F6FB5", "#9152A6", "#26828C", "#2C2C33"
+      "#131316", "#B3261E", "#147446", "#8A5A00", "#2F5C9E", "#7E3F93", "#0D7079", "#5C5C66",
+      "#64646E", "#C43A31", "#127F50", "#966605", "#3F6FB5", "#9152A6", "#037B85", "#2C2C33"
     ]
   }
 }

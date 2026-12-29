@@ -1,4 +1,5 @@
 use super::Page;
+use crate::theme;
 use gpui_kit::{App, Global};
 use std::sync::LazyLock;
 
@@ -6,7 +7,7 @@ struct Known {
     page: Page,
     section: &'static str,
     name: &'static str,
-    words: &'static str,
+    words: String,
     key: Option<&'static str>,
 }
 
@@ -79,9 +80,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
     (
         Page::Look,
         "Themes",
-        &[
-            "Themes: colours colors dark light graphite fog lamplight moss dusk workbench patrol eyes comfort black oled",
-        ],
+        &["Themes: colours colors dark light eyes comfort oled"],
     ),
     (
         Page::Look,
@@ -322,11 +321,16 @@ static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
         .flat_map(|&(page, section, settings)| {
             settings.iter().map(move |setting| {
                 let mut parts = setting.split(": ");
+                let name = parts.next().unwrap_or_default();
+                let mut words = parts.next().unwrap_or_default().to_owned();
+                if name == "Themes" {
+                    words.extend(theme::described().map(|theme| format!(" {theme}")));
+                }
                 Known {
                     page,
                     section,
-                    name: parts.next().unwrap_or_default(),
-                    words: parts.next().unwrap_or_default(),
+                    name,
+                    words,
                     key: parts.next(),
                 }
             })

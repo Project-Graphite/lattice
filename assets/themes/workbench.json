@@ -1,5 +1,6 @@
 {
   "name": "Workbench",
+  "group": "calm",
   "dark": {
     "about": "Plain grey, with the code colours of VS Code",
     "background": "#1F1F1F",
@@ -10,7 +11,7 @@
     "outline_strong": "#4A4A4A",
     "text": "#CCCCCC",
     "muted": "#A0A0A0",
-    "faint": "#979797",
+    "faint": "#9B9B9B",
     "line_number": "#6E7681",
     "accent": "#0F6CBD",
     "accent_hover": "#0B5CA3",
@@ -39,8 +40,8 @@
     "attribute": "#92C5F8",
     "tag": "#CF93C8",
     "terminal": [
-      "#3A3A3A", "#F07A72", "#4FC38E", "#D9C24F", "#5AA5E8", "#CF85CF", "#4FBBD0", "#CCCCCC",
-      "#8C8C8C", "#F29A90", "#6FD8A6", "#EFE07A", "#86C0F2", "#DFA5DF", "#7CD0E0", "#E8E8E8"
+      "#3A3A3A", "#F07A72", "#4FC38E", "#D9C24F", "#60A2EF", "#CF85CF", "#40BDCC", "#CCCCCC",
+      "#8C8C8C", "#F29A90", "#6FD8A6", "#EFE07A", "#89BEF8", "#DFA5DF", "#74D2DD", "#E8E8E8"
     ]
   },
   "light": {
@@ -79,7 +80,7 @@
     "type": "#1F6478",
     "function": "#725A1C",
     "property": "#0F2C80",
-    "attribute": "#B02424",
+    "attribute": "#A9312D",
     "tag": "#8A2A86",
     "terminal": [
       "#333333", "#A52A1F", "#1E6E3C", "#7A5200", "#1B55A5", "#8A2A86", "#136680", "#5A5A5A",

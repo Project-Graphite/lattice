@@ -265,11 +265,7 @@ impl Element for TerminalElement {
                 if let Some((current, found)) = matches.peek()
                     && found.contains(&item.point)
                 {
-                    look.bg = Some(if *current {
-                        ink.warning.opacity(0.5)
-                    } else {
-                        ink.selection
-                    });
+                    look.bg = Some(if *current { ink.found } else { ink.selection });
                 }
             }
             if let Some(color) = look.bg {

@@ -10,6 +10,7 @@ use crate::shared_mods::{
 use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::text::TextView as YourText;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -311,6 +312,7 @@ fn diff(text: &str, cx: &App) -> Div {
         .overflow_hidden()
         .font_family(mono(cx))
         .text_size(px(12.))
+        .text_color(ink.text)
         .children(text.lines().map(|line| {
             let color = match line.chars().next() {
                 Some('+') => Some(ink.positive),
@@ -1012,39 +1014,58 @@ impl SharedPanel {
 
     fn text(&self, key: &str, text: &Arc<str>, look: Look, side: Option<Side>, cx: &App) -> Div {
         let ink = ink(cx);
+        let is_yours = matches!(side, Some(Side::Person));
+        let muted = if is_yours { ink.yours_quiet } else { ink.muted };
         let drawn = match look {
             Look::Plain => div().child(SharedString::from(text)),
-            Look::Quiet => quiet(12., SharedString::from(text), cx),
+            Look::Quiet => tinted(12., muted, SharedString::from(text)),
             Look::Code => code(key, text, cx),
             Look::Diff => diff(text, cx),
             Look::Markdown => {
                 let hub = self.hub.clone();
                 let size = StyleRefinement::default().text_size(px(12.));
-                div().child(
-                    TextView::markdown(named(key, "text"), text)
-                        .image_source(|_| ImageSource::from(|_: &mut Window, _: &mut App| None))
-                        .style(TextViewStyle::default().code_block(size))
-                        .selectable(true)
-                        .on_link_click(move |link, event, window, cx| {
-                            if !is_web(link) {
-                                return;
-                            }
-                            if event.is_right_click() {
-                                hub.update(cx, |hub, cx| {
-                                    hub.offer_link(link, None, event.position(), window, cx);
-                                });
-                            } else {
-                                hub.open(Open::Web(link.to_string()), cx);
-                            }
-                        }),
-                )
+                let no_image =
+                    |_: &SharedUri| ImageSource::from(|_: &mut Window, _: &mut App| None);
+                let follow = move |link: &SharedString,
+                                   event: &ClickEvent,
+                                   window: &mut Window,
+                                   cx: &mut App| {
+                    if !is_web(link) {
+                        return;
+                    }
+                    if event.is_right_click() {
+                        hub.update(cx, |hub, cx| {
+                            hub.offer_link(link, None, event.position(), window, cx);
+                        });
+                    } else {
+                        hub.open(Open::Web(link.to_string()), cx);
+                    }
+                };
+                let id = named(key, "text");
+                if is_yours {
+                    div().child(
+                        YourText::markdown(id, text)
+                            .image_source(no_image)
+                            .style(ink.on_yours(&size))
+                            .selectable(true)
+                            .on_link_click(follow),
+                    )
+                } else {
+                    div().child(
+                        TextView::markdown(id, text)
+                            .image_source(no_image)
+                            .style(TextViewStyle::default().code_block(size))
+                            .selectable(true)
+                            .on_link_click(follow),
+                    )
+                }
             }
         };
-        match side {
-            Some(Side::Person) => div().px_3().py_1p5().child(said(drawn, ink)),
-            _ => div().px_3().py_1p5().child(drawn),
-        }
-        .text_size(px(if look == Look::Quiet { 12. } else { 13. }))
+        div()
+            .px_3()
+            .py_1p5()
+            .child(if is_yours { said(drawn, ink) } else { drawn })
+            .text_size(px(if look == Look::Quiet { 12. } else { 13. }))
     }
 
     fn bars(&self, key: &str, bars: &[Bar], cx: &mut Context<Self>) -> Div {
@@ -1276,10 +1297,7 @@ impl SharedPanel {
             .py_1p5()
             .gap_1()
             .text_size(px(13.))
-            .child(
-                said(div().child(kept.text.clone()), ink)
-                    .when(kept.standing != Standing::Sent, |this| this.opacity(0.75)),
-            )
+            .child(said(div().child(kept.text.clone()), ink))
             .when(!words.is_empty(), |this| {
                 let color = if is_bad { ink.danger } else { ink.muted };
                 this.child(tinted(12., color, words))
