@@ -5,6 +5,7 @@ use crate::system::{SHELL_RUN, quoted};
 use crate::terminal::Launch;
 use crate::wsl;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
@@ -13,20 +14,21 @@ use std::sync::LazyLock;
 const DEEPEST: usize = 3;
 const SOURCES: usize = 40;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 enum How {
     Command,
     Shell,
     Program(String, Vec<String>),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Script {
     pub name: String,
     pub line: String,
     pub does: String,
     pub folder: PathBuf,
     how: How,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     env: Vec<(String, String)>,
 }
 
@@ -45,6 +47,13 @@ impl Script {
             folder: folder.to_owned(),
             how: How::Command,
             env: Vec::new(),
+        }
+    }
+
+    pub fn without_values(&self) -> Self {
+        Self {
+            env: Vec::new(),
+            ..self.clone()
         }
     }
 

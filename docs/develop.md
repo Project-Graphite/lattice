@@ -16,7 +16,11 @@ builds the Windows installer in `dist`. Pushing a tag matching the version in `C
 names in `assets/file-icons`; nothing is fetched while Lattice is built or runs.
 
 Set `LATTICE_DATA` to isolate a test run from your settings and tabs, and set `BEACON_HOME` to give
-it its own Beacon engine.
+it its own Beacon engine. The keeper of such a run ends 30 seconds after its Lattice, with its terminals, and never opens
+Lattice again.
+
+On Windows, `lattice.exe --keepers` returns the number of sessions that are still running as its exit code, and
+`lattice.exe --stop-keepers` stops them. The uninstaller uses both.
 
 | Path | What it is |
 |---|---|
@@ -27,6 +31,8 @@ it its own Beacon engine.
 | `src/board.rs`, `src/board/`, `src/ui/session/board.rs`, `src/ui/session/board/`, `src/ui/session/following.rs`, `src/ui/session/figures.rs` | Visual board beside a conversation: data model, storage, folding, comments, keyboard, cards that follow a terminal or pull request, and rendering |
 | `src/setup/` | Reads and updates each agent's configuration through the agent's CLI |
 | `src/terminal/` | Terminal emulation: ConPTY, screen buffer, input, links, command markers, prompt selection and question detection |
+| `src/keeper/`, `src/terminal/kept.rs`, `src/ui/session/kept.rs`, `src/ui/workspace/returning.rs` | The process that keeps terminals running while Lattice restarts, its messages, and how sessions return to their tabs (Windows) |
+| `src/screen/` | A terminal's screen as text that another terminal can read back (Windows) |
 | `src/ui/`, `src/ui/parts.rs` | Main window, panels, tabs and shared UI components |
 | `src/ui/viewer/` | Code and file viewer: text, history, conflicts, formats, tables, images and hex |
 | `src/office/`, `assets/office/` | Reads and renders Word, PowerPoint and Excel files as pages |

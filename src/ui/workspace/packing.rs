@@ -147,7 +147,11 @@ impl View {
 
     pub(super) fn reopens(&self, tab: u64, cx: &App) -> Option<Open> {
         match self {
-            Self::Session(_) => Some(self.saved(cx)?.into()),
+            Self::Session(_) => match self.saved(cx)? {
+                SavedTab::Shell { cwd, .. } => Some(Open::Shell(cwd)),
+                SavedTab::Script { .. } | SavedTab::Agent { .. } => None,
+                saved => Some(saved.into()),
+            },
             Self::File(view) => Some(view.read(cx).place(cx)),
             Self::Web(view) if view.read(cx).private => None,
             view => Some(match view.parcel(tab, cx)? {

@@ -8,12 +8,15 @@ use std::io;
 use std::path::Path;
 use std::rc::Rc;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, POINT, RECT,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM,
+    POINT, RECT,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
 };
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
+};
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Shell::{
@@ -51,6 +54,18 @@ pub fn only_one(_: &Path, background: bool) -> Option<HANDLE> {
         }
         None
     }
+}
+
+pub fn is_open() -> bool {
+    let name = wide(&format!("Local\\{}", mark()));
+    unsafe {
+        let held = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+        if held.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        CloseHandle(held);
+    }
+    true
 }
 
 pub fn give_up(held: HANDLE) -> io::Result<()> {

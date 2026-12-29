@@ -4,7 +4,9 @@ use super::{Agent, Origin, SessionRecord, Tally, read_only, text};
 use rusqlite::Connection;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 const FOLDERS: [&str; 2] = ["antigravity-cli", "antigravity"];
 const SUMMARIES: &str = "conversation_summaries.db";
@@ -110,15 +112,20 @@ pub fn helpers(transcript: &Path) -> rusqlite::Result<Vec<PathBuf>> {
     Ok(helpers.into_iter().filter(|path| path.is_file()).collect())
 }
 
-fn conversation(transcript: &Path) -> Option<Connection> {
+pub fn database(transcript: &Path) -> Option<PathBuf> {
     let conversation = transcript.ancestors().nth(3)?;
-    let database = conversation
-        .parent()?
-        .parent()?
-        .join("conversations")
-        .join(conversation.file_name()?)
-        .with_extension("db");
-    read_only(&database).ok()
+    let conversations = conversation.parent()?.parent()?.join("conversations");
+    let database = conversations.join(conversation.file_name()?);
+    Some(database.with_extension("db"))
+}
+
+pub fn began_ms(transcript: &Path) -> Option<u64> {
+    let made = fs::metadata(database(transcript)?).ok()?.created().ok()?;
+    Some(made.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
+}
+
+fn conversation(transcript: &Path) -> Option<Connection> {
+    read_only(&database(transcript)?).ok()
 }
 
 pub struct Steps(Connection);

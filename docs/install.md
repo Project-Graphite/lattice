@@ -79,12 +79,14 @@ When a new version is available, a banner appears at the bottom of the window. *
 it while you keep working. The new version runs when you choose **Restart now** or reopen Lattice. If it fails to start,
 Lattice rolls back to the previous version.
 
-While agents work, **Restart when idle** waits for them and then restarts by itself. The banner shows whom it waits for, and
-**Cancel** ends the wait. Lattice waits for:
+On Windows, agents and commands in terminals go on while Lattice restarts, so it doesn't wait for them.
 
-- agents at work, with their helpers, background commands and scheduled wake-ups
-- commands and scripts in terminals
-- an agent's question, for up to five minutes
+While something works that would end, **Restart when idle** waits for it and then restarts by itself. The banner shows whom it
+waits for, and **Cancel** ends the wait. Lattice waits for:
+
+- agents at work without a terminal, and on Linux every agent, with their helpers, background commands and scheduled wake-ups
+- on Linux, commands in terminals
+- a question from such an agent, for up to five minutes
 - typing, unsaved files, notes or messages, downloads, calls and open dialogs
 
 Then it counts down five seconds, and goes back to waiting if work starts. [Closing Lattice](#close) ends the wait. If you restart at
@@ -106,7 +108,8 @@ With nothing at work, closing the window closes Lattice. While something works, 
   [go on by themselves](features.md#sessions) when you open Lattice again.
 - **Cancel** changes nothing.
 
-Lattice waits for the same work as **Restart when idle**, with these differences:
+Closing ends every terminal, so Lattice waits for all agents and commands, for the same reasons as **Restart when idle**. The
+other differences:
 
 - An agent's question keeps Lattice open until you answer it. Lattice notifies you, also with the Beacon module off,
   unless you turned off **Notify when an agent needs me**.
@@ -123,7 +126,8 @@ then stays there without asking until you choose **Quit**.
 ## Remove
 
 On Windows, uninstall Lattice in **Settings > Apps**. This also disconnects your agents, unless the Beacon app is
-installed and still uses the connection. Your settings stay in `%LOCALAPPDATA%\Lattice` until you delete
+installed and still uses the connection. If Lattice crashed and its terminals are still running, the uninstaller says how
+many and stops them when you go on. Your settings stay in `%LOCALAPPDATA%\Lattice` until you delete
 that folder.
 
 On Linux, run `sh ~/.local/lib/lattice/install.sh --remove`. Your settings stay in

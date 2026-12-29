@@ -133,8 +133,14 @@ impl SessionTab {
         if !self.can_comment(cx) {
             return;
         }
-        let message = Message::comment(comment);
         let is_closed = !self.is_open_here();
+        if is_closed && self.needs_proof(cx) {
+            return self.once_asked(window, cx, |this, is_free, window, cx| match is_free {
+                true => this.say_comment(comment, window, cx),
+                false => this.put_in_box(vec![Message::comment(comment)], window, cx),
+            });
+        }
+        let message = Message::comment(comment);
         if is_closed && self.can_take_over(cx) {
             return self.take_over(message, window, cx);
         }

@@ -1,9 +1,10 @@
 const LONGEST_WAIT = 600000
+const TOLD_WITHIN = 15000
 const MOST_WAITING = 5000
 const GATHERED_IN_FRONT = 33
 const GATHERED_BEHIND = 250
 const SHORTEST_PAUSE = 1000
-const LONGEST_PAUSE = 60000
+const LONGEST_PAUSE = 4000
 const SHELLS = ['PowerShell', 'Bash']
 const OF_A_CALL = /\bcall\b|microphone|speaker|voice service/i
 const ON_BOARD = 'mcp__lattice__board'
@@ -31,6 +32,8 @@ const allowed = new Set()
 const retried = new Map()
 const blocked = new Map()
 const asking = new Map()
+const shown = new Map()
+const streamed = new Map()
 const questions = new Map()
 const comments = new Map()
 const answers = new Map()
@@ -86,13 +89,23 @@ function tell(said, agent) {
   wake()
 }
 
+function stream(said) {
+  const which = `${said.k} ${said.at}`
+  streamed.set(which, { ...said, ...('piece' in said && { piece: (streamed.get(which)?.piece ?? '') + said.piece }) })
+  if (line?.isIntroduced) tell(said)
+}
+
 function chunk(e, piece) {
+  if (e.agentId !== undefined) return
   const step = `${e.turnId}/${e.index}`
   const at = `${step}/${piece.index}`
-  if (piece.kind === 'text' || piece.kind === 'thinking') tell({ k: piece.kind, at, piece: piece.text }, e.agentId)
-  if (piece.kind === 'tool') tell({ k: 'tool', at, id: piece.id, name: piece.name }, e.agentId)
-  if (piece.kind === 'input') tell({ k: 'input', at, piece: piece.json }, e.agentId)
-  if (piece.kind === 'stop') tell({ k: 'stop', at: step, reason: piece.stopReason }, e.agentId)
+  if (piece.kind === 'text' || piece.kind === 'thinking') stream({ k: piece.kind, at, piece: piece.text })
+  if (piece.kind === 'tool') stream({ k: 'tool', at, id: piece.id, name: piece.name })
+  if (piece.kind === 'input') stream({ k: 'input', at, piece: piece.json })
+  if (piece.kind === 'stop') {
+    for (const [which, { k }] of streamed) if (k === 'text' || k === 'thinking') streamed.delete(which)
+    stream({ k: 'stop', at: step, reason: piece.stopReason })
+  }
 }
 
 function obeys(rule) {
@@ -169,6 +182,11 @@ async function introduce($) {
   if (running) tell({ k: 'turn' })
   if (status) tell({ k: 'state', status })
   if (isRuled) tell({ k: 'ruled', on: true })
+  for (const asked of shown.values()) tell(asked)
+  if (line && !line.isIntroduced) {
+    line.isIntroduced = true
+    for (const said of streamed.values()) tell({ ...said })
+  }
   tell({ k: 'commands', list: (await $.command.list()).map(({ name, description, source }) => ({ name, description, source })) })
   await measure($)
   for (const { why, reads, asks, runs, always, ...tool } of TOOLS) {
@@ -181,10 +199,10 @@ async function proof(...said) {
   return btoa(String.fromCharCode(...new Uint8Array(hash)))
 }
 
-async function carry($, number, body, waits) {
-  if (!program) return (await $.http.fetch('http://lattice/', { socketPath: address, method: 'POST', body, timeoutMs: LONGEST_WAIT })).text
+async function carry($, number, body, role) {
+  if (!program) return (await $.http.fetch('http://lattice/', { socketPath: address, method: 'POST', body, timeoutMs: role === 'tell' ? TOLD_WITHIN : LONGEST_WAIT })).text
   const text = `${number} ${body}\n`
-  if (waits) return (await $.process.run([program, '--bridge', address, 'once'], { stdin: text, timeoutMs: LONGEST_WAIT })).stdout.slice(number.length)
+  if (role === 'ask' || role === 'hold') return (await $.process.run([program, '--bridge', address, 'once'], { stdin: text, timeoutMs: LONGEST_WAIT })).stdout.slice(number.length)
   const answer = new Promise((resolve) => answers.set(number, resolve))
   await $.process.send({ token: helper, text })
   return answer
@@ -194,7 +212,7 @@ async function post($, what) {
   const number = String(++posts)
   const said = JSON.stringify({ number, ...what })
   const body = JSON.stringify({ said, proof: await proof(said), key: isMet ? undefined : key })
-  const answer = JSON.parse(await carry($, number, body, what.role === 'ask' || what.role === 'hold'))
+  const answer = JSON.parse(await carry($, number, body, what.role))
   if (answer.proof !== (await proof(said, answer.said))) throw new Error('This answer is not from Lattice')
   isMet = true
   pause = SHORTEST_PAUSE
@@ -319,9 +337,16 @@ async function consult($, asked, signal) {
   const isPlan = asked.tool === 'ExitPlanMode'
   const front = mode !== 'plan' || isPlan || asked.tool === 'AskUserQuestion'
   while (!signal.aborted) {
-    const answer = front ? await ask($, { role: 'ask', ...asked }, signal) : {}
-    if (answer.decision || answer.answers) return answer
-    if (!isPlan) await ask($, { role: 'hold', front, agent: asked.agent }, signal)
+    const mine = line
+    try {
+      const answer = mine && front ? await ask($, { role: 'ask', ...asked }, signal) : {}
+      if (answer.decision || answer.answers) return answer
+      if (mine && !isPlan) await ask($, { role: 'hold', front, agent: asked.agent }, signal)
+    } catch {
+      await $.clock.sleep(SHORTEST_PAUSE)
+      if (line === mine) return {}
+    }
+    if (!line) await $.clock.sleep(GATHERED_BEHIND)
   }
   return {}
 }
@@ -386,6 +411,7 @@ export function register(on) {
   on('turn.step', async function* ($, e, next) {
     tell({ k: 'step', model: e.model, effort: e.effort }, e.agentId)
     tell({ k: 'saved' }, e.agentId)
+    if (e.agentId === undefined) streamed.clear()
     const pieces = next(e)
     while (true) {
       const { done, value } = await pieces.next()
@@ -399,6 +425,7 @@ export function register(on) {
     const completed = await next(e)
     if (e.agentId === undefined) {
       running = ''
+      streamed.clear()
       compacts(false)
       if (e.reason === 'answer') {
         obeys(!left)
@@ -542,11 +569,12 @@ export function register(on) {
     check.stop = stop
     next.signal.addEventListener('abort', () => stop.abort())
     const asked = { tool, input, offers: e.permission_suggestions, why: TOOLS.find(({ name }) => tool === `mcp__lattice__${name}`)?.why ?? check.why }
-    tell({ k: 'asks', at, ...asked })
+    shown.set(at, { k: 'asks', at, ...asked })
+    tell(shown.get(at))
     try {
       const beneath = await next(e)
-      if (beneath.decision || !line) return beneath
-      const answer = await consult($, { ...asked, agent: e.agent_id }, stop.signal).catch(() => ({}))
+      if (beneath.decision || !isKept) return beneath
+      const answer = await consult($, { ...asked, agent: e.agent_id }, stop.signal)
       const settle = questions.get(check.id)
       if (settle) {
         if (answer.answers) settle({ result: { questions: input.questions, answers: answer.answers } })
@@ -558,6 +586,7 @@ export function register(on) {
       if (answer.decision === 'deny') return { decision: { behavior: 'deny', message: answer.reason, interrupt: answer.stop || undefined } }
       return beneath
     } finally {
+      shown.delete(at)
       tell({ k: 'answered', at })
     }
   })

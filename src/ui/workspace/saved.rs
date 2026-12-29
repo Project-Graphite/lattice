@@ -29,6 +29,11 @@ pub struct SavedSpace {
 }
 
 impl SavedSpace {
+    pub fn tabs(&self) -> impl Iterator<Item = &SavedTab> {
+        let panes = self.panes.iter().flat_map(Tree::leaves);
+        panes.chain([&self.bottom]).flat_map(|pane| &pane.tabs)
+    }
+
     pub fn forget_session(&mut self, session: &str) {
         let panes = self.panes.iter_mut().flat_map(Tree::leaves_mut);
         for tab in panes

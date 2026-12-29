@@ -99,9 +99,13 @@ impl Workspace {
         }
     }
 
-    pub fn terminals_opened_by(&self, session: EntityId, cx: &App) -> HashMap<u64, Standing> {
+    pub fn terminals_opened_by(
+        &self,
+        session: &Entity<SessionTab>,
+        cx: &App,
+    ) -> HashMap<u64, Standing> {
         let opened = self.tabs.iter().filter_map(|tab| match &tab.view {
-            View::Session(view) if view.read(cx).opened_by == Some(session) => {
+            View::Session(view) if view.read(cx).was_opened_by(session, cx) => {
                 let terminal = view.read(cx).terminal.as_ref()?;
                 Some((tab.id, terminal.read(cx).stands()?))
             }
@@ -224,7 +228,7 @@ impl Workspace {
             View::Session(view) if kind == "terminal" => {
                 let view = view.read(cx);
                 let terminal = view.terminal.as_ref();
-                view.opened_by == Some(caller)
+                view.was_opened_by(session, cx)
                     && !terminal.is_some_and(|terminal| terminal.read(cx).by_hand)
             }
             _ => false,
@@ -361,7 +365,7 @@ impl Workspace {
         let folder = place_of(asked.folder.as_deref(), session.read(cx).folder(cx))?;
         let is_there = |view: &Entity<SessionTab>| {
             let view = view.read(cx);
-            view.opened_by == Some(session.entity_id()) && view.folder(cx) == folder
+            view.was_opened_by(session, cx) && view.folder(cx) == folder
         };
         let free = shells
             .into_iter()
@@ -381,7 +385,7 @@ impl Workspace {
             return Err("The terminal did not open".to_owned());
         };
         view.update(cx, |view, cx| {
-            view.opened_by = Some(session.entity_id());
+            view.open_for(session, cx);
             view.begin(None, window, cx);
         });
         self.remember(cx);

@@ -12,6 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 pub const VARIABLE: &str = "PLAYWRIGHT_MCP_CDP_ENDPOINT";
+const HERE: &str = "http://127.0.0.1:";
 const LONGEST_HEAD: usize = 16 * 1024;
 const LONGEST_ORDER: usize = 64 * 1024;
 const LONGEST_FRAME: u64 = 512 * 1024 * 1024;
@@ -41,7 +42,7 @@ pub struct Page {
 
 #[derive(Clone)]
 pub struct Door {
-    port: u16,
+    pub port: u16,
     keys: Arc<Mutex<HashMap<String, usize>>>,
     pub wishes: Mailbox<Wish>,
 }
@@ -56,6 +57,11 @@ struct Frame {
 struct Attached {
     targets: Mutex<HashSet<String>>,
     changed: Condvar,
+}
+
+pub fn port_and_key(address: &str) -> Option<(u16, &str)> {
+    let (port, key) = address.strip_prefix(HERE)?.split_once('/')?;
+    Some((port.parse().ok()?, key))
 }
 
 pub fn port_file(folder: &Path) -> PathBuf {
@@ -196,8 +202,8 @@ fn reply(client: &Mutex<TcpStream>, order: &Value, told: Result<Value, String>) 
 }
 
 impl Door {
-    pub fn open() -> io::Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
+    pub fn open(port: u16) -> io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", port))?;
         let door = Self {
             port: listener.local_addr()?.port(),
             keys: Arc::default(),
@@ -220,8 +226,16 @@ impl Door {
         system::random(&mut random)?;
         let key = format!("{:032x}", u128::from_ne_bytes(random));
         locked(&self.keys).insert(key.clone(), 0);
-        let address = format!("http://127.0.0.1:{}/{key}", self.port);
+        let address = format!("{HERE}{}/{key}", self.port);
         Ok((key, address))
+    }
+
+    pub fn know(&self, address: &str) -> Option<String> {
+        let (port, key) = port_and_key(address)?;
+        (port == self.port).then(|| {
+            locked(&self.keys).insert(key.to_owned(), 0);
+            key.to_owned()
+        })
     }
 
     pub fn forget(&self, key: &str) {
@@ -441,7 +455,7 @@ mod tests {
         let browser = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = browser.local_addr().unwrap().port();
         fs::write(port_file(&folder), format!("{port}\n/devtools/browser/x")).unwrap();
-        let door = Door::open().unwrap();
+        let door = Door::open(0).unwrap();
         let (key, address) = door.key().unwrap();
         let ask = |path: &str, more: &str| {
             let mut client = TcpStream::connect(("127.0.0.1", door.port)).unwrap();
@@ -525,7 +539,7 @@ mod tests {
         let browser = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = browser.local_addr().unwrap().port();
         fs::write(port_file(&folder), format!("{port}\n/devtools/browser/x")).unwrap();
-        let door = Door::open().unwrap();
+        let door = Door::open(0).unwrap();
         let (key, _) = door.key().unwrap();
         let (leaves, left) = channel();
         let (wishes, place) = (door.wishes.clone(), folder.clone());

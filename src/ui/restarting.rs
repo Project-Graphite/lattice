@@ -41,9 +41,12 @@ fn verb(count: usize, one: &'static str, more: &'static str) -> &'static str {
 }
 
 fn held_by(tab: &SessionTab, closes: bool, cx: &App) -> Option<Holds> {
+    if !closes && tab.lives_on(cx) {
+        return tab.is_on_call().then_some(Holds::Call);
+    }
     let holds = tab.holds(cx).filter(|holds| match holds {
         Holds::Asks { since_ms } => closes || now_ms() < since_ms + WAITS_FOR_AN_ANSWER,
-        Holds::You => !closes,
+        Holds::Call | Holds::You => !closes,
         _ => true,
     });
     holds.or_else(|| tab.may_still_run(cx).filter(|_| closes))
@@ -96,6 +99,10 @@ impl Restarting {
         })
     }
 
+    fn is_on_call(&self) -> bool {
+        self.held.iter().any(|(holds, _)| *holds == Holds::Call)
+    }
+
     pub fn is_at_work(&self) -> bool {
         self.held.iter().any(|(holds, _)| *holds != Holds::You)
     }
@@ -124,6 +131,7 @@ impl Restarting {
             (waking > 0).then(|| format!("{} scheduled", plural(waking, "agent"))),
             (downloads > 0).then(|| format!("{} running", plural(downloads, "download"))),
             is_unsaved.then(|| "unsaved changes".to_owned()),
+            self.is_on_call().then(|| "you are on a call".to_owned()),
         ];
         let sums = sums.into_iter().flatten().collect::<Vec<_>>();
         self.waits.then(|| match &sums[..] {
@@ -212,7 +220,9 @@ impl Restarting {
             let scheduled = self.still_scheduled();
             scheduled.map(|told| format!("{told} Restarting cancels {}.", it(self.waking())))
         };
-        let said = first.into_iter().chain(self.still_asking());
+        let on_call = "You are on a call. Restarting ends it.".to_owned();
+        let on_call = self.is_on_call().then_some(on_call);
+        let said = first.into_iter().chain(self.still_asking()).chain(on_call);
         let said = said.collect::<Vec<_>>();
         (!said.is_empty()).then(|| said.join(" "))
     }
@@ -523,6 +533,10 @@ mod tests {
         assert_eq!(
             held(false, &[Holds::Tasks(1), asks]).stops().unwrap(),
             "1 task is still running. Restarting stops it. 1 agent is waiting for your answer."
+        );
+        assert_eq!(
+            held(false, &[Holds::Call]).stops().unwrap(),
+            "You are on a call. Restarting ends it."
         );
         assert_eq!(held(false, &[]).stops(), None);
         assert_eq!(held(true, &many).stops(), None);

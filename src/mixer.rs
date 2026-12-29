@@ -3,7 +3,7 @@ mod starts;
 pub use starts::name_pages;
 
 use crate::councils::is_agent;
-use crate::{TITLE, system, versions};
+use crate::{TITLE, keeper, system, versions};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::{from_ref, null, null_mut};
@@ -237,7 +237,9 @@ fn name(session: &IUnknown) -> Result<()> {
     let session = session.cast::<IAudioSessionControl2>()?;
     let mut pid = 0;
     unsafe { session.get_process_id(&mut pid) }.ok()?;
-    if !is_ours(&system::lineage(pid), std::process::id()) {
+    let lineage = system::lineage(pid);
+    let mut own = keeper::pids().into_iter().chain([std::process::id()]);
+    if !own.any(|own| is_ours(&lineage, own)) {
         return Ok(());
     }
     let icon = HSTRING::from(format!("{},0", versions::program()?.display()));

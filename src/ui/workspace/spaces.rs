@@ -1,12 +1,12 @@
 use super::packing::Packed;
 use super::saved::{self, SavedSpace, Spaces};
-use super::{BOTTOM, Pane, View, Workspace, bring_forward, fresh};
+use super::{BOTTOM, Pane, View, Workspace, bring_forward, fresh, number_above};
 use crate::docks::{Docks, RAIL};
 use crate::groups::{Member, summary};
 use crate::live::{Activity, LiveSession};
 use crate::panes::Tree;
 use crate::scopes::{self, Scope, holding, homes};
-use crate::settings::{self, Accent, State};
+use crate::settings::{self, Accent, SavedTab, State};
 use crate::theme::{self, ink};
 use crate::ui::Open;
 use crate::ui::parts::HubExt;
@@ -108,6 +108,12 @@ impl Workspace {
             Spaces::default()
         });
         self.hub.update(cx, |hub, _| hub.screens.start(&file));
+        let windows = file.beside.iter().flat_map(|window| &window.open);
+        let tabs = windows.chain(&file.open).flat_map(SavedSpace::tabs);
+        let shown = state.panes.iter().flat_map(Tree::leaves);
+        let shown = shown.chain([&state.bottom]).flat_map(|pane| &pane.tabs);
+        let numbers = tabs.chain(shown).filter_map(SavedTab::number);
+        number_above(numbers.max().unwrap_or_default());
         if file.open.is_empty() {
             file.open.push(SavedSpace {
                 id: 1,
@@ -1132,6 +1138,15 @@ pub(super) mod tests {
             state: State,
             cx: &mut TestAppContext,
         ) -> (Entity<Workspace>, VisualTestContext) {
+            self.open_after(|_| (), state, cx)
+        }
+
+        pub fn open_after(
+            &self,
+            prepare: impl FnOnce(&mut Hub),
+            state: State,
+            cx: &mut TestAppContext,
+        ) -> (Entity<Workspace>, VisualTestContext) {
             let mut workspace = None;
             let paths = self.paths.clone();
             let (_, window) = cx.add_window_view(|window, cx| {
@@ -1148,6 +1163,7 @@ pub(super) mod tests {
                         cx,
                     )
                 });
+                hub.update(cx, |hub, _| prepare(hub));
                 let view = cx.new(|cx| Workspace::new(hub, window, cx));
                 workspace = Some(view.clone());
                 Root::new(view, window, cx)

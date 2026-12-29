@@ -373,7 +373,7 @@ pub fn readable(database: &Path) -> PathBuf {
     copy
 }
 
-fn answer(command: Command) -> std::io::Result<Option<(bool, String)>> {
+pub fn answer(command: Command) -> std::io::Result<Option<(bool, String)>> {
     answer_to(command, None)
 }
 

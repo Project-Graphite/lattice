@@ -7,9 +7,12 @@ use crate::custom::Custom;
 use crate::docks::Docks;
 use crate::files;
 use crate::groups::Groups;
+use crate::keeper::Program;
 use crate::panes::Tree;
+use crate::scripts::Script;
 use crate::shared_mods::KeptText;
 use crate::tall::WindowLayout;
+use crate::terminal::{Back, TabNote};
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -849,6 +852,21 @@ pub enum SavedTab {
     },
     Shell {
         cwd: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kept: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opener: Option<String>,
+    },
+    Script {
+        script: Box<Script>,
+        kept: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<u64>,
+    },
+    Agent {
+        kept: String,
     },
     File {
         path: PathBuf,
@@ -885,7 +903,41 @@ impl From<SavedTab> for crate::ui::Open {
     fn from(saved: SavedTab) -> Self {
         match saved {
             SavedTab::Session { id } => Self::Session(id),
-            SavedTab::Shell { cwd } => Self::Shell(cwd),
+            SavedTab::Shell {
+                cwd, kept: None, ..
+            } => Self::Shell(cwd),
+            SavedTab::Shell {
+                cwd,
+                kept: Some(id),
+                number,
+                opener,
+            } => Self::Back(Box::new(Back {
+                id,
+                cwd,
+                tab: TabNote {
+                    number,
+                    opener,
+                    ..TabNote::default()
+                },
+                ..Back::default()
+            })),
+            SavedTab::Agent { kept } => Self::Back(Box::new(Back {
+                id: kept,
+                ..Back::default()
+            })),
+            SavedTab::Script {
+                script,
+                kept,
+                number,
+            } => Self::Back(Box::new(Back {
+                id: kept,
+                script: Some(*script),
+                tab: TabNote {
+                    number,
+                    ..TabNote::default()
+                },
+                ..Back::default()
+            })),
             SavedTab::File { path } => Self::File(path),
             SavedTab::Web { url } => Self::Web(url),
             SavedTab::Strata => Self::Strata("/"),
@@ -1021,6 +1073,7 @@ pub struct State {
     pub copies: BTreeMap<String, Copied>,
     pub at_work: BTreeSet<String>,
     pub interrupted: BTreeMap<String, Interrupted>,
+    pub running: BTreeMap<String, Program>,
     pub unsent: BTreeMap<String, String>,
     pub hidden_notices: BTreeSet<String>,
     pub mod_texts: Vec<KeptText>,

@@ -110,6 +110,7 @@ use crate::git::{self, FileChange};
 use crate::groups::Member;
 use crate::handed::Handed;
 use crate::installing::SignIn;
+use crate::keeper::Keeper;
 use crate::live::{self, Activity, InBeacon, Live, LiveSession, Watcher};
 use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
@@ -119,7 +120,7 @@ use crate::settings::{self, Settings, Shared, State, TabGroup};
 use crate::setup::{Kind, Place};
 use crate::shared_mods::Brought;
 use crate::system;
-use crate::terminal::{Launch, Terminal, TerminalEvent};
+use crate::terminal::{Back, Launch, Terminal, TerminalEvent};
 use crate::theme::{self, DISPLAY_FONT, corner, ink};
 use beacon_core::history::HistoryEntry;
 use beacon_core::prompts::{self, PromptPath};
@@ -185,6 +186,7 @@ pub enum Open {
         account: Option<PathBuf>,
     },
     Shell(Option<PathBuf>),
+    Back(Box<Back>),
     File(PathBuf),
     Web(String),
     Tab {
@@ -358,6 +360,10 @@ pub struct Hub {
     asking: [Option<Task<()>>; 3],
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
+    pub keeper: Option<Keeper>,
+    pub awaits_keeper: bool,
+    pub behind: HashMap<String, Back>,
+    pub kept: HashSet<String>,
     pub terminals: HashMap<String, WeakEntity<Terminal>>,
     pub tabs: HashMap<String, WeakEntity<session::SessionTab>>,
     pub talks: HashMap<String, WeakEntity<session::SessionTab>>,
@@ -524,6 +530,10 @@ impl Hub {
             }),
             host,
             claimed: HashSet::new(),
+            keeper: None,
+            awaits_keeper: false,
+            behind: HashMap::new(),
+            kept: HashSet::new(),
             terminals: HashMap::new(),
             tabs: HashMap::new(),
             talks: HashMap::new(),
@@ -1029,6 +1039,13 @@ impl Hub {
 
     fn has_unsaved_files(&self) -> bool {
         self.settings.editor.save_before_claude && !self.unsaved.is_empty()
+    }
+
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        self.screens.leaving = true;
+        if self._keeping_drafts.take().is_some() {
+            self.save_state(cx);
+        }
     }
 
     fn keep_draft(&mut self, id: &str, text: String, cx: &mut Context<Self>) {

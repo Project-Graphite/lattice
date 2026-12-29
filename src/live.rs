@@ -110,6 +110,11 @@ impl LiveSession {
         }
     }
 
+    pub fn is_told_by_beacon(&self) -> bool {
+        let beacon = self.beacon.as_ref();
+        beacon.is_some_and(|beacon| !beacon.is_only_listed)
+    }
+
     pub fn turn(&self) -> Activity {
         if self.beacon.as_ref().is_some_and(|beacon| beacon.starting) {
             Activity::Idle
@@ -141,6 +146,7 @@ impl LiveSession {
 #[derive(Clone, Debug, PartialEq)]
 pub struct InBeacon {
     pub key: String,
+    pub is_only_listed: bool,
     pub starting: bool,
     pub needs: Option<&'static str>,
     pub alerting: bool,
@@ -449,6 +455,7 @@ pub fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
         headless: session.unattended(),
         beacon: Some(InBeacon {
             key: session.session_id.clone(),
+            is_only_listed: session.limited,
             starting: session.state == SessionState::Starting,
             needs: needs(session.state).filter(|_| activity != Activity::Waiting),
             alerting: session.alerting,

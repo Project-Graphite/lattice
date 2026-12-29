@@ -5,7 +5,9 @@ flowchart LR
     F[Agents' own files] -- read only --> I[Session index]
     B[Beacon, inside Lattice or its own app] -- live state and requests --> L[Lattice]
     I --> L
-    L -- ConPTY --> A[Claude Code, Codex, Antigravity, shells]
+    L -- ConPTY --> A[Claude Code, Codex, Antigravity]
+    L <-- local pipe --> K[Keeper]
+    K -- ConPTY --> C[Shells, scripts]
     A <-- live conversation --> L
     L -- HTTPS --> S[Strata]
     L <-- local pipe --> T[Slate, Duet]
@@ -83,11 +85,47 @@ Lattice, and you can answer them in Lattice while the Beacon app is open.
 With the Slate or Duet mod on, that app connects over a named pipe that only your Windows account can open. It needs a
 token that changes at every start. See [Connecting another program](connection.md).
 
+## Terminals on Windows
+
+Your shells and scripts, agents in terminals, and commands an agent runs in a tab, run in the keeper, a second
+`lattice.exe` without a window, so they go on when Lattice restarts or crashes. Lattice starts it with the first terminal.
+The keeper holds each terminal's screen and history in memory only and sends them again when Lattice is back. The values a
+script takes from `tasks.json` stay in memory too: Lattice saves an open script without them. The keeper ends 30 seconds
+after Lattice is gone if no terminal is left. When you close Lattice, it ends with its terminals.
+
+Lattice and the keeper talk over a named pipe that only your Windows account can open, with a token that changes at every
+start of the keeper. If the keeper can't start, a new terminal runs in Lattice itself and ends with it. If it stops
+answering, the terminal says **No response** and offers **Try again** and **Stop session**.
+
+With each terminal the keeper holds a note in memory. For an agent it says the session, its folder and account, whether you
+read it as a conversation, and the address and key through which the agent reaches Lattice. Lattice opens the same address
+again after a restart and accepts only that key, and the agent connects again within about four seconds.
+
+If Lattice crashes while the keeper holds terminals, the keeper opens it again after two seconds. After a restart it
+waits 30 seconds for Lattice first. It does this at most once in ten minutes, and never while Windows shuts down. If
+Lattice doesn't stay open, the keeper says how many sessions are still running and offers **Open Lattice** and
+**Stop sessions**. A terminal that was loading in two crashes isn't loaded a third time by itself: its tab offers
+**Load anyway** and **Stop session**. If a Lattice is open that can't show the terminals, such as an older version, the
+keeper says so and offers **Keep running** and **Stop sessions**.
+
+After an update, the keeper of the version before goes on with its terminals until the last one ends. New terminals run in
+the new version's keeper if it speaks another version of their messages, and in the same keeper if not. With two keepers,
+the newest one that still holds a terminal opens Lattice again after a crash. A keeper that Lattice started as
+administrator is only reached by a Lattice that runs as administrator.
+
+Before Lattice resumes a session, by itself or because you ask, it checks that the first one is gone: the keeper has to
+answer that it doesn't hold it, or be gone itself, and no program may still have it open. For that Lattice looks at the
+agents running on the PC and in WSL, their commands, and the session files they use. If one has it open, Lattice says
+**Session open elsewhere**. Without an answer, the tab says **No response**. In both cases it isn't opened a second time.
+
+Sessions that Lattice drives without a terminal, such as a Codex conversation that you go on with in Lattice, run in Lattice
+itself and end with it.
+
 ## Performance
 
-Lattice is one process written in Rust and drawn on the GPU with [GPUI](https://www.gpui.rs). Animations stop while the
+Lattice is written in Rust and drawn on the GPU with [GPUI](https://www.gpui.rs). Animations stop while the
 window is minimised.
 
-Agents and commands started in Lattice are its child processes and end with it, except Claude Code's background sessions.
-That is why Lattice asks before it closes while they work, and can
-[stay in the tray until they are done](install.md#close).
+Closing Lattice ends every agent, terminal and script, except Claude Code's background sessions. So it asks first while
+something works, and can [stay in the tray until it is done](install.md#close). On Linux, a restart ends them too, because
+they are child processes of Lattice there.

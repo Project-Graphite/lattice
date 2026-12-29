@@ -2,7 +2,7 @@ use super::Hub;
 use super::session::SessionTab;
 use super::windows::Screen;
 use crate::engine;
-use crate::playwright::{Door, VARIABLE, Wish};
+use crate::playwright::{Door, VARIABLE, Wish, port_and_key};
 use crate::terminal::Launch;
 use crate::wsl;
 use gpui_kit::*;
@@ -11,7 +11,7 @@ use std::env;
 
 #[derive(Default)]
 pub struct Playwright {
-    door: Option<(Door, Task<()>)>,
+    doors: Vec<(Door, Task<()>)>,
     sessions: HashMap<String, WeakEntity<SessionTab>>,
 }
 
@@ -37,40 +37,64 @@ impl Hub {
         if !is_wanted {
             return;
         }
-        if self.playwright.door.is_none() {
-            let Ok(door) = Door::open() else {
-                return;
-            };
-            let wishes = door.wishes.clone();
-            let hears = cx.spawn(async move |this, cx| {
-                loop {
-                    let heard = wishes.receive().await;
-                    let granted = this.update(cx, |hub, cx| {
-                        for wish in heard {
-                            hub.grant(wish, cx);
-                        }
-                    });
-                    if granted.is_err() {
-                        break;
-                    }
-                }
-            });
-            self.playwright.door = Some((door, hears));
+        if self.playwright.doors.is_empty() {
+            self.open_door(0, cx);
         }
-        let Some((door, _)) = &self.playwright.door else {
-            return;
-        };
+        let doors = &self.playwright.doors;
         self.playwright.sessions.retain(|key, known| {
             let is_open = *known != session && known.upgrade().is_some();
             if !is_open {
-                door.forget(key);
+                for (door, _) in doors {
+                    door.forget(key);
+                }
             }
             is_open
         });
-        if let Ok((key, address)) = door.key() {
+        let door = doors.first();
+        if let Some(Ok((key, address))) = door.map(|(door, _)| door.key()) {
             self.playwright.sessions.insert(key, session);
             launch.env.insert(VARIABLE.to_owned(), address);
         }
+    }
+
+    pub fn let_playwright_back_in(
+        &mut self,
+        session: WeakEntity<SessionTab>,
+        address: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((port, _)) = port_and_key(address) else {
+            return;
+        };
+        let doors = &self.playwright.doors;
+        if !doors.iter().any(|(door, _)| door.port == port) {
+            self.open_door(port, cx);
+        }
+        let mut doors = self.playwright.doors.iter();
+        if let Some(key) = doors.find_map(|(door, _)| door.know(address)) {
+            self.playwright.sessions.insert(key, session);
+        }
+    }
+
+    fn open_door(&mut self, port: u16, cx: &mut Context<Self>) {
+        let Ok(door) = Door::open(port) else {
+            return;
+        };
+        let wishes = door.wishes.clone();
+        let hears = cx.spawn(async move |this, cx| {
+            loop {
+                let heard = wishes.receive().await;
+                let granted = this.update(cx, |hub, cx| {
+                    for wish in heard {
+                        hub.grant(wish, cx);
+                    }
+                });
+                if granted.is_err() {
+                    break;
+                }
+            }
+        });
+        self.playwright.doors.push((door, hears));
     }
 
     fn grant(&mut self, wish: Wish, cx: &mut Context<Self>) {
@@ -119,5 +143,35 @@ impl Hub {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::TestAppContext;
+    use std::net::{TcpListener, TcpStream};
+    use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn a_session_that_returns_late_finds_its_old_door(cx: &mut TestAppContext) {
+        let told = Told::new("late-door", cx);
+        let hub = told.hub.clone();
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let address = format!("http://127.0.0.1:{port}/quince");
+        hub.update(told.cx, |hub, cx| {
+            hub.open_door(0, cx);
+            for _ in 0..2 {
+                hub.let_playwright_back_in(WeakEntity::new_invalid(), &address, cx);
+            }
+            assert_eq!(hub.playwright.doors.len(), 2);
+            assert!(hub.playwright.sessions.contains_key("quince"));
+        });
+        TcpStream::connect(("127.0.0.1", port)).unwrap();
+        drop(hub);
+        told.end();
     }
 }

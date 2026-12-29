@@ -197,6 +197,8 @@ pub fn saved_feature(saved: &SavedTab) -> Option<&'static str> {
         SavedTab::Table => "table",
         SavedTab::Session { .. }
         | SavedTab::Shell { .. }
+        | SavedTab::Script { .. }
+        | SavedTab::Agent { .. }
         | SavedTab::SharedPage { .. }
         | SavedTab::Settings
         | SavedTab::Customise

@@ -5,6 +5,7 @@ use crate::files;
 use crate::mailbox::{Mailbox, locked};
 use crate::socket::{self, Listener, Stream};
 use crate::system;
+use crate::terminal::LIVES_ON;
 use crate::tools::surrounding;
 use beacon_core::PermissionKind;
 use serde_json::{Value, json};
@@ -15,13 +16,15 @@ use std::net::Shutdown;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 pub const ARG: &str = "--bridge";
 const ANSWERED_WITHIN: Duration = Duration::from_secs(590);
 const SAVED_WITHIN: Duration = Duration::from_secs(2);
+const NOTED_WITHIN: Duration = Duration::from_secs(5);
+const ACCEPTS_AGAIN: Duration = Duration::from_millis(100);
 const SEEN_WITHIN: Duration = Duration::from_secs(60);
 
 struct Asking {
@@ -61,29 +64,48 @@ struct Shared {
     address: String,
     told: Mailbox<Event>,
     is_closed: AtomicBool,
+    notes_key: bool,
     session: Mutex<Session>,
     asked: Mutex<HashMap<String, Asking>>,
     sights: Mutex<HashMap<String, Sender<Value>>>,
 }
 
-pub fn open(data: &Path) -> io::Result<(String, Connection)> {
-    static SWEPT: Once = Once::new();
-    SWEPT.call_once(|| {
-        for left in files::with_ending(data, "sock") {
+pub fn sweep(data: &Path, noted: &[&str]) {
+    for left in files::with_ending(data, "sock") {
+        if !noted.iter().any(|known| Path::new(known) == left) {
             let _ = fs::remove_file(left);
         }
-    });
+    }
+}
+
+pub fn open(data: &Path, notes_key: bool) -> io::Result<(String, Connection)> {
     fs::create_dir_all(data)?;
     let mut random = [0; 4];
     system::random(&mut random)?;
     let name = format!("{:08x}.sock", u32::from_ne_bytes(random));
     let address = data.join(name).to_string_lossy().into_owned();
-    let mut listener = Listener::new(&address)?;
+    let connection = serve_at(&address, Session::default(), notes_key)?;
+    Ok((address, connection))
+}
+
+pub fn reopen(address: &str, key: &str) -> io::Result<Connection> {
+    let _ = fs::remove_file(address);
+    let session = Session {
+        key: key.to_owned(),
+        is_taken: !key.is_empty(),
+        ..Session::default()
+    };
+    serve_at(address, session, true)
+}
+
+fn serve_at(address: &str, session: Session, notes_key: bool) -> io::Result<Connection> {
+    let mut listener = Listener::new(address)?;
     let shared = Arc::new(Shared {
-        address: address.clone(),
+        address: address.to_owned(),
         told: Mailbox::new(),
         is_closed: AtomicBool::new(false),
-        session: Mutex::default(),
+        notes_key,
+        session: Mutex::new(session),
         asked: Mutex::default(),
         sights: Mutex::default(),
     });
@@ -91,19 +113,22 @@ pub fn open(data: &Path) -> io::Result<(String, Connection)> {
     thread::Builder::new()
         .name("bridge".to_owned())
         .spawn(move || {
-            while let Ok(stream) = listener.accept()
-                && !serving.is_closed.load(Ordering::SeqCst)
-            {
+            loop {
+                let stream = listener.accept();
+                if serving.is_closed.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(stream) = stream else {
+                    thread::sleep(ACCEPTS_AGAIN);
+                    continue;
+                };
                 let shared = serving.clone();
                 thread::spawn(move || shared.serve(stream));
             }
             let _ = fs::remove_file(&serving.address);
         })?;
     let told = shared.told.clone();
-    Ok((
-        address,
-        Connection::new(told, move |command| shared.obey(command)),
-    ))
+    Ok(Connection::new(told, move |command| shared.obey(command)))
 }
 
 impl Call {
@@ -150,17 +175,33 @@ impl Shared {
     fn meet(&self, stream: Stream) -> io::Result<Call> {
         let sent = serde_json::from_str::<Value>(&body(&stream)?)?;
         let said = text(&sent["said"]);
-        let mut session = locked(&self.session);
-        let key = match &sent["key"] {
-            Value::String(key) if !session.is_taken => key.clone(),
-            _ => session.key.clone(),
+        let known = |session: &Session| match &sent["key"] {
+            Value::String(key) if !session.is_taken => (key.clone(), *key != session.key),
+            _ => (session.key.clone(), false),
         };
-        if key.is_empty() || sent["proof"] != proof(&key, &[&said]) {
+        let (key, is_new) = known(&locked(&self.session));
+        if key.is_empty()
+            || sent["proof"] != proof(&key, &[&said])
+            || is_new && self.notes_key && !self.is_noted(&key)
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut session = locked(&self.session);
+        if known(&session).0 != key {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         session.key = key.clone();
         session.is_taken = true;
         Ok(Call { stream, said, key })
+    }
+
+    fn is_noted(&self, key: &str) -> bool {
+        let (until, noted) = Until::new();
+        self.told.send(Event::Meets {
+            key: key.to_owned(),
+            until,
+        });
+        noted.recv_timeout(NOTED_WITHIN).is_ok()
     }
 
     fn serve(&self, stream: Stream) -> io::Result<()> {
@@ -432,6 +473,7 @@ impl Shared {
                     let _ = asking.answers.send(answer);
                 }
             }
+            Command::End if LIVES_ON.load(Ordering::Relaxed) => {}
             Command::End => {
                 self.is_closed.store(true, Ordering::SeqCst);
                 self.release();
@@ -563,7 +605,7 @@ mod tests {
     #[test]
     fn a_session_tells_hears_and_asks_through_one_address() {
         let data = std::env::temp_dir().join(format!("lattice-bridge-{}", std::process::id()));
-        let (address, connection) = open(&data).unwrap();
+        let (address, connection) = open(&data, false).unwrap();
         assert_eq!(
             proof("plum", &[r#"{"role":"leave"}"#, "{}"]),
             "kb/IZX7VpVdKSru9VTiW/BeIR1Bq9i9eALBuTQZM5AU="
@@ -773,6 +815,52 @@ mod tests {
         assert_eq!(heard.next(), Event::Began);
         connection.tell(Command::End);
         let since = Instant::now();
+        while socket::connect(&address).is_ok() || Path::new(&address).exists() {
+            assert!(since.elapsed() < Duration::from_secs(10));
+        }
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_session_is_met_once_its_key_is_noted_and_only_it_is_met_again() {
+        let name = format!("lattice-bridge-again-{}", std::process::id());
+        let data = std::env::temp_dir().join(name);
+        let turn = json!({"role": "tell", "list": [{"k": "turn"}]});
+        let (address, connection) = open(&data, true).unwrap();
+        let mut heard = Heard(&connection, VecDeque::new());
+        let meets = {
+            let (address, turn) = (address.clone(), turn.clone());
+            thread::spawn(move || post(&address, &signed("plum", &turn)))
+        };
+        let Event::Meets { key, until } = heard.next() else {
+            panic!("the key was not told");
+        };
+        assert_eq!(key, "plum");
+        thread::sleep(Duration::from_millis(50));
+        assert!(!meets.is_finished());
+        until.is_done();
+        assert!(!meets.join().unwrap().unwrap().is_empty());
+        assert_eq!(heard.next(), Event::Began);
+        let (other, stale) = (data.join("other.sock"), data.join("stale.sock"));
+        for left in [&other, &stale] {
+            fs::write(left, "").unwrap();
+        }
+        sweep(&data, &[&address, &other.to_string_lossy()]);
+        assert!(other.exists() && !stale.exists() && Path::new(&address).exists());
+        connection.tell(Command::End);
+        let since = Instant::now();
+        while Path::new(&address).exists() {
+            assert!(since.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(5));
+        }
+        fs::write(&address, "").unwrap();
+        let connection = reopen(&address, "plum").unwrap();
+        let mut heard = Heard(&connection, VecDeque::new());
+        let stranger = post(&address, &signed("another", &turn));
+        assert!(stranger.unwrap_or_default().is_empty());
+        assert!(!post(&address, &signed("plum", &turn)).unwrap().is_empty());
+        assert_eq!(heard.next(), Event::Began);
+        connection.tell(Command::End);
         while socket::connect(&address).is_ok() || Path::new(&address).exists() {
             assert!(since.elapsed() < Duration::from_secs(10));
         }

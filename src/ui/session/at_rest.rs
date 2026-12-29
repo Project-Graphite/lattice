@@ -12,6 +12,7 @@ pub enum Holds {
     Command,
     Downloads(usize),
     Unsaved,
+    Call,
     You,
 }
 
@@ -58,7 +59,8 @@ impl SessionTab {
             .or((tasks > 0).then_some(Holds::Tasks(tasks)))
             .or(wakes.then_some(Holds::Wakes))
             .or(waits.then_some(Holds::Tasks(1)))
-            .or((self.is_on_call() || has_draft).then_some(Holds::You))
+            .or(self.is_on_call().then_some(Holds::Call))
+            .or(has_draft.then_some(Holds::You))
             .or(yours)
     }
 

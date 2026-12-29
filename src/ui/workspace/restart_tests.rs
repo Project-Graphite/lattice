@@ -53,7 +53,7 @@ fn a_terminal_comes_back_with_its_folder_and_never_its_command(cx: &mut TestAppC
         this.open(Open::Shell(Some(rig.at("two"))), window, cx);
         let shell = this.active().unwrap();
         let saved = this.view(shell).unwrap().saved(cx);
-        assert!(matches!(saved, Some(SavedTab::Shell { cwd }) if cwd == Some(rig.at("two"))));
+        assert!(matches!(saved, Some(SavedTab::Shell { cwd, .. }) if cwd == Some(rig.at("two"))));
         this.drop_tab(shell, window, cx);
     });
     drop(workspace);

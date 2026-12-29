@@ -103,18 +103,45 @@ begin
     end;
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var
-  Code: Integer;
+function Answer(Asked: String): Integer;
 begin
-  if CurUninstallStep = usUninstall then
-    if not Exec(ExpandConstant('{app}\lattice.exe'), '--disconnect-agents', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-      SuppressibleMsgBox('Some agents could not be disconnected, so their settings still name the helper in ' + ExpandConstant('{localappdata}\Beacon') + '. Leave that folder in place. To finish, install Lattice again and choose Disconnect for each agent in Settings.', mbError, MB_OK, IDOK);
+  if not Exec(ExpandConstant('{app}\lattice.exe'), Asked, '', SW_HIDE, ewWaitUntilTerminated, Result) then
+    Result := -1;
 end;
 
-function InitializeUninstall(): Boolean;
+function IsClosed(): Boolean;
 begin
   Result := True;
   while Result and CheckForMutexes('Local\Project-Graphite.Lattice') do
     Result := SuppressibleMsgBox('Close Lattice first, then try again.', mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    if not IsClosed() then
+      Abort;
+    if Answer('--stop-keepers') <> 0 then
+      SuppressibleMsgBox('Some sessions could not be stopped. They end when you sign out of Windows.', mbError, MB_OK, IDOK);
+    if Answer('--disconnect-agents') <> 0 then
+      SuppressibleMsgBox('Some agents could not be disconnected, so their settings still name the helper in ' + ExpandConstant('{localappdata}\Beacon') + '. Leave that folder in place. To finish, install Lattice again and choose Disconnect for each agent in Settings.', mbError, MB_OK, IDOK);
+  end;
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  Running: Integer;
+  Asked: String;
+begin
+  Result := IsClosed();
+  if not Result then
+    Exit;
+  Running := Answer('--keepers');
+  if Running = 1 then
+    Asked := '1 session is still running. Uninstalling stops it.'
+  else
+    Asked := IntToStr(Running) + ' sessions are still running. Uninstalling stops them.';
+  if Running > 0 then
+    Result := SuppressibleMsgBox(Asked, mbConfirmation, MB_OKCANCEL, IDOK) = IDOK;
 end;

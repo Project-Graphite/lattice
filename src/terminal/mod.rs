@@ -6,9 +6,12 @@ mod find;
 pub use find::{Find, NextCommand, PreviousCommand};
 mod held;
 mod history;
+#[cfg_attr(target_os = "linux", path = "../linux/kept.rs")]
+mod kept;
 mod keys;
 mod links;
 mod marks;
+mod noted;
 mod problems;
 mod question;
 mod shells;
@@ -17,12 +20,18 @@ mod tags;
 use crate::agents::Agent;
 use crate::agents::launch::powershell_quoted;
 use crate::agents::terminal_state::{Told, read};
+use crate::keeper::Keeper;
 use crate::live::Activity;
+use crate::scripts::Script;
 use crate::settings::{Settings, TerminalCursor};
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use draft::Unsent;
 pub use element::TerminalElement;
+#[cfg(windows)]
+pub use kept::is_an_agents;
+pub use kept::{has_arrived, holds, left_behind};
+pub use noted::{Reached, TabNote};
 pub use question::Question;
 pub use shells::tagged;
 
@@ -51,6 +60,10 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+pub static LIVES_ON: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Default)]
 pub struct Launch {
@@ -59,6 +72,25 @@ pub struct Launch {
     pub cwd: Option<PathBuf>,
     pub env: HashMap<String, String>,
     pub image_paste: &'static [u8],
+}
+
+#[derive(Clone, Default)]
+pub struct Back {
+    pub id: String,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub launch: Launch,
+    pub cwd: Option<PathBuf>,
+    pub script: Option<Script>,
+    pub tab: TabNote,
+}
+
+pub fn look_behind(keeper: Keeper) -> Receiver<Vec<Back>> {
+    let (told, behind) = channel();
+    for look in left_behind(&keeper) {
+        let told = told.clone();
+        std::thread::spawn(move || told.send(look()));
+    }
+    behind
 }
 
 #[derive(Clone)]
@@ -117,6 +149,12 @@ pub enum TerminalEvent {
     OpenFile(PathBuf, Option<(u32, u32)>),
     Offered(Point<Pixels>, Box<TerminalEvent>),
     Asked(About),
+    #[cfg(windows)]
+    Standing,
+    #[cfg(windows)]
+    Missing,
+    #[cfg(windows)]
+    Failed(String),
 }
 
 #[derive(Clone, PartialEq)]
@@ -156,6 +194,9 @@ struct Replay {
 pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
     sender: Option<EventLoopSender>,
+    kept: Option<kept::Keeping>,
+    began: Instant,
+    ran: Option<Duration>,
     #[cfg(test)]
     replay: Option<Replay>,
     launch: Launch,
@@ -247,12 +288,12 @@ fn listener() -> Listener {
     }
 }
 
-fn config(settings: &Settings) -> Config {
+pub fn config(history: usize, cursor: TerminalCursor) -> Config {
     Config {
-        scrolling_history: settings.terminal_history,
+        scrolling_history: history,
         osc52: Osc52::OnlyCopy,
         default_cursor_style: ansi::CursorStyle {
-            shape: match settings.terminal_cursor {
+            shape: match cursor {
                 TerminalCursor::Block => CursorShape::Block,
                 TerminalCursor::Bar => CursorShape::Beam,
                 TerminalCursor::Underline => CursorShape::Underline,
@@ -265,7 +306,7 @@ fn config(settings: &Settings) -> Config {
 
 fn screen(listener: Listener, settings: &Settings) -> Arc<FairMutex<Term<Listener>>> {
     Arc::new(FairMutex::new(Term::new(
-        config(settings),
+        config(settings.terminal_history, settings.terminal_cursor),
         &FIRST_SIZE,
         listener,
     )))
@@ -313,19 +354,36 @@ fn quoted(path: &Path, program: &str) -> String {
     }
 }
 
-impl Terminal {
-    pub fn open(
-        launch: Launch,
-        settings: &Settings,
-        cx: &mut App,
-    ) -> std::io::Result<Entity<Self>> {
-        if let Some(cwd) = launch.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
-            return Err(std::io::Error::other(format!(
+fn run(
+    pty: tty::Pty,
+    term: Arc<FairMutex<Term<Listener>>>,
+    listener: Listener,
+) -> std::io::Result<(EventLoopSender, Option<u32>)> {
+    #[cfg(windows)]
+    let pid = pty.child_watcher().pid().map(|pid| pid.get());
+    #[cfg(unix)]
+    let pid = Some(pty.child().id());
+    #[cfg(windows)]
+    let pty = early::Early(pty);
+    let event_loop = EventLoop::new(term, listener, pty, true, false)?;
+    let sender = event_loop.channel();
+    event_loop.spawn();
+    Ok((sender, pid))
+}
+
+impl Launch {
+    fn check_folder(&self) -> std::io::Result<()> {
+        match self.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
+            Some(cwd) => Err(std::io::Error::other(format!(
                 "{} no longer exists",
                 cwd.display()
-            )));
+            ))),
+            None => Ok(()),
         }
-        let mut env = launch.env.clone();
+    }
+
+    fn environment(&self) -> HashMap<String, String> {
+        let mut env = self.env.clone();
         env.extend(
             [
                 ("TERM", "xterm-256color"),
@@ -334,19 +392,33 @@ impl Terminal {
             ]
             .map(|(name, value)| (name.to_owned(), value.to_owned())),
         );
-        let pty = tty::new(
+        env
+    }
+
+    fn start(&self) -> std::io::Result<tty::Pty> {
+        self.check_folder()?;
+        tty::new(
             &Options {
-                shell: Some(Shell::new(launch.program.clone(), launch.args.clone())),
-                working_directory: launch.cwd.clone(),
+                shell: Some(Shell::new(self.program.clone(), self.args.clone())),
+                working_directory: self.cwd.clone(),
                 drain_on_exit: true,
-                env,
+                env: self.environment(),
                 #[cfg(windows)]
                 escape_args: true,
             },
             FIRST_SIZE.window_size(),
             0,
-        )?;
-        Self::attach(pty, launch, settings, cx)
+        )
+    }
+}
+
+impl Terminal {
+    pub fn open(
+        launch: Launch,
+        settings: &Settings,
+        cx: &mut App,
+    ) -> std::io::Result<Entity<Self>> {
+        Self::attach(launch.start()?, launch, settings, cx)
     }
 
     fn attach(
@@ -357,15 +429,7 @@ impl Terminal {
     ) -> std::io::Result<Entity<Self>> {
         let listener = listener();
         let term = screen(listener.clone(), settings);
-        #[cfg(windows)]
-        let pid = pty.child_watcher().pid().map(|pid| pid.get());
-        #[cfg(unix)]
-        let pid = Some(pty.child().id());
-        #[cfg(windows)]
-        let pty = early::Early(pty);
-        let event_loop = EventLoop::new(term.clone(), listener.clone(), pty, true, false)?;
-        let sender = event_loop.channel();
-        event_loop.spawn();
+        let (sender, pid) = run(pty, term.clone(), listener.clone())?;
         Ok(cx.new(|cx| {
             let mut this = Self::new(term, launch, settings, cx);
             this._events = Some(Self::listen(listener, cx));
@@ -386,6 +450,9 @@ impl Terminal {
             autoscroll: None,
             term,
             sender: None,
+            kept: None,
+            began: Instant::now(),
+            ran: None,
             #[cfg(test)]
             replay: None,
             tags: tags::Tags::new(&launch),
@@ -434,6 +501,7 @@ impl Terminal {
                         this.handle(event, cx);
                     }
                     this.tags.notice(&this.term.lock());
+                    this.note();
                     this.find_in_new_output(cx);
                     cx.notify();
                 });
@@ -457,6 +525,8 @@ impl Terminal {
             Event::ClipboardStore(_, text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text))
             }
+            Event::ColorRequest(..) | Event::PtyWrite(_) | Event::TextAreaSizeRequest(_)
+                if self.kept.is_some() => {}
             Event::ColorRequest(index, format) => {
                 let color = Rgba::from(element::indexed_color(index, ink(cx)));
                 let channel = |value: f32| (value * 255.).round() as u8;
@@ -475,15 +545,21 @@ impl Terminal {
             }
             Event::Bell => cx.emit(TerminalEvent::Bell),
             Event::ChildExit(status) if !self.stopped => {
-                self.exit_code = Some(status.code().unwrap_or_default());
-                cx.emit(TerminalEvent::Exited);
+                self.has_ended(status.code().unwrap_or_default(), cx);
             }
-            Event::Exit if self.exit_code.is_none() => {
-                self.exit_code = Some(0);
-                cx.emit(TerminalEvent::Exited);
-            }
+            Event::Exit if self.exit_code.is_none() => self.has_ended(0, cx),
             _ => {}
         }
+    }
+
+    fn has_ended(&mut self, code: i32, cx: &mut Context<Self>) {
+        self.exit_code = Some(code);
+        self.ran.get_or_insert_with(|| self.began.elapsed());
+        cx.emit(TerminalEvent::Exited);
+    }
+
+    pub fn ran(&self) -> Duration {
+        self.ran.unwrap_or_else(|| self.began.elapsed())
     }
 
     pub fn title(&self) -> Option<&str> {
@@ -500,10 +576,12 @@ impl Terminal {
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if self.exit_code.is_none() {
-            self.end();
+            match &self.kept {
+                Some(kept) => kept.stop(),
+                None => self.end(),
+            }
             self.stopped = true;
-            self.exit_code = Some(1);
-            cx.emit(TerminalEvent::Exited);
+            self.has_ended(1, cx);
             cx.notify();
         }
     }
@@ -532,19 +610,32 @@ impl Terminal {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.exit_code.is_none() && self.pid.is_some_and(has_children)
+        self.exit_code.is_none() && (self.is_returning() || self.pid.is_some_and(has_children))
+    }
+
+    pub fn is_returning(&self) -> bool {
+        self.kept.as_ref().is_some_and(kept::Keeping::is_returning)
     }
 
     pub fn follow(&mut self, settings: &Settings, cx: &mut Context<Self>) {
         self.font_size = px(settings.terminal_font_size);
         self.line_spacing = settings.terminal_line_spacing;
-        self.term.lock().set_options(config(settings));
+        let config = config(settings.terminal_history, settings.terminal_cursor);
+        self.term.lock().set_options(config);
+        if let Some(kept) = &mut self.kept {
+            kept.follow(settings, ink(cx));
+        }
         self.find_again(cx);
         cx.notify();
     }
 
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
-        if let Some(sender) = self.sender.as_ref().filter(|_| self.exit_code.is_none()) {
+        if self.exit_code.is_some() {
+            return;
+        }
+        if let Some(kept) = &self.kept {
+            kept.write(&bytes.into());
+        } else if let Some(sender) = &self.sender {
             let _ = sender.send(Msg::Input(bytes.into()));
         }
     }
@@ -632,6 +723,11 @@ impl Terminal {
             .is_some()
     }
 
+    #[cfg(all(test, windows))]
+    pub fn leave_behind(&mut self) {
+        self.kept.take().unwrap().let_go();
+    }
+
     pub fn pid(&self) -> Option<u32> {
         self.pid
     }
@@ -702,6 +798,9 @@ impl Terminal {
     fn resize(&mut self, size: GridSize) {
         if size != self.size {
             self.size = size;
+            if let Some(kept) = self.kept.as_ref().filter(|_| !self.is_lost()) {
+                return kept.resize(size.window_size());
+            }
             self.term.lock().resize(size);
             if let Some(sender) = &self.sender {
                 let _ = sender.send(Msg::Resize(size.window_size()));
@@ -759,12 +858,17 @@ impl Terminal {
             .is_some_and(|selection| !selection.is_empty())
     }
 
-    fn grid_point(&self, position: Point<Pixels>, display_offset: usize) -> (GridPoint, Side) {
+    fn grid_point(
+        &self,
+        position: Point<Pixels>,
+        term: &Term<Listener>,
+        display_offset: usize,
+    ) -> (GridPoint, Side) {
         let local = position - self.bounds.origin;
         let x = (local.x / self.size.cell.width).max(0.);
-        let column = (x as usize).min(self.size.columns - 1);
-        let row = ((local.y / self.size.cell.height).max(0.) as usize).min(self.size.lines - 1);
-        let side = if x.fract() > 0.5 || x as usize >= self.size.columns {
+        let column = (x as usize).min(term.columns() - 1);
+        let row = ((local.y / self.size.cell.height).max(0.) as usize).min(term.screen_lines() - 1);
+        let side = if x.fract() > 0.5 || x as usize >= term.columns() {
             Side::Right
         } else {
             Side::Left
@@ -812,7 +916,7 @@ impl Terminal {
         modifiers: Modifiers,
     ) {
         let mode = self.mode();
-        let (point, _) = self.grid_point(position, 0);
+        let (point, _) = self.grid_point(position, &self.term.lock(), 0);
         self.pointed = Some(point);
         let button = button
             + if modifiers.shift { 4 } else { 0 }
@@ -866,7 +970,7 @@ impl Terminal {
             MouseButton::Left => {
                 let mut term = self.term.lock();
                 let offset = term.grid().display_offset();
-                let (point, side) = self.grid_point(event.position, offset);
+                let (point, side) = self.grid_point(event.position, &term, offset);
                 let kind = match event.click_count {
                     1 => SelectionType::Simple,
                     2 => SelectionType::Semantic,
@@ -891,7 +995,7 @@ impl Terminal {
                 term.scroll_display(Scroll::Delta(-1));
             }
             let offset = term.grid().display_offset();
-            let (point, side) = self.grid_point(event.position, offset);
+            let (point, side) = self.grid_point(event.position, &term, offset);
             if let Some(selection) = &mut term.selection {
                 selection.update(point, side);
             }
@@ -910,10 +1014,11 @@ impl Terminal {
             None if mode.contains(TermMode::MOUSE_MOTION) => Some(35),
             _ => None,
         };
-        if let Some(code) = reported
-            && self.pointed != Some(self.grid_point(event.position, 0).0)
-        {
-            self.report_mouse(code, true, event.position, event.modifiers);
+        if let Some(code) = reported {
+            let (point, _) = self.grid_point(event.position, &self.term.lock(), 0);
+            if self.pointed != Some(point) {
+                self.report_mouse(code, true, event.position, event.modifiers);
+            }
         }
         let (link, names) = if event.modifiers.control {
             self.named_at(event.position)
@@ -931,7 +1036,7 @@ impl Terminal {
 
     fn named_at(&self, position: Point<Pixels>) -> (Option<Link>, Option<links::Names>) {
         let term = self.term.lock();
-        let (point, _) = self.grid_point(position, term.grid().display_offset());
+        let (point, _) = self.grid_point(position, &term, term.grid().display_offset());
         match links::link_at(&term, point) {
             Some((start, end, url)) => (Some((start, end, Target::Url(url))), None),
             None => {
@@ -1070,6 +1175,9 @@ impl Terminal {
 
 impl Terminal {
     fn end(&self) {
+        if let Some(kept) = &self.kept {
+            return kept.end();
+        }
         if let Some(pid) = self.pid.filter(|_| self.exit_code.is_none()) {
             end_if_it_stays(pid);
         }
@@ -1081,7 +1189,11 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        self.end();
+        let lives_on = LIVES_ON.load(Ordering::Relaxed) || std::thread::panicking();
+        match &self.kept {
+            Some(kept) if lives_on => kept.let_go(),
+            _ => self.end(),
+        }
     }
 }
 

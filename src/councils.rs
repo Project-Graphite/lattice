@@ -5,7 +5,7 @@ use crate::agents::{Agent, Origin, SessionRecord};
 use crate::live::{self, Activity, LiveSession};
 use crate::mods::{Gathering, Sitter};
 use crate::system;
-use process::Process;
+pub use process::Process;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -287,7 +287,11 @@ pub fn jobs(home: &Path) -> Vec<Job> {
 }
 
 pub fn is_agent(name: &str) -> bool {
-    agent_named(name).is_some()
+    agent_of(name).is_some()
+}
+
+pub fn agent_of(name: &str) -> Option<Agent> {
+    agent_named(name).map(|known| known.agent)
 }
 
 fn agent_named(name: &str) -> Option<&'static Known> {

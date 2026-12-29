@@ -23,6 +23,7 @@ mod looking;
 pub mod packing;
 #[cfg(test)]
 mod restart_tests;
+mod returning;
 mod rules;
 mod running;
 pub mod saved;
@@ -116,7 +117,7 @@ use crate::panes::{Rect, Side, Tree};
 use crate::scopes::lead;
 use crate::settings::{SavedPane, SavedTab, Shared, TabGroup, WindowPlace};
 use crate::shared_mods::Part;
-use crate::terminal::Find;
+use crate::terminal::{Find, LIVES_ON};
 use crate::theme::{self, ink};
 use crate::versions::RESTART;
 use gpui_kit::assets::IconName;
@@ -232,6 +233,10 @@ pub struct SetUp(pub Agent);
 
 pub fn bind_keys(cx: &mut App) {
     bind_shortcuts(&Default::default(), &[], cx);
+}
+
+fn number_above(noted: u64) {
+    NEXT.fetch_max(noted + 1, Ordering::Relaxed);
 }
 
 fn fresh() -> u64 {
@@ -543,6 +548,7 @@ fn subject_of(open: &Open) -> (Subject, Sort) {
             (Subject::Own, Sort::Terminal)
         }
         Open::Shell(cwd) => (Subject::Shell(cwd.clone()), Sort::Terminal),
+        Open::Back(_) => (Subject::Own, Sort::Terminal),
         Open::File(path) | Open::FileAt { path, .. } => match pdf(path) {
             Some(url) => (Subject::Page(url), Sort::Web),
             None => (Subject::File(path.clone()), Sort::File),
@@ -858,11 +864,7 @@ impl View {
                 let view = view.read(cx);
                 match (&view.id, view.agent) {
                     (Some(id), _) => Some(SavedTab::Session { id: id.clone() }),
-                    (None, None) if view.runs_a_program() => None,
-                    (None, None) => Some(SavedTab::Shell {
-                        cwd: view.folder(cx),
-                    }),
-                    (None, Some(_)) => None,
+                    (None, _) => view.saved_terminal(cx),
                 }
             }
             Self::File(view) => Some(SavedTab::File {
@@ -1143,11 +1145,16 @@ impl Workspace {
         hub.update(cx, |hub, cx| hub.look_for_groups(cx));
         let state = hub.read(cx).state.clone();
         let mut this = Self::blank(hub, notifier, window, cx);
+        let backs = this.meet_behind(window, cx);
         this.restore_spaces(&state, window, cx);
         if !this.hub.read(cx).background {
             this.open_waiting(cx);
         }
         this.hub.update(cx, |hub, cx| hub.follow_handed(cx));
+        this.bring_back(backs, window, cx);
+        if this.hub.read(cx).awaits_keeper {
+            this.look_behind(window, cx);
+        }
         this
     }
 
@@ -1538,8 +1545,14 @@ impl Workspace {
         let mut placed = BTreeMap::new();
         for (at, parcel) in packed.tabs.into_iter().enumerate() {
             let mut known = None;
+            let parcel = match parcel {
+                Parcel::Saved(tab) => match self.comes_back(tab, cx) {
+                    Some(tab) => Parcel::Saved(tab),
+                    None => continue,
+                },
+                parcel => parcel,
+            };
             let (view, subscription) = match parcel {
-                Parcel::Saved(SavedTab::Unknown) => continue,
                 Parcel::Saved(tab)
                     if saved_feature(&tab)
                         .is_some_and(|feature| !self.hub.read(cx).on(feature)) =>
@@ -1616,6 +1629,13 @@ impl Workspace {
             }
             Open::Shell(cwd) => {
                 let view = cx.new(|cx| SessionTab::shell(hub, cwd, window, cx));
+                self.session_view(view, window, cx)
+            }
+            Open::Back(back) => {
+                let noted = hub.update(cx, |hub, _| hub.behind.remove(&back.id));
+                let back = noted.unwrap_or(*back);
+                let view = cx.new(|cx| SessionTab::back(hub, back, window, cx));
+                view.update(cx, |view, cx| view.begin(None, window, cx));
                 self.session_view(view, window, cx)
             }
             Open::File(path) | Open::FileAt { path, .. } => match pdf(&path) {
@@ -2311,7 +2331,13 @@ impl Workspace {
         at: Option<usize>,
         cx: &mut Context<Self>,
     ) -> u64 {
-        let id = fresh();
+        let id = match &view {
+            View::Session(view) => view.update(cx, |view, _| {
+                let is_taken = |number| self.tabs.iter().any(|tab| tab.id == number);
+                view.take_number(is_taken, fresh)
+            }),
+            _ => fresh(),
+        };
         self.tabs.push(Tab {
             id,
             face: view.face(self.hub.read(cx), cx),
@@ -2970,6 +2996,7 @@ impl Workspace {
     }
 
     fn leave_all(&mut self, cx: &mut Context<Self>) {
+        LIVES_ON.store(RESTART.load(Ordering::Relaxed), Ordering::Relaxed);
         let is_out_of_sight = self.hub.read(cx).restarting.closes;
         let screens = self.hub.update(cx, |hub, _| {
             hub.without_tab.clear();
@@ -2979,7 +3006,7 @@ impl Workspace {
             screen.update(cx, |this, window, cx| this.keep_place(window, cx));
         }
         let hub = self.hub.clone();
-        cx.defer(move |cx| hub.update(cx, |hub, _| hub.screens.leaving = true));
+        cx.defer(move |cx| hub.update(cx, Hub::leave));
         for screen in &screens {
             screen.update(cx, |_, window, _| window.remove_window());
         }

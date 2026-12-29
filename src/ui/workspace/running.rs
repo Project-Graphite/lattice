@@ -11,7 +11,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let known = self.tabs.iter().find_map(|tab| match &tab.view {
-            View::Session(view) if view.read(cx).runs(&script) && self.holder(tab.id).is_some() => {
+            View::Session(view)
+                if view.read(cx).runs(&script, cx) && self.holder(tab.id).is_some() =>
+            {
                 Some((tab.id, view.clone()))
             }
             _ => None,
