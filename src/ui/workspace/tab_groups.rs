@@ -7,7 +7,7 @@ use crate::panes::{GAP, Rect, Tree};
 use crate::settings::{Accent, TabGroup};
 use crate::tall::WindowLayout;
 use crate::ui::changes::What;
-use crate::ui::parts::{HubExt, menu_item, plural};
+use crate::ui::parts::{HubExt, grows, menu_item, plural};
 use crate::ui::{Open, dialogs, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Side as MenuSide;
@@ -62,8 +62,8 @@ impl Joinable {
             "Add to tab group",
             window,
             cx,
-            move |menu, _, _| {
-                let menu = menu.min_w(px(180.)).check_side(MenuSide::Right);
+            move |menu, window, _| {
+                let menu = grows(menu.min_w(px(180.)), window).check_side(MenuSide::Right);
                 let menu = groups.iter().fold(menu, |menu, (id, name, colour)| {
                     let (id, name, colour) = (*id, name.clone(), *colour);
                     let (this, tabs) = (joined.clone(), tabs.clone());

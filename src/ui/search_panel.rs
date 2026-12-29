@@ -6,6 +6,7 @@ use super::{Hub, Open, empty, panel_header, row, tool};
 use crate::files;
 use crate::search::{self, CAP, Change, Found, Query, Stop, With};
 use crate::theme::ink;
+use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -606,7 +607,7 @@ impl SearchPanel {
                     .to_owned();
                 base.named(name.clone())
                     .pl_2()
-                    .pr_2()
+                    .pr_3()
                     .child(
                         chevron(("folded", file), !self.folded.contains(&file), 12.)
                             .text_color(ink.muted),
@@ -675,7 +676,7 @@ impl SearchPanel {
                 text.push_str(after);
                 base.named(text.trim().to_owned())
                     .pl(px(34.))
-                    .pr_2()
+                    .pr_3()
                     .child(
                         div()
                             .flex_1()
@@ -770,9 +771,9 @@ impl Render for SearchPanel {
                         range.map(|at| this.line(at, put.as_ref(), cx)).collect()
                     }),
                 )
-                .track_scroll(&self.scroll)
                 .flex_1()
-                .pb_2(),
+                .pb_2()
+                .scrolls_by(&self.scroll),
             );
         let body = if self.desk.read(cx).roots(cx).is_empty() {
             empty(

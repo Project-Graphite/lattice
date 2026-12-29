@@ -5,6 +5,7 @@ use crate::agents::transcript::Entry;
 use crate::theme::{corner, ink};
 use crate::ui::composer::ending;
 use crate::ui::parts::{HubExt, Pressed, after};
+use crate::ui::scroll::Scrolls;
 use crate::ui::viewer::media;
 use crate::ui::{Hub, tool};
 use gpui_kit::assets::IconName;
@@ -208,8 +209,10 @@ impl Gallery {
                             .collect()
                     },
                 )
-                .track_scroll(&self.scroll)
-                .size_full(),
+                .size_full()
+                .scrolls_by(&self.scroll)
+                .along(along)
+                .slim(),
             )
     }
 }

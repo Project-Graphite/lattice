@@ -12,7 +12,7 @@ use crate::ui::export::copy_menu;
 use crate::ui::groups::add_menu;
 use crate::ui::handover::continue_elsewhere;
 use crate::ui::motion::{fade, glide};
-use crate::ui::parts::{Pressed, cross, entry, menu_item, plural};
+use crate::ui::parts::{Pressed, cross, entry, grows, menu_item, plural};
 use crate::ui::session::{SessionTab, call_item};
 use crate::ui::{Open, asleep_mark, icon, state_mark, tool, web};
 use gpui_kit::assets::IconName;
@@ -583,8 +583,7 @@ impl Workspace {
             } else {
                 ("Pin tab", IconName::Pin)
             };
-            let menu = menu
-                .min_w(px(190.))
+            let menu = grows(menu.min_w(px(190.)), window)
                 .when(preview, |menu| {
                     menu.item(item("Keep open", IconName::Check, |this, id, _, cx| {
                         this.keep(id, cx);

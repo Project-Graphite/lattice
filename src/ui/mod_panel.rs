@@ -4,6 +4,7 @@ use super::parts::{quiet, small_button, tinted};
 use super::{Hub, HubEvent, Open, empty, icon, panel_header, tool};
 use crate::mods::{self, Panel, Row, RowAct, RowState};
 use crate::theme::ink;
+use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -255,7 +256,7 @@ impl Render for ModPanel {
                     .id("mod-rows")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scrolls()
                     .when(rows.is_empty() && self.problem.is_none(), |this| {
                         this.child(empty(
                             IconName::Puzzle,

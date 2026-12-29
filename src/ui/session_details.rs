@@ -8,6 +8,7 @@ use crate::agents::work::{Progress, Todo};
 use crate::agents::{Agent, Tally};
 use crate::beacon;
 use crate::theme::ink;
+use crate::ui::scroll::Scrolls;
 use crate::worktime::{Spent, dollars, length, of_session};
 use beacon_core::progress::{Step, StepKind, StepStatus};
 use beacon_core::{Request, SessionDetail};
@@ -385,7 +386,7 @@ impl Render for SessionDetails {
         div()
             .id("details")
             .size_full()
-            .overflow_y_scroll()
+            .scrolls()
             .text_size(px(12.))
             .map(|this| {
                 if parts.is_empty() {

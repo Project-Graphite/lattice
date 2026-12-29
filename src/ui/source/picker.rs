@@ -1,6 +1,7 @@
 use crate::theme::ink;
 use crate::ui::parts::Pressed;
 use crate::ui::row;
+use crate::ui::scroll::Scrolls;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{WindowExt, v_flex};
 use gpui_kit::*;
@@ -87,8 +88,9 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
+        let most = (window.viewport_size().height * 0.5 / ROW) as usize;
         v_flex()
             .gap_2()
             .text_size(px(13.))
@@ -125,8 +127,8 @@ impl Render for Picker {
                             .collect()
                     }),
                 )
-                .track_scroll(&self.scroll)
-                .h(ROW * self.shown.len().min(10) as f32)
+                .h(ROW * self.shown.len().min(most) as f32)
+                .scrolls_by(&self.scroll)
                 .into_any_element()
             })
     }

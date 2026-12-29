@@ -6,9 +6,10 @@ use crate::diagrams::{Drawn, Look, drawn};
 use crate::direct::Command;
 use crate::files::hashed;
 use crate::theme::{corner, ink};
-use crate::ui::controls::{columns, scroll_bar};
+use crate::ui::controls::columns;
 use crate::ui::motion::{arriving, glow};
 use crate::ui::parts::{HubExt, Pressed, chevron, headline, plural, quiet, spawn_then};
+use crate::ui::scroll::Scrolls;
 use crate::ui::viewer::WriteNote;
 use crate::ui::{ago, heading, icon, now_ms, tool};
 use gpui_kit::assets::IconName;
@@ -739,8 +740,7 @@ impl Render for BoardView {
                         div()
                             .id("board")
                             .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
+                            .scrolls_by(&self.scroll)
                             .child(
                                 v_flex()
                                     .pl_3()
@@ -751,7 +751,6 @@ impl Render for BoardView {
                                     .children(parts),
                             ),
                     )
-                    .child(scroll_bar(&self.scroll, cx))
                     .children(self.comment_box(cx)),
             )
     }

@@ -2,6 +2,7 @@ use super::format::{Encoding, Indent, Shape};
 use super::text::{self, Code};
 use super::{Body, FileTab};
 use crate::theme::ink;
+use crate::ui::parts::grows;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Sizable, h_flex};
@@ -204,8 +205,8 @@ impl FileTab {
                 )
                 .child(
                     chip("status-language", language_name(language), "Language")
-                        .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
-                            let mut menu: PopupMenu = menu.max_h(px(360.)).scrollable(true);
+                        .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, window, _| {
+                            let mut menu = grows(menu, window);
                             for (id, name) in LANGUAGES {
                                 menu = menu.item(item(
                                     &languages,

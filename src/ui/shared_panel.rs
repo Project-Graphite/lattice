@@ -8,6 +8,7 @@ use crate::shared_mods::{
     Part, Row, Side, Standing, Tone, View, Write,
 };
 use crate::theme::{Ink, corner, ink, mono};
+use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -1382,6 +1383,7 @@ impl SharedPanel {
             return list(top.list.clone(), cx.processor(Self::shown))
                 .flex_1()
                 .min_h_0()
+                .scrolls_by(&top.list)
                 .into_any_element();
         }
         let Some(listed) = listed else {

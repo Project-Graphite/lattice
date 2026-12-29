@@ -6,6 +6,7 @@ use super::viewer::media::linked;
 use super::{Hub, icon, tool};
 use crate::agents::Agent;
 use crate::theme::ink;
+use crate::ui::scroll::{Scrolled, Scrolls};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::button::ButtonVariants;
@@ -121,6 +122,7 @@ pub struct PlanTab {
     remarks: Remarks,
     chosen: Option<(String, Point<Pixels>)>,
     width: f32,
+    scroll: ScrollHandle,
     page: Rc<Cell<Bounds<Pixels>>>,
     _seen: Option<[Subscription; 2]>,
 }
@@ -160,6 +162,7 @@ impl PlanTab {
             chosen: None,
             width: WIDE,
             page: Rc::default(),
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -229,7 +232,8 @@ impl PlanTab {
             let at = at - page.origin;
             let left = at.x.min(page.size.width - px(120.)).max(px(0.));
             let top = (at.y + px(12.)).min(page.size.height - px(36.));
-            this.chosen = (!words.trim().is_empty()).then(|| (words, point(left, top)));
+            this.chosen = (!words.trim().is_empty())
+                .then(|| (words, point(left, top - this.scroll.offset().y)));
             cx.notify();
         });
     }
@@ -247,6 +251,7 @@ impl PlanTab {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .child(
                 canvas(move |bounds, _, _| page.set(bounds), |_, (), _, _| {})
                     .absolute()
@@ -256,7 +261,6 @@ impl PlanTab {
                 div()
                     .id("page")
                     .size_full()
-                    .overflow_y_scroll()
                     .on_scroll(cx.listener(|this, _, _, cx| {
                         this.chosen = None;
                         cx.notify();
@@ -274,6 +278,7 @@ impl PlanTab {
                             this.choose(event.position, window, cx);
                         }),
                     )
+                    .scrolls_by(&self.scroll)
                     .child(
                         div()
                             .max_w(px(860.))
@@ -293,18 +298,23 @@ impl PlanTab {
                     ),
             )
             .children(self.chosen.clone().map(|(words, at)| {
-                div().absolute().left(at.x).top(at.y).occlude().child(
-                    small_button("note-on-words", "Write a note")
-                        .primary()
-                        .icon(icon(IconName::MessageSquareText, 12.))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.write_on(&words, window, cx);
-                        })),
-                )
+                div()
+                    .absolute()
+                    .left(at.x)
+                    .top(at.y + self.scroll.offset().y)
+                    .occlude()
+                    .child(
+                        small_button("note-on-words", "Write a note")
+                            .primary()
+                            .icon(icon(IconName::MessageSquareText, 12.))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.write_on(&words, window, cx);
+                            })),
+                    )
             }))
     }
 
-    fn margin(&self, plan: &Plan, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn margin(&self, plan: &Plan, cx: &mut Context<Self>) -> Option<Scrolled<Stateful<Div>>> {
         let ink = ink(cx);
         let (view, writing) = (cx.weak_entity(), self.remarks.writing());
         let written = plan.notes.iter();
@@ -348,7 +358,7 @@ impl PlanTab {
             v_flex()
                 .id("notes")
                 .flex_shrink_0()
-                .overflow_y_scroll()
+                .scrolls()
                 .gap_4()
                 .p_4()
                 .border_color(ink.outline)

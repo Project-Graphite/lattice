@@ -9,7 +9,7 @@ use crate::settings::{Accent, TopStrip};
 use crate::system::ADD_FOLDER;
 use crate::theme::{corner, ink, marked};
 use crate::ui::drag::chip;
-use crate::ui::parts::{Pressed, cross, menu_item, one_line};
+use crate::ui::parts::{Pressed, cross, grows, menu_item, one_line};
 use crate::ui::{icon, state_mark, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -326,7 +326,7 @@ impl Workspace {
             [open, closed].map(|scopes| scopes.into_iter().map(row).collect::<Vec<_>>());
         let items = self.space_items(self.spaces[self.lead_of(self.shown)].id, cx);
         PopupMenu::build(window, cx, move |menu, window, cx| {
-            let menu = open.into_iter().fold(menu, PopupMenu::item);
+            let menu = open.into_iter().fold(grows(menu, window), PopupMenu::item);
             let menu = if closed.is_empty() {
                 menu
             } else {

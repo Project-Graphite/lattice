@@ -4,6 +4,7 @@ use crate::git::{self, Status};
 use crate::system::REVEAL;
 use crate::theme::ink;
 use crate::ui::parts::{HubExt, Pressed, quiet, tip};
+use crate::ui::scroll::Scrolls;
 use crate::ui::{Open, heading, icon, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::PopupMenu;
@@ -239,7 +240,7 @@ impl SourcePanel {
                     v_flex()
                         .id("repositories")
                         .max_h(ROW * ROWS)
-                        .overflow_y_scroll()
+                        .scrolls()
                         .children(shown)
                         .when(hidden > 0, |this| {
                             this.child(

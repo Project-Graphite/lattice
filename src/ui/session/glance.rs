@@ -10,6 +10,7 @@ use crate::ui::context;
 use crate::ui::controls::columns;
 use crate::ui::parts::{HubExt, picks, quiet, small_button};
 use crate::ui::saying::Message;
+use crate::ui::scroll::Scrolls;
 use crate::ui::{Open, heading, motion, segments, tokens, tool, usage};
 use crate::worktime::dollars;
 use crate::wsl;
@@ -343,7 +344,8 @@ impl SessionTab {
                     div()
                         .id("glance-inside")
                         .max_h(px(280.))
-                        .overflow_y_scroll()
+                        .scrolls()
+                        .in_the_edge()
                         .child(inside),
                 ),
         ))

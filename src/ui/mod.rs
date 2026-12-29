@@ -59,6 +59,7 @@ mod restarting;
 mod resuming;
 mod saying;
 mod scripts;
+pub mod scroll;
 mod search_panel;
 mod session;
 mod session_details;
@@ -147,6 +148,7 @@ pub fn bind_keys(cx: &mut App) {
     session::bind_keys(cx);
     welcome::bind_keys(cx);
     pill::bind_keys(cx);
+    scroll::bind_keys(cx);
 }
 
 #[derive(Clone)]

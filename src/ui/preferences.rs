@@ -28,6 +28,7 @@ use crate::settings::{Autosave, EditorSettings, Settings, Shared, SleepAfter, To
 use crate::setup::{Kind, Place};
 use crate::system;
 use crate::theme::{corner, ink, mono};
+use crate::ui::scroll::Scrolls;
 use beacon_core::Request;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{ButtonVariants, Toggle};
@@ -1057,6 +1058,7 @@ impl Render for Preferences {
             .prefix(icon(IconName::Search, 14.).text_color(ink(cx).muted));
         let field = tracks(room.columns, [div().child(field)]).into_any_element();
         let around = room.around();
+        let shown = div().id(("preferences", at)).flex_1().min_h_0();
         Room::follow(&self.room, cx)
             .capture_key_down(cx.listener(Self::key))
             .child(list)
@@ -1067,18 +1069,12 @@ impl Render for Preferences {
                     .h_full()
                     .child(div().flex_shrink_0().px(around).pt_6().child(page([field])))
                     .child(
-                        div()
-                            .id(("preferences", at))
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .when(now == Some(Page::About), |this| {
-                                this.track_scroll(&self.changelog.read(cx).scroll)
-                            })
-                            .when(now == Some(Page::Agents), |this| {
-                                this.track_scroll(&self.setup.read(cx).scroll)
-                            })
-                            .child(fade(("page-in", at), div().px(around).py_6().child(body))),
+                        match now {
+                            Some(Page::About) => shown.scrolls_by(&self.changelog.read(cx).scroll),
+                            Some(Page::Agents) => shown.scrolls_by(&self.setup.read(cx).scroll),
+                            _ => shown.scrolls(),
+                        }
+                        .child(fade(("page-in", at), div().px(around).py_6().child(body))),
                     ),
             )
     }

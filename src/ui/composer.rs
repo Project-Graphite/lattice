@@ -1513,6 +1513,7 @@ impl Render for Composer {
                                 })
                                 .ok();
                         },
+                        window,
                         cx,
                     ))
             }))

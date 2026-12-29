@@ -11,7 +11,7 @@ use super::groups::add_menu;
 use super::handover::continue_elsewhere;
 use super::motion::glide;
 use super::naming::{Naming, rename_entry};
-use super::parts::{HubExt, Pressed, chevron, choice_button, entry, one_line, quiet, tip};
+use super::parts::{HubExt, Pressed, chevron, choice_button, entry, grows, one_line, quiet, tip};
 use super::session::call_item;
 use super::{
     Hub, Open, agent_icon, ago, asleep_mark, context, empty, heading, icon, panel_header, row,
@@ -28,6 +28,7 @@ use crate::live::{Activity, LiveSession};
 use crate::settings::State;
 use crate::terminal::Launch;
 use crate::theme::ink;
+use crate::ui::scroll::Scrolls;
 use crate::wsl;
 use beacon_core::Request;
 use gpui_kit::assets::IconName;
@@ -850,7 +851,7 @@ impl SessionsPanel {
         let can_ask_aside = hub.read(cx).can_ask_aside(&id);
         let (this, desk) = (cx.entity(), self.desk.clone());
         PopupMenu::build(window, cx, move |menu, window, cx| {
-            let mut menu = menu.min_w(px(190.));
+            let mut menu = grows(menu.min_w(px(190.)), window);
             if job.is_some() || record.as_ref().is_some_and(can_resume) {
                 let id = id.clone();
                 menu = menu.item(entry(
@@ -1231,7 +1232,7 @@ impl SessionsPanel {
                     .id("alerts")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scrolls()
                     .children(rows)
                     .into_any_element()
             })
@@ -1426,8 +1427,8 @@ impl Render for SessionsPanel {
                                         .collect()
                                 },
                             )
-                            .track_scroll(&self.scroll)
                             .flex_1()
+                            .scrolls_by(&self.scroll)
                             .into_any_element()
                         }),
                 )

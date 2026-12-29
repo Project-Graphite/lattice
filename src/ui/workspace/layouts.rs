@@ -10,6 +10,7 @@ use crate::scopes::lead;
 use crate::theme::{Ink, corner, ink};
 use crate::ui::palette::{Act, Glyph, PaletteEvent};
 use crate::ui::parts::{Pressed, one_line, plural};
+use crate::ui::scroll::Scrolls;
 use crate::ui::{Open, agent_icon, ago, heading, icon, state_mark};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -917,7 +918,7 @@ impl Render for Picker {
             .on_key_down(cx.listener(|this, event, _, cx| this.pressed(event, cx)))
             .w(px(864_f32.min(f32::from(room.width) - 48.)))
             .max_h(px(f32::from(room.height) - 130.))
-            .overflow_y_scroll()
+            .scrolls()
             .p_4()
             .gap_4()
             .rounded(corner(14.))

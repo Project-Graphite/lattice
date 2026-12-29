@@ -16,6 +16,7 @@ use crate::ui::kinds;
 use crate::ui::links::runs;
 use crate::ui::motion::{self, fade, glide};
 use crate::ui::parts::Pressed;
+use crate::ui::scroll::Scrolls;
 use crate::ui::{Hub, Open};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
@@ -523,7 +524,8 @@ impl Workspace {
                     .id("rail-icons")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scrolls()
+                    .slim()
                     .child(
                         v_flex()
                             .relative()

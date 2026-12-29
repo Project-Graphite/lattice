@@ -6,7 +6,7 @@ use crate::settings::Settings;
 use crate::theme::{DISPLAY_FONT, Ink, corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ElementExt, Icon, Sizable, StyledExt, h_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -174,6 +174,11 @@ pub fn confirm<T: 'static>(
         window,
         cx,
     );
+}
+
+pub fn grows(menu: PopupMenu, window: &Window) -> PopupMenu {
+    menu.max_h(window.viewport_size().height * 0.8)
+        .scrollable(true)
 }
 
 pub fn menu_item<T: 'static>(

@@ -2,6 +2,7 @@ use super::ago;
 use crate::files;
 use crate::risk::SCRIPTS;
 use crate::theme::{corner, ink, mono};
+use crate::ui::scroll::Scrolls;
 use beacon_core::{PendingDecision, redact, redact_json};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -260,8 +261,9 @@ impl Body {
             div()
                 .id(id)
                 .max_h(TALLEST)
-                .overflow_y_scroll()
+                .scrolls()
                 .p_2()
+                .pr_3()
                 .rounded(corner(6.))
                 .bg(ink.raised)
         };

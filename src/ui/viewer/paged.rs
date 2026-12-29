@@ -1,6 +1,7 @@
 use crate::files;
 use crate::theme::ink;
 use crate::ui::parts::after;
+use crate::ui::scroll::Scrolls;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
@@ -247,16 +248,16 @@ impl Render for Paged {
                                                 .text_color(ink.faint)
                                                 .child((row + 1).to_string())
                                         }))
-                                        .child(text)
+                                        .child(div().min_w_0().overflow_hidden().child(text))
                                 })
                                 .collect::<Vec<_>>()
                         },
                     ),
                 )
-                .track_scroll(&self.scroll)
                 .flex_1()
                 .font_family(cx.theme().mono_font_family.clone())
-                .text_size(px(13.)),
+                .text_size(px(13.))
+                .scrolls_by(&self.scroll),
             )
     }
 }

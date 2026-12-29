@@ -16,7 +16,8 @@ use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::git::{self, Change, FileChange, Repository, graph::Row};
 use crate::system::BIN;
 use crate::theme::{corner, ink, mono};
-use crate::ui::parts::small_button;
+use crate::ui::parts::{grows, small_button};
+use crate::ui::scroll::Scrolls;
 use crate::watch::{self, Watch};
 use crate::wsl;
 use gpui_kit::assets::IconName;
@@ -565,7 +566,7 @@ impl SourcePanel {
                 .collect::<Vec<_>>();
             let named = repository.branches.contains(&current);
             let menu = repository.branches.into_iter().take(40).fold(
-                menu.min_w(px(220.)).max_h(px(420.)).scrollable(true),
+                grows(menu.min_w(px(220.)), window),
                 |menu, branch| {
                     let checked = branch == current;
                     let switch = manage::act_on(
@@ -602,10 +603,11 @@ impl SourcePanel {
                 return menu;
             }
             let this = this.clone();
-            menu.submenu("Delete a branch", window, cx, move |menu, _, _| {
-                others.iter().take(40).fold(
-                    menu.max_h(px(420.)).scrollable(true),
-                    |menu, branch| {
+            menu.submenu("Delete a branch", window, cx, move |menu, window, _| {
+                others
+                    .iter()
+                    .take(40)
+                    .fold(grows(menu, window), |menu, branch| {
                         let branch = branch.clone();
                         menu.item(manage::entry(
                             &this,
@@ -614,8 +616,7 @@ impl SourcePanel {
                                 this.delete_branch(branch.clone(), window, cx);
                             },
                         ))
-                    },
-                )
+                    })
             })
         })
     }
@@ -1211,9 +1212,9 @@ impl Render for SourcePanel {
                                             .collect()
                                     }),
                                 )
-                                .track_scroll(&self.scroll)
                                 .size_full()
-                                .py_1(),
+                                .py_1()
+                                .scrolls_by(&self.scroll),
                             ),
                     ))
                 }

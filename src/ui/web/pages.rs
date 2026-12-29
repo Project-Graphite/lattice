@@ -1,6 +1,7 @@
 use super::{START, WebTab, destination};
 use crate::browsers::{Saved, host, is_local};
 use crate::theme::{corner, ink};
+use crate::ui::scroll::Scrolls;
 use crate::ui::{heading, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
@@ -158,7 +159,7 @@ impl WebTab {
             .id("start-page")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scrolls()
             .flex()
             .justify_center()
             .child(page)
