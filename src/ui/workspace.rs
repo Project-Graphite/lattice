@@ -1960,7 +1960,8 @@ impl Workspace {
                 | Open::NewSession { .. }
                 | Open::Run { .. }
                 | Open::Ask { .. }
-                | Open::Tab { private: true, .. }
+                | Open::Web(_)
+                | Open::Tab { .. }
         );
         if let Open::Session(id)
         | Open::Resume(id)

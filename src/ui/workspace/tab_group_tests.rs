@@ -546,6 +546,27 @@ fn switched_off_the_tabs_are_ordinary_ones_and_none_is_lost(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn every_link_gets_a_tab_of_its_own_and_an_open_page_is_shown_again(cx: &mut TestAppContext) {
+    let (rig, state) = rig("tab-group-links", 1, cx);
+    let (workspace, mut window) = rig.open(state, cx);
+    workspace.update_in(&mut window, |this, window, cx| {
+        assert!(this.hub.read(cx).settings.reuse_preview_tabs);
+        let before = this.tabs.len();
+        let mut follow = |page: &str| {
+            let url = format!("https://example.com/{page}");
+            let private = false;
+            let tab = this.place(Open::Tab { url, private }, None, window, cx);
+            (tab.unwrap(), this.tabs.len())
+        };
+        let (first, second, again) = (follow("one"), follow("two"), follow("one"));
+        assert_ne!(first.0, second.0);
+        assert_eq!((first.1, second.1), (before + 1, before + 2));
+        assert_eq!(again, (first.0, before + 2));
+        assert!(!this.entry(first.0).preview && !this.entry(second.0).preview);
+    });
+    done(rig, workspace, window);
+}
+#[gpui_kit::test]
 fn what_can_be_opened_twice_is_duplicated_beside_the_first(cx: &mut TestAppContext) {
     let (rig, state) = rig("tab-group-twice", 2, cx);
     let (workspace, mut window) = rig.open(state, cx);
