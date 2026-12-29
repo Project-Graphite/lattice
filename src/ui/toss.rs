@@ -1,6 +1,7 @@
 use super::cast::{At, Pose};
 use gpui_kit::component::ElementExt;
 use gpui_kit::*;
+use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,10 @@ const STEP: f32 = 1. / 480.;
 const SHAKE: f32 = 0.6;
 const RUB: f32 = 7.;
 const RUBBING: Duration = Duration::from_millis(900);
+const SHAKES: f32 = 480.;
+const GENTLE: f32 = 420.;
+const STAYS: f32 = 14.;
+const HIGHEST: usize = 2;
 
 #[derive(Default)]
 pub struct Hand {
@@ -196,6 +201,66 @@ pub fn length((x, y): At) -> f32 {
     x.hypot(y)
 }
 
+pub fn gentle(speed: At) -> bool {
+    length(speed) < GENTLE
+}
+
+pub struct Stacks<K>(BTreeMap<K, (K, f32)>);
+
+impl<K> Default for Stacks<K> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<K: Ord + Clone> Stacks<K> {
+    pub fn put(&mut self, rider: K, base: K) {
+        self.0.insert(rider, (base, STAYS));
+    }
+
+    pub fn remove(&mut self, rider: &K) {
+        self.0.remove(rider);
+    }
+
+    pub fn ends(&mut self, one: &K) {
+        for (rider, (base, left)) in &mut self.0 {
+            if rider == one || base == one {
+                *left = 0.;
+            }
+        }
+    }
+
+    pub fn rides(&self, one: &K) -> bool {
+        self.0.contains_key(one)
+    }
+
+    pub fn is_over(&self, rider: &K) -> bool {
+        self.0.get(rider).is_none_or(|(_, left)| *left <= 0.)
+    }
+
+    pub fn takes(&self, base: &K) -> bool {
+        let mut under = base;
+        let mut high = 0;
+        while let Some((next, _)) = self.0.get(under) {
+            (under, high) = (next, high + 1);
+        }
+        high < HIGHEST && self.0.values().all(|(other, _)| other != base)
+    }
+
+    pub fn passes(&mut self, seconds: f32) {
+        for (_, left) in self.0.values_mut() {
+            *left -= seconds;
+        }
+    }
+
+    pub fn pairs(&self) -> Vec<(K, K)> {
+        let pairs = self.0.iter();
+        pairs
+            .map(|(rider, (base, _))| (rider.clone(), base.clone()))
+            .collect()
+    }
+}
+
 pub struct Ledge {
     pub from: f32,
     pub to: f32,
@@ -313,6 +378,9 @@ pub struct Flight {
     squash: f32,
     squashing: f32,
     shaken: f32,
+    shake: f32,
+    side: f32,
+    dizzy: bool,
 }
 
 impl Flight {
@@ -325,6 +393,9 @@ impl Flight {
             squash: 0.,
             squashing: 0.,
             shaken: 0.,
+            shake: 0.,
+            side: 0.,
+            dizzy: false,
         }
     }
 
@@ -336,6 +407,7 @@ impl Flight {
     pub fn caught(&mut self, by: At) {
         self.body.turn -= (self.body.turn / TAU).round() * TAU;
         self.shaken = 0.;
+        self.squashing -= 4.;
         let hangs = self.hangs(by);
         self.slack = (self.body.at.0 - hangs.0, self.body.at.1 - hangs.1);
     }
@@ -353,6 +425,13 @@ impl Flight {
 
     pub fn dangles(&mut self, seconds: f32, from: At, pull: Pull, room: &Room) {
         self.passes(seconds);
+        if pull.speed.0.abs() > SHAKES {
+            let side = pull.speed.0.signum();
+            self.shake += if side * self.side < 0. { 0.3 } else { 0. };
+            self.side = side;
+        }
+        self.shake = (self.shake - 0.4 * seconds).max(0.);
+        self.dizzy |= self.shake > 0.9;
         let lean = (pull.speed.0 * 0.0006 + pull.gain.0 * 0.000_02).clamp(-1.2, 1.2);
         self.body.spin += ((lean - self.body.turn) * 160. - self.body.spin * 7.) * seconds;
         self.body.turn += self.body.spin * seconds;
@@ -400,6 +479,26 @@ impl Flight {
         self.shaken < SHAKE
     }
 
+    pub fn rides(&mut self, seconds: f32, on: At) {
+        self.passes(seconds);
+        let quick = 1. - (-20. * seconds).exp();
+        let sways = (self.age * 1.9).sin() * 0.05;
+        self.body.speed = (0., 0.);
+        self.body.spin = 0.;
+        self.body.turn += (sways - self.body.turn) * quick;
+        self.body.at.0 += (on.0 + sways * 40. - self.body.at.0) * quick;
+        self.body.at.1 += (on.1 - self.body.at.1) * quick;
+    }
+
+    pub fn is_dizzy(&self) -> bool {
+        self.dizzy
+    }
+
+    pub fn trail(&self) -> At {
+        let lags = |speed: f32| (speed * -0.012).clamp(-7., 7.);
+        (lags(self.body.speed.0), lags(self.body.speed.1))
+    }
+
     pub fn kicks(&self) -> bool {
         self.shaken == 0.
     }
@@ -412,7 +511,7 @@ impl Flight {
         };
         Pose {
             turn: self.body.turn + shakes,
-            squash: self.squash,
+            squash: self.squash - (self.body.speed.1.abs() * 0.000_06).min(0.12),
             about: (50., 50.),
         }
     }

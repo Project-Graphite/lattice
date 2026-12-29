@@ -4,13 +4,15 @@ use crate::settings::TablePlace;
 use crate::theme::Ink;
 use gpui_kit::{Hsla, hsla};
 
-const USUAL: f32 = 203.;
+const USUAL: f32 = 156.;
 
 pub struct Room {
     pub width: f32,
     pub top: f32,
     pub floor: f32,
+    pub ground: f32,
     pub bottom: f32,
+    pub is_hall: bool,
 }
 
 impl Room {
@@ -60,6 +62,9 @@ pub fn chance(of: impl std::hash::Hash) -> f32 {
 
 pub fn backdrop(pen: &mut Pen, place: TablePlace, room: &Room, ink: &Ink, dark: bool) {
     if place == TablePlace::Plain {
+        if room.is_hall {
+            plain(pen, room, ink);
+        }
         return;
     }
     let paints = paints(place, ink, dark);
@@ -88,8 +93,7 @@ pub fn backdrop(pen: &mut Pen, place: TablePlace, room: &Room, ink: &Ink, dark: 
             pen.block((0., floor), (width, 3.), 0., paints.near);
             for seam in 1..(width / 120.) as usize + 1 {
                 let x = seam as f32 * 120.;
-                let away = (x - width / 2.) * 0.25;
-                let ends = [(x, floor + 3.), (x + away, room.bottom)];
+                let ends = [(x, floor + 3.), (x, room.bottom)];
                 pen.line(&ends, 1.2, paints.near);
             }
         }
@@ -97,11 +101,35 @@ pub fn backdrop(pen: &mut Pen, place: TablePlace, room: &Room, ink: &Ink, dark: 
     }
 }
 
+fn plain(pen: &mut Pen, room: &Room, ink: &Ink) {
+    let (floor, top) = (room.floor, room.top + 8.);
+    let arches = ((room.width / 210.) as usize).max(1) | 1;
+    let apart = room.width / arches as f32;
+    let wide = apart * 0.72;
+    for arch in 0..arches {
+        let x = (arch as f32 + 0.5) * apart;
+        let left = x - wide / 2.;
+        let high = floor - top - 10.;
+        let frame = ink.raised.blend(ink.outline.opacity(0.7));
+        pen.block((left, top), (wide, high), wide / 2., frame);
+        let sill = (wide - 24., high - 12.);
+        pen.block((left + 12., top + 12.), sill, sill.0 / 2., ink.raised);
+        pen.line(&[(x, top + 12.), (x, floor - 60.)], 3., frame);
+        for down in [0.42, 0.68] {
+            let y = top + high * down;
+            pen.line(&[(left + 13., y), (left + wide - 13., y)], 3., frame);
+        }
+    }
+    pen.block((0., floor - 54.), (room.width, 54.), 0., ink.background);
+    pen.block((0., floor - 56.), (room.width, 4.), 2., ink.outline);
+    pen.block((0., floor), (room.width, 2.), 1., ink.outline_strong);
+}
+
 fn library(pen: &mut Pen, room: &Room, paints: &Paints) {
     let (width, wide) = (room.width, 150.);
     let count = (width / wide).ceil() as usize;
     let gap = (width - count as f32 * wide) / 2.;
-    let levels = (3. * room.taller()).round() as usize;
+    let levels = (room.high() / 64.).round() as usize;
     let shelf = (room.high() - 18.) / levels as f32;
     for case in 0..count {
         let left = gap + case as f32 * wide + 5.;
@@ -135,7 +163,7 @@ fn library(pen: &mut Pen, room: &Room, paints: &Paints) {
     for lamp in 0..((width / 460.) as usize).max(1) {
         let lamps = ((width / 460.) as usize).max(1) as f32;
         let x = width * (lamp as f32 + 0.5) / lamps;
-        let y = room.top + 30. + (room.taller() - 1.) * 80.;
+        let y = 30. + room.top * 0.6;
         pen.polygon(
             &[
                 (x - 14., y),
@@ -160,7 +188,7 @@ fn library(pen: &mut Pen, room: &Room, paints: &Paints) {
 }
 
 fn garden(pen: &mut Pen, room: &Room, paints: &Paints) {
-    let (width, grown) = (room.width, room.taller().min(1.9));
+    let (width, grown) = (room.width, room.taller().min(2.6));
     for hill in 0..3 {
         let x = width * (0.12 + 0.38 * hill as f32);
         pen.oval(
