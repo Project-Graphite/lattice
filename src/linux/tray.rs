@@ -27,6 +27,7 @@ type Known = Arc<Mutex<(u32, Told)>>;
 pub struct Tray {
     stop: Mailbox<()>,
     told: Known,
+    pub is_shown: bool,
 }
 
 impl Tray {
@@ -42,7 +43,22 @@ impl Tray {
                 }
             })
             .ok()?;
-        Some((Self { stop, told }, chosen))
+        let tray = Self {
+            stop,
+            told,
+            is_shown: false,
+        };
+        Some((tray, chosen))
+    }
+
+    #[cfg(test)]
+    pub fn made_up() -> Option<(Self, Mailbox<Chosen>)> {
+        let tray = Self {
+            stop: Mailbox::new(),
+            told: Known::default(),
+            is_shown: true,
+        };
+        Some((tray, Mailbox::new()))
     }
 
     pub fn tell(&self, told: Told) {

@@ -1,5 +1,6 @@
 use super::parts::{HubExt, after, on_mail};
 use super::pill::{Pill, PillEvent, Presence, measure, needs_you, placed, shown};
+use super::restarting::Asking;
 use super::{Hub, Open, now_ms};
 use crate::alerts::{Alerts, Entry, FINISHED, LimitWatch, Notice, alerting, is_current, is_ours};
 use crate::autostart::Start;
@@ -8,6 +9,7 @@ use crate::beacon::Source;
 use crate::cards::{self, Cards, Heard};
 use crate::frame::{follow_front, screen_is_taken};
 use crate::live::Activity;
+use crate::mailbox::Mailbox;
 use crate::settings::{Settings, ShowPill};
 use crate::shortcut::Shortcut;
 use crate::system::{beep, local_time};
@@ -28,6 +30,7 @@ const TAG: &str = "lattice";
 pub enum NotifierEvent {
     Open(Option<String>),
     Quit,
+    StopAndClose,
 }
 
 pub struct Notifier {
@@ -45,6 +48,8 @@ pub struct Notifier {
     open_next: bool,
     pill: Option<(AnyWindowHandle, Entity<Pill>, Subscription)>,
     tray: Option<(Tray, Task<()>)>,
+    pub(super) make_tray: fn() -> Option<(Tray, Mailbox<Chosen>)>,
+    asking: Option<Vec<Asking>>,
     _gathering: Option<Task<()>>,
     _away: Option<Task<()>>,
     _settling: Option<Task<()>>,
@@ -88,6 +93,8 @@ impl Notifier {
             open_next: false,
             pill: None,
             tray: None,
+            make_tray: Tray::show,
+            asking: None,
             _gathering: None,
             _away: None,
             _settling: None,
@@ -172,6 +179,7 @@ impl Notifier {
             .map(|raised| Entry::of(raised, now_ms()))
             .collect::<Vec<_>>();
         self.hub.update(cx, |hub, cx| hub.keep_alerts(entries, cx));
+        self.tell_who_asks(cx);
         self.pass_on(cx);
         self.leave_when_unused(cx);
         self.listen(cx);
@@ -180,17 +188,52 @@ impl Notifier {
             .as_ref()
             .and_then(|notice| notice.session.as_ref())
             .is_some_and(|session| {
-                self.hub
-                    .read(cx)
-                    .live_session(session)
-                    .and_then(alerting)
-                    .is_none()
+                let mut asking = self.asking.iter().flatten();
+                let hub = self.hub.read(cx);
+                hub.live_session(session).and_then(alerting).is_none()
+                    && asking.all(|asking| asking.session.as_ref() != Some(session))
             });
         if answered {
             self.dismiss(cx);
         }
         self.show_pill(cx);
         self.show_tray(cx);
+    }
+
+    fn tell_who_asks(&mut self, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let asking = hub.restarting.asks.clone();
+        let Some(known) = std::mem::replace(&mut self.asking, asking) else {
+            return;
+        };
+        let is_told = |asking: &Asking| {
+            let session = asking.session.as_ref();
+            let session = session.and_then(|id| hub.live_session(id));
+            hub.on("beacon") && session.and_then(alerting).is_some()
+        };
+        let mut news =
+            self.asking.iter().flatten().filter(|asking| {
+                !is_told(asking) && known.iter().all(|known| known.tab != asking.tab)
+            });
+        let Some(first) = news.next().filter(|_| hub.settings.notify_needs_you) else {
+            return;
+        };
+        let more = news.count();
+        let notice = Notice {
+            title: match more {
+                0 => format!("{} needs you", first.title),
+                _ => format!("{} sessions need you", more + 1),
+            },
+            body: "Lattice stays open until you answer".to_owned(),
+            session: first.session.clone().filter(|_| more == 0),
+            allowable: None,
+        };
+        if hub.settings.sounds {
+            beep(true);
+        }
+        let (title, body) = (notice.title.clone(), notice.body.clone());
+        cards::show(TAG.to_owned(), title, body, None, cx);
+        self.notice = Some(notice);
     }
 
     fn pass_on(&mut self, cx: &mut Context<Self>) {
@@ -544,11 +587,23 @@ impl Notifier {
         }
     }
 
+    #[cfg(test)]
+    pub fn says(&self) -> Option<&str> {
+        self.notice.as_ref().map(|notice| notice.title.as_str())
+    }
+
+    pub fn waits_in_tray(&mut self, cx: &mut Context<Self>) -> bool {
+        self.show_tray(cx);
+        self.tray.as_ref().is_some_and(|(tray, _)| tray.is_shown)
+    }
+
     fn show_tray(&mut self, cx: &mut Context<Self>) {
         let hub = self.hub.read(cx);
-        let wanted = hub.settings.keep_running && hub.on("beacon") || self.unopened;
+        let wanted =
+            hub.settings.keep_running && hub.on("beacon") || self.unopened || hub.restarting.closes;
         if wanted != self.tray.is_some() {
-            self.tray = wanted.then(Tray::show).flatten().map(|(tray, chosen)| {
+            let made = wanted.then(self.make_tray).flatten();
+            self.tray = made.map(|(tray, chosen)| {
                 let hearing = on_mail(chosen, cx, |this, chosen, cx| {
                     for chosen in chosen {
                         this.chose(chosen, cx);
@@ -560,7 +615,10 @@ impl Notifier {
         if let Some((tray, _)) = &self.tray {
             let hub = self.hub.read(cx);
             let until = hub.live.quiet_until_ms.filter(|until| *until > now_ms());
-            tray.tell(Told::of(&hub.live, &hub.settings, until.map(local_time)));
+            tray.tell(Told {
+                closes: hub.restarting.says().filter(|_| hub.restarting.closes),
+                ..Told::of(&hub.live, &hub.settings, until.map(local_time))
+            });
         }
     }
 
@@ -569,6 +627,7 @@ impl Notifier {
         match chosen {
             Chosen::Open => cx.emit(NotifierEvent::Open(None)),
             Chosen::Quit => cx.emit(NotifierEvent::Quit),
+            Chosen::StopAndClose => cx.emit(NotifierEvent::StopAndClose),
             Chosen::Settings => {
                 self.hub.open(Open::Preferences, cx);
                 cx.emit(NotifierEvent::Open(None));

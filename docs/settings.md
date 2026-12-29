@@ -12,7 +12,8 @@ file** with **Open settings.json**.
   update (or defaults if none exists).
 
 Restarting has no setting. You choose between **Restart when idle** and **Restart now** in the
-[update banner](install.md#update).
+[update banner](install.md#update). The same goes for closing: while something works, you choose between
+**Keep running** and **Stop and close** [when you close Lattice](install.md#close).
 
 ## Only in the file
 
@@ -82,7 +83,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `agent_args` | `{}` | Extra arguments for `"claude"`, `"codex"` and `"antigravity"`, each a list |
 | `status_line` | `false` | Shows the model, context and plan limits under the prompt of Claude Code sessions started in Lattice. Your own status line, in Claude Code's or the project's settings, takes priority |
 | `open_started` | `false` | Opens Claude Code and Codex sessions started outside Lattice in a background tab |
-| `keep_closed` | `false` | Keeps working agents and their tasks running without asking when you close a tab. They stop when you close Lattice |
+| `keep_closed` | `false` | Keeps working agents and their tasks running without asking when you close a tab. When you close Lattice, it asks whether to wait for them |
 | `keep_awake` | `false` | Prevents the PC from sleeping while an agent or its tasks are running. The display can still turn off |
 | `sleep_after` | `"hour"` | Puts idle Claude Code sessions to sleep while keeping their tabs: `"never"`, `"half_hour"`, `"hour"` or `"three_hours"`. Requires `live_view`. Sessions with pending work or a scheduled wake-up stay awake |
 | `companions` | `"nobody"` | Animated companions along the bottom of the window while sessions run: `"nobody"`, `"characters"` (round table agents), `"bears"`, `"pups"`, `"cats"`, `"foxes"`, `"bunnies"`, `"penguins"` or `"mixed"` |
@@ -106,7 +107,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `pill_over_games` | `false` | Shows the pill over full-screen apps |
 | `pill_avoids` | `[]` | Screens where the pill is not placed |
 | `shortcut` | `"ctrl-alt-space"` | The global shortcut that opens the pill. `null` turns it off |
-| `keep_running` | `false` | Keeps Lattice in the tray when you close the window |
+| `keep_running` | `false` | Keeps Lattice in the tray every time you close the window, without asking. When off, Lattice [asks while something works](install.md#close) |
 | `links_in` | `"lattice"` | Where links open: `"lattice"`, `"windows"` (your default browser), or a browser chosen under **Settings > Web** |
 | `start_page` | `true` | Shows the start page in new web tabs instead of your home page |
 | `home_page` | `"https://www.google.com"` | Home page URL |

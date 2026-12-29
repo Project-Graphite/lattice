@@ -50,6 +50,15 @@ impl Update {
         self.received.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub fn put_in_place() -> Self {
+        Self {
+            step: Step::Updating,
+            release: Some(Release::default()),
+            ..Self::default()
+        }
+    }
+
     pub fn is_installing(&self) -> bool {
         self.step == Step::Updating
             && self

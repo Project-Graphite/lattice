@@ -1370,7 +1370,10 @@ pub mod tests {
         let mut pty = tty::new(&options, FIRST_SIZE.window_size(), 0).unwrap();
         let before = Arc::new(Poller::new().unwrap());
         unsafe { pty.register(&before, Event::readable(0), PollMode::Level) }.unwrap();
-        pty.writer().write_all(b"\r").unwrap();
+        let asked = Instant::now();
+        while pty.writer().write(b"\r").unwrap() == 0 {
+            assert!(asked.elapsed() < Duration::from_secs(20), "no key taken");
+        }
         let mut events = Events::new();
         while events
             .iter()

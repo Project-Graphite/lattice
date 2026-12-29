@@ -18,7 +18,7 @@ use crate::ui::session::tests::rests_with;
 use gpui_kit::{TestAppContext, VisualTestContext};
 use std::prelude::v1::test;
 
-fn record(id: &str) -> SessionRecord {
+pub(super) fn record(id: &str) -> SessionRecord {
     SessionRecord {
         id: id.to_owned(),
         agent: Agent::Antigravity,

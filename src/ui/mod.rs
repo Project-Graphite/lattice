@@ -323,6 +323,7 @@ pub enum HubEvent {
     Reviewed(String),
     PagesKept,
     Restart,
+    Close,
 }
 
 pub struct Hub {
