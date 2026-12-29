@@ -390,7 +390,7 @@ async fn load(this: &WeakEntity<WebTab>, cx: &mut AsyncWindowContext) {
     cx.background_executor().timer(LOOKS_AGAIN).await;
     for _ in 0..LOADS_WITHIN {
         if !this
-            .read_with(cx, |this, _| this.loading)
+            .read_with(cx, |this, _| this.is_loading())
             .unwrap_or_default()
         {
             break;
@@ -413,7 +413,7 @@ async fn settle(
         let still = answer::<Still>(this, cx, run(&json!({"do": "quiet"}))).await?;
         let is_busy = this.read_with(cx, |this, _| {
             let watch = this.guests.watch.as_ref();
-            this.loading || watch.is_some_and(|watch| watch.is_busy(since))
+            this.is_loading() || watch.is_some_and(|watch| watch.is_busy(since))
         });
         if still.quiet >= SETTLES.as_millis() as f64 && !is_busy.unwrap_or_default() {
             break;

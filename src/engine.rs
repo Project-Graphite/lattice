@@ -9,7 +9,10 @@ pub use tools::{Tools, on_inspect, on_tools_key, perform, run, shoot, target};
 pub use watch::Watch;
 
 use crate::{mixer, pictures};
+use std::cell::Cell;
 use std::io;
+use std::rc::Rc;
+use webview2_com::{NavigationCompletedEventHandler, NavigationStartingEventHandler};
 use wry::{
     MemoryUsageLevel, Theme, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows,
 };
@@ -62,6 +65,34 @@ pub fn zoom(view: &WebView) -> f64 {
 
 pub fn stop(view: &WebView) -> Result<(), String> {
     unsafe { view.webview().Stop() }.map_err(|error| error.to_string())
+}
+
+pub fn on_load(view: &WebView, loads: impl Fn(bool) + 'static) -> Result<(), String> {
+    let (latest, loads) = (Rc::new(Cell::new(None)), Rc::new(loads));
+    let (known, ends) = (latest.clone(), loads.clone());
+    let started = NavigationStartingEventHandler::create(Box::new(move |_, event| {
+        let Some(event) = event else { return Ok(()) };
+        let mut id = 0;
+        unsafe { event.NavigationId(&mut id) }?;
+        latest.set(Some(id));
+        loads(true);
+        Ok(())
+    }));
+    let completed = NavigationCompletedEventHandler::create(Box::new(move |_, event| {
+        let Some(event) = event else { return Ok(()) };
+        let mut id = 0;
+        unsafe { event.NavigationId(&mut id) }?;
+        if known.get().is_none_or(|known| known == id) {
+            ends(false);
+        }
+        Ok(())
+    }));
+    let page = view.webview();
+    unsafe {
+        page.add_NavigationStarting(&started, &mut 0)
+            .and_then(|()| page.add_NavigationCompleted(&completed, &mut 0))
+    }
+    .map_err(|error| error.to_string())
 }
 
 pub fn open_tools(view: &WebView) -> Result<(), String> {

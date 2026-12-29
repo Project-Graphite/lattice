@@ -3927,6 +3927,11 @@ impl Workspace {
                     _ => cx.propagate(),
                 }),
             )
+            .on_key_down(cx.listener(|this, event, _, cx| {
+                if let Some(View::Web(view) | View::Strata(view)) = this.active_view() {
+                    view.update(cx, |view, cx| view.reload_by_key(event, cx));
+                }
+            }))
             .on_action(cx.listener(|this, go: &GoToTab, window, cx| {
                 this.go_to(go.0, window, cx);
             }))
