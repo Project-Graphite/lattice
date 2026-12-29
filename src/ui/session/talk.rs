@@ -7,6 +7,7 @@ use crate::agents::{Agent, launch};
 use crate::direct::claude::SAY_ONE_LINE;
 use crate::direct::{Offer, aside};
 use crate::live::Activity;
+use crate::standing::{Doing, Standing};
 use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::cast::model_name;
 use crate::ui::composer::{Adding, Beside, Composer, ComposerEvent, Situation, place, quoted};
@@ -15,11 +16,11 @@ use crate::ui::nearby::Nearby;
 use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::resuming::is_ours;
 use crate::ui::saying::{Message, NOT_READY, as_a_prompt, type_into};
-use crate::ui::scripts::lasted;
 use crate::ui::scroll::Scrolls;
 use crate::ui::session_details::SessionDetails;
+use crate::ui::standing::Words;
 use crate::ui::viewer::media::linked;
-use crate::ui::{Open, drag, icon, motion, near_limit, now_ms, state_mark, tool};
+use crate::ui::{Open, drag, icon, near_limit, now_ms, state_mark, tool};
 use crate::worktime::dollars;
 use beacon_core::Request;
 use beacon_core::prompts::PromptPath;
@@ -30,7 +31,6 @@ use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::PathBuf;
-use std::time::Duration;
 
 fn note(text: impl Into<SharedString>, ink: &Ink) -> Div {
     div()
@@ -872,25 +872,81 @@ impl SessionTab {
             .filter(|_| self.is_working)
     }
 
-    fn took(&self, cx: &App) -> Option<String> {
-        let took = match &self.direct.over {
-            Some(over) => over.took_ms,
-            None => self.live(cx)?.beacon.as_ref()?.took_ms?,
+    pub(super) fn standing(&self, cx: &App) -> Standing {
+        let direct = &self.direct;
+        let now = |doing| Standing::new(doing, 0);
+        if self._waking.is_some() {
+            return now(Doing::Waking);
+        }
+        if self.is_asleep(cx) {
+            return now(Doing::Asleep);
+        }
+        if direct.is_moving() {
+            return now(match direct.link {
+                Some(_) => Doing::OpeningTerminal,
+                None => Doing::MovingHere(self.agent.map_or("the session", Agent::name)),
+            });
+        }
+        let live = self.live(cx);
+        let live = live.map(|live| self.hub.read(cx).standing_of(live, cx));
+        let asks = |standing: &Standing| standing.doing.activity() == Activity::NeedsYou;
+        if let Some(live) = live.clone().filter(asks) {
+            return live;
+        }
+        if !self.asks_here().is_empty() {
+            return now(Doing::NeedsYou);
+        }
+        if self.waits_in_terminal(cx) {
+            let question = direct.question.as_ref();
+            let trust = question.and_then(|question| Doing::trusts(&question.text));
+            let plan = direct.plan.as_ref().map(|_| Doing::Plan);
+            return now(trust.or(plan).unwrap_or(Doing::InTerminal));
+        }
+        if self.is_coming_up() {
+            return now(Doing::Starting);
+        }
+        if let Some(live) = live {
+            return live;
+        }
+        if self.is_working {
+            return direct.now.at_work(self.began(cx).unwrap_or_default());
+        }
+        let lost = direct.failed.as_ref();
+        let lost = lost.filter(|_| direct.link.is_none() && !self.is_running(cx));
+        if let Some(why) = lost {
+            let is_out = ["Not signed in", "You are signed out"];
+            return now(if is_out.iter().any(|out| why.starts_with(out)) {
+                Doing::NotSignedIn
+            } else if direct.over.is_some() {
+                Doing::Disconnected
+            } else {
+                Doing::Unavailable(self.agent.map_or("The agent", Agent::name))
+            });
+        }
+        let known = match direct.over.as_ref().map(|over| over.ending) {
+            Some(Ending::Done) => Doing::Finished,
+            Some(Ending::Failed) => Doing::Failed(None),
+            Some(_) => Doing::Stopped,
+            None => match self.job(cx) {
+                Some(job) => job.state.doing(),
+                None if self.is_running(cx) => Doing::Ready,
+                None => Doing::Ended,
+            },
         };
-        (took >= 1_000).then(|| lasted(Duration::from_millis(took)))
+        Standing {
+            took_ms: direct.over.map(|over| over.took_ms),
+            ..now(known)
+        }
     }
 
-    pub(super) fn standing(&self, state: &str, cx: &App) -> String {
-        let over = self.direct.over.as_ref();
-        let is_stopped = over.is_some_and(|over| over.ending == Ending::Stopped);
-        let time = match self.began(cx) {
-            Some(began) => so_far(began),
-            None => self.took(cx).map(|took| match is_stopped {
-                true => format!("stopped after {took}"),
-                false => format!("took {took}"),
-            }),
-        };
-        beside(state, time)
+    pub(super) fn words(&self, cx: &App) -> Words {
+        let hub = self.hub.read(cx);
+        let standing = self.standing(cx);
+        let live = self.live(cx).map(|live| hub.words_of(live, cx));
+        let is_new = self.activity(cx) == Some(Activity::Finished);
+        live.filter(|words| words.tells(&standing))
+            .unwrap_or_else(|| hub.words(standing))
+            .unseen(is_new)
     }
 
     pub(super) fn progress(&self, cx: &App) -> Option<String> {
@@ -923,54 +979,6 @@ impl SessionTab {
         })
     }
 
-    fn doing(&self, cx: &App) -> (Option<Hsla>, String) {
-        if let Some(nap) = self.nap(cx) {
-            return (None, nap);
-        }
-        let ink = ink(cx);
-        let direct = &self.direct;
-        if direct.is_moving() {
-            let agent = self.agent.map_or("the session", Agent::name);
-            let words = if direct.link.is_some() {
-                "Opening the terminal".to_owned()
-            } else {
-                format!("Moving {agent} here")
-            };
-            return (Some(ink.muted), words);
-        }
-        let activity = self.activity(cx);
-        if activity == Some(Activity::NeedsYou)
-            || !self.asks_here().is_empty()
-            || self.asks_in_terminal(cx)
-        {
-            return (None, "Waits for your answer".to_owned());
-        }
-        if self.is_coming_up() {
-            return (Some(ink.muted), "Starting".to_owned());
-        }
-        if self.is_working {
-            let words = if activity == Some(Activity::Stalled) {
-                Activity::Stalled.label()
-            } else {
-                "Working"
-            };
-            return (
-                Some(ink.muted),
-                beside(words, self.began(cx).and_then(so_far)),
-            );
-        }
-        let ending = direct.over.as_ref().map(|over| over.ending);
-        let is_done = activity == Some(Activity::Finished);
-        let words = match ending.or(is_done.then_some(Ending::Done)) {
-            Some(Ending::Done) => beside("Finished", self.took(cx)),
-            Some(Ending::Failed) => beside("Failed", self.took(cx)),
-            Some(_) => beside("Stopped", self.took(cx)),
-            None if self.is_running(cx) => "Ready".to_owned(),
-            None => "Not running".to_owned(),
-        };
-        (None, words)
-    }
-
     pub(super) fn cost(&self, cx: &App) -> Option<f64> {
         let saved = self.record(cx).and_then(|record| record.tally.cost);
         let costs = [self.direct.status.cost, saved].into_iter();
@@ -993,7 +1001,8 @@ impl SessionTab {
         let plan = self
             .plan(cx)
             .and_then(|plan| near_limit::mark(&plan, &model, cx));
-        let (at_work, words) = self.doing(cx);
+        let words = self.words(cx);
+        let nap = self.nap(cx);
         h_flex()
             .min_h(px(24.))
             .px_1()
@@ -1006,8 +1015,11 @@ impl SessionTab {
                     .flex_1()
                     .min_w_0()
                     .gap_2()
-                    .children(at_work.map(motion::working))
-                    .child(div().min_w_0().truncate().child(words))
+                    .child(words.mark(cx))
+                    .map(|this| match nap {
+                        Some(nap) => this.child(div().min_w_0().truncate().child(nap)),
+                        None => this.child(words.spoken()),
+                    })
                     .when(self.is_asleep(cx), |this| {
                         this.pressable("Wake session", ink)
                             .cursor_pointer()

@@ -377,6 +377,35 @@ assert.deepEqual(await scripts({ ...allows, rule: 'mcp__lattice__page_script' })
 
 await fire('classic.Stop', { background_tasks: [{ id: 'b1' }], session_crons: [{}] }, async () => {})
 await until(() => heard.some((said) => said.k === 'left' && said.count === 2 && said.running === 1))
+const shell = { id: 'b2', type: 'shell', status: 'running', description: 'Tests', command: 'npm test' }
+const helper = { id: 'b3', type: 'subagent', status: 'running', description: 'Look around', agent_type: 'Explore' }
+const wakes = [{ id: 'w1', schedule: '30 14 29 12 *', recurring: false }]
+await fire('classic.Stop', { background_tasks: [shell, helper], session_crons: wakes }, async () => {})
+await until(() => heard.some((said) => said.k === 'left' && said.count === 3))
+const leaves = heard.findLast((said) => said.k === 'left')
+assert.deepEqual(leaves.tasks, [{ id: 'b2', type: 'shell', name: 'npm test' }, { id: 'b3', type: 'subagent', name: 'Explore' }])
+assert.deepEqual(leaves.wakes, wakes)
+const notified = '<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>\n</task-notification>'
+const delivers = (text, more) => fire('session.append', { door: 'delivery', message: { content: [{ type: 'text', text }] }, ...more }, async () => {})
+await delivers(notified, { agentId: 'h1' })
+await delivers('Nothing to see')
+assert.ok(!heard.some((said) => said.k === 'over'))
+await delivers(notified)
+await until(() => heard.some((said) => said.k === 'over' && said.id === 'b2'))
+await fire('tool.call', { tool: 'Agent', tool_use_id: 'h9', subagent_type: 'Explore' }, async () => {})
+await until(() => heard.some((said) => said.k === 'through' && said.id === 'h9'))
+assert.equal(heard.find((said) => said.k === 'helper' && said.id === 'h9').name, 'Explore')
+const compacts = (more) => fire('session.compact', { trigger: 'auto', messages: [], ...more }, async () => ({ skip: 'off' }))
+const compacted = () => heard.filter((said) => said.k === 'compacts').map((said) => said.on)
+await compacts({ trigger: 'precompute' })
+await compacts({ agentId: 'h1' })
+assert.deepEqual(await compacts(), { skip: 'off' })
+await until(() => compacted().length === 2)
+assert.deepEqual(compacted(), [true, false])
+const resetsAt = '2026-12-29T16:00:00Z'
+$.session.usage = async () => ({ context: {}, rateLimits: [{ percentUsed: 40 }, { percentUsed: 100, resetsAt }] })
+await fire('classic.StopFailure', { error: 'rate_limit' }, async () => {})
+await until(() => heard.some((said) => said.k === 'failed' && said.why === 'rate_limit' && said.resets === resetsAt))
 
 const calls = () => heard.filter((said) => said.k === 'call').map(({ k, ...said }) => said)
 const voice = (args, text) => fire('command.run', { command: 'voice', args }, async () => ({ text }))

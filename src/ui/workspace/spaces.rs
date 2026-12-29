@@ -3,7 +3,7 @@ use super::saved::{self, SavedSpace, Spaces};
 use super::{BOTTOM, Pane, View, Workspace, bring_forward, fresh};
 use crate::docks::{Docks, RAIL};
 use crate::groups::{Member, summary};
-use crate::live::Activity;
+use crate::live::{Activity, LiveSession};
 use crate::panes::Tree;
 use crate::scopes::{self, Scope, holding, homes};
 use crate::settings::{self, Accent, State};
@@ -765,7 +765,7 @@ impl Workspace {
                         .and_then(|cwd| self.space_holding(cwd))
                         == Some(at)
                 })
-                .map(|session| session.activity),
+                .map(LiveSession::shown),
         );
         summary(&states)
     }
@@ -1159,8 +1159,8 @@ pub(super) mod tests {
 
         pub fn remove(self) {
             let started = Instant::now();
-            while std::fs::remove_dir_all(&self.folder).is_err() {
-                assert!(started.elapsed() < Duration::from_secs(10));
+            while let Err(error) = std::fs::remove_dir_all(&self.folder) {
+                assert!(started.elapsed() < Duration::from_secs(10), "{error}");
                 std::thread::sleep(Duration::from_millis(50));
             }
         }

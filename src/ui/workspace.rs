@@ -82,6 +82,7 @@ use super::sessions::{SessionsEvent, SessionsPanel};
 use super::shared_page::SharedPage;
 use super::shared_panel::SharedPanel;
 use super::source::{SourceEvent, SourcePanel};
+use super::standing::Look;
 use super::table::TableTab;
 use super::updater;
 use super::usage::UsageTab;
@@ -706,7 +707,11 @@ impl View {
             member: self.member(hub, cx),
             session: self.session_id(cx).map(str::to_owned),
             activity: match self {
-                Self::Session(view) => view.read(cx).activity(cx),
+                Self::Session(view) => view.read(cx).stands(cx),
+                _ => None,
+            },
+            look: match self {
+                Self::Session(view) => view.read(cx).mark(cx),
                 _ => None,
             },
             asleep: self.session_id(cx).is_some_and(|id| hub.is_asleep(id)),
@@ -1006,6 +1011,7 @@ struct Face {
     member: Option<Member>,
     session: Option<String>,
     activity: Option<Activity>,
+    look: Option<Look>,
     asleep: bool,
     on_call: bool,
     unsaved: bool,
@@ -3035,7 +3041,7 @@ impl Workspace {
             self.hub.update(cx, |hub, cx| {
                 hub.ask_for_limits(LIMITS_EVERY_MS, cx);
                 let mut live = hub.live.sessions.iter();
-                if live.any(|session| session.activity == Activity::Working) {
+                if live.any(|session| session.activity.goes_on()) {
                     hub.ask_claude(LIMITS_AT_WORK_MS, cx);
                 }
             });
@@ -3633,8 +3639,9 @@ impl Workspace {
                 .neighbours(desk.space)
                 .iter()
                 .any(|neighbour| neighbour.activity == Activity::NeedsYou);
-        let [waiting, working_now] =
-            [Activity::NeedsYou, Activity::Working].map(|activity| self.count(activity, cx));
+        let [waiting, working_now, resting] =
+            [Activity::NeedsYou, Activity::Working, Activity::Waiting]
+                .map(|activity| self.count(activity, cx));
         let now = super::now_ms();
         let limits = hub.limits();
         let tightest = Agent::ALL.map(|agent| {
@@ -3746,9 +3753,17 @@ impl Workspace {
                     }))
                     .children(undo),
             )
-            .when(waiting + working_now > 0, |this| {
+            .when(waiting + working_now + resting > 0, |this| {
                 this.child(
                     item("status-live", "Agents at work".to_owned())
+                        .when(working_now > 0, |this| {
+                            this.child(working(ink.muted))
+                                .child(format!("{working_now} working"))
+                        })
+                        .when(resting > 0, |this| {
+                            this.child(state_mark(Activity::Waiting, cx))
+                                .child(format!("{resting} waiting"))
+                        })
                         .when(waiting > 0, |this| {
                             this.child(state_mark(Activity::NeedsYou, cx))
                                 .child(div().text_color(ink.text).child(if waiting == 1 {
@@ -3756,10 +3771,6 @@ impl Workspace {
                                 } else {
                                     format!("{waiting} need you")
                                 }))
-                        })
-                        .when(working_now > 0, |this| {
-                            this.child(working(ink.muted))
-                                .child(format!("{working_now} working"))
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.activate(None, window, cx);

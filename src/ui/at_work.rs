@@ -1,6 +1,6 @@
 use super::Hub;
 use crate::direct::Status;
-use crate::live::Activity;
+use crate::live::{Activity, LiveSession};
 use crate::settings::Interrupted;
 use crate::system;
 use gpui_kit::*;
@@ -10,7 +10,11 @@ use std::mem;
 impl Hub {
     pub(super) fn note_work(&mut self, cx: &mut Context<Self>) {
         let known = || self.live.sessions.iter().chain(&self.live.hidden);
-        let is_at_work = known().any(|session| session.turn() == Activity::Working)
+        let waits = |session: &LiveSession| {
+            session.activity == Activity::Waiting && !self.links.contains_key(&session.id)
+        };
+        let is_at_work = known()
+            .any(|session| session.turn() == Activity::Working || waits(session))
             || self.links.values().any(|link| link.still_runs);
         let is_awake = self.settings.keep_awake && is_at_work;
         if mem::replace(&mut self.is_awake, is_awake) != is_awake {
@@ -20,10 +24,12 @@ impl Hub {
             return;
         }
         let busy = known().filter(|session| {
-            matches!(
+            let is_busy = matches!(
                 session.turn(),
                 Activity::Working | Activity::Stalled | Activity::NeedsYou
-            ) && self.runs_here(&session.id, cx)
+            );
+            (is_busy || waits(session))
+                && self.runs_here(&session.id, cx)
                 && self.job(&session.id).is_none()
         });
         let busy = busy

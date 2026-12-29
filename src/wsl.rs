@@ -60,7 +60,7 @@ impl Followed {
         for session in &mut agents.sessions {
             let old = self.agents.sessions.iter().find(|old| old.id == session.id);
             session.doing = match old {
-                _ if session.activity == Activity::Working => None,
+                _ if session.activity.goes_on() => None,
                 Some(old) if old.since_ms == session.since_ms => old.doing.clone(),
                 _ => live::last_words(home, &session.id, session.activity),
             };
@@ -78,7 +78,7 @@ impl Followed {
 
     fn has_changed_files(&mut self) -> bool {
         let mut sessions = self.agents.sessions.iter();
-        let due = sessions.any(|session| session.activity == Activity::Working)
+        let due = sessions.any(|session| session.activity.goes_on())
             && self.moved_on.is_none_or(|at| at.elapsed() >= READ_AT_WORK);
         if due {
             self.moved_on = Some(Instant::now());

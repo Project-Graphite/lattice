@@ -1,6 +1,6 @@
 use super::Hub;
 use crate::councils::{self, Councils};
-use crate::live::{Activity, LiveSession};
+use crate::live::LiveSession;
 use crate::mods::{self, Failure, Gathering, Table};
 use crate::scopes::Sight;
 use gpui_kit::*;
@@ -92,7 +92,7 @@ impl Hub {
     }
 
     fn looks_for_guests(&self, sit: bool, cx: &App) -> bool {
-        let works = |session: &LiveSession| session.activity == Activity::Working;
+        let works = |session: &LiveSession| session.activity.goes_on();
         cx.active_window().is_some() && (sit || self.live.sessions.iter().any(works))
     }
 }

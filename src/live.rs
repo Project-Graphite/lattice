@@ -5,6 +5,7 @@ use crate::agents::{Agent, Left};
 use crate::alerts::FINISHED;
 use crate::beacon::{Host, Source};
 use crate::mailbox::Mailbox;
+use crate::standing::{Doing, Standing};
 use crate::system::{self, is_running};
 use crate::{files, wsl};
 use beacon_core::prompts::{PromptPath, PromptStatus, prompt_path};
@@ -34,6 +35,7 @@ pub enum Activity {
     Failed,
     Stalled,
     Working,
+    Waiting,
     Finished,
     Idle,
 }
@@ -45,8 +47,20 @@ impl Activity {
             Self::Failed => "Failed",
             Self::Stalled => "Stalled",
             Self::Working => "Working",
+            Self::Waiting => "Waiting",
             Self::Finished => "Finished",
             Self::Idle => "Idle",
+        }
+    }
+
+    pub fn goes_on(self) -> bool {
+        matches!(self, Self::Working | Self::Waiting)
+    }
+
+    pub fn told_outside(self) -> &'static str {
+        match self {
+            Self::Waiting => Self::Working.label(),
+            activity => activity.label(),
         }
     }
 }
@@ -73,6 +87,7 @@ pub struct LiveSession {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct InLattice {
+    pub standing: Option<Standing>,
     pub needs: Option<&'static str>,
     pub about: Option<String>,
     pub is_alone: bool,
@@ -101,6 +116,25 @@ impl LiveSession {
         } else {
             self.activity
         }
+    }
+
+    pub fn shown(&self) -> Activity {
+        self.standing().doing.activity()
+    }
+
+    pub fn standing(&self) -> Standing {
+        let beacon = self.beacon.as_ref();
+        let told = [
+            self.lattice
+                .as_ref()
+                .and_then(|here| here.standing.as_ref()),
+            beacon.and_then(|beacon| beacon.now.standing.as_ref()),
+        ];
+        let mut told = told.into_iter().flatten();
+        let known = told.find(|standing| standing.doing.is_of(self.activity));
+        known
+            .cloned()
+            .unwrap_or_else(|| Standing::new(self.activity, self.since_ms))
     }
 }
 
@@ -132,6 +166,7 @@ pub struct Now {
     pub helpers: u32,
     pub background: u32,
     pub compacting: bool,
+    pub standing: Option<Standing>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -270,7 +305,24 @@ fn from_beacon(snapshot: Snapshot, source: Source, own_name: Option<&str>) -> Li
             .filter(|session| {
                 session.state != SessionState::Ended && session.dismissed == dismissed
             })
-            .map(|session| live_session(session, own_name))
+            .map(|session| {
+                let mut live = live_session(session, own_name);
+                let mut asked = snapshot
+                    .pending
+                    .iter()
+                    .filter(|request| request.session_id == session.session_id);
+                if let (Some(only), None) = (asked.next(), asked.next())
+                    && only.kind == PermissionKind::Tool
+                    && let Some(standing) = live
+                        .beacon
+                        .as_mut()
+                        .and_then(|beacon| beacon.now.standing.as_mut())
+                        .filter(|standing| matches!(standing.doing, Doing::Permission(_)))
+                {
+                    standing.doing = Doing::permission(&only.tool_name, &only.tool_input);
+                }
+                live
+            })
             .collect::<Vec<_>>();
         sort(&mut sessions);
         sessions
@@ -293,13 +345,64 @@ fn from_beacon(snapshot: Snapshot, source: Source, own_name: Option<&str>) -> Li
     }
 }
 
-pub fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
-    let state = match session.state {
-        SessionState::Stalled if session.overlays.background_tasks > 0 => SessionState::Working,
-        state => state,
+fn waits(session: &Session) -> bool {
+    let ended = session.turn_ended_ms;
+    session.overlays.background_tasks > 0
+        && session.step_current.is_none()
+        && (session.state == SessionState::Stalled
+            || session.state == SessionState::Working
+                && ended.is_some_and(|ended| session.last_event_ms <= ended))
+}
+
+fn standing(session: &Session, activity: Activity) -> Standing {
+    let overlays = &session.overlays;
+    let doing = match session.state {
+        _ if activity == Activity::Waiting => {
+            if overlays.subagents == overlays.background_tasks {
+                Doing::ForAgents(vec![String::new(); overlays.subagents as usize])
+            } else {
+                Doing::Waiting
+            }
+        }
+        SessionState::NeedsPermission => Doing::Permission(String::new()),
+        SessionState::NeedsAnswer | SessionState::NeedsMcpInput => Doing::Question,
+        SessionState::NeedsPlanApproval => Doing::Plan,
+        SessionState::Starting => Doing::Starting,
+        SessionState::Working if overlays.compacting => Doing::Summarising,
+        SessionState::Working => session
+            .step_current
+            .as_ref()
+            .map_or(Doing::Working, |step| {
+                let command = session.command_current.as_deref();
+                Doing::of_step(step.kind, &step.label, command, overlays.subagents)
+            }),
+        SessionState::Idle if session.activity.as_deref() == Some("Turn interrupted") => {
+            Doing::Stopped
+        }
+        SessionState::Idle if session.turn_ended_ms.is_some() => Doing::Finished,
+        _ => activity.into(),
     };
-    let activity = match state {
+    Standing {
+        since_ms: match (&doing, activity) {
+            (_, Activity::Stalled) => session.last_event_ms,
+            (Doing::Working, _) => session.turn_started_ms.unwrap_or(session.last_event_ms),
+            (Doing::Finished | Doing::Stopped | Doing::Failed(_), _) | (_, Activity::Waiting) => {
+                session.turn_ended_ms.unwrap_or(session.last_event_ms)
+            }
+            _ => 0,
+        },
+        took_ms: session
+            .turn_ended_ms
+            .zip(session.turn_started_ms)
+            .map(|(ended, started)| ended.saturating_sub(started)),
+        doing,
+    }
+}
+
+pub fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
+    let activity = match session.state {
         state if state.needs_input() => Activity::NeedsYou,
+        _ if waits(session) => Activity::Waiting,
         SessionState::Error => Activity::Failed,
         SessionState::Stalled => Activity::Stalled,
         SessionState::Starting | SessionState::Working => Activity::Working,
@@ -346,8 +449,8 @@ pub fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
         headless: session.unattended(),
         beacon: Some(InBeacon {
             key: session.session_id.clone(),
-            starting: state == SessionState::Starting,
-            needs: needs(state),
+            starting: session.state == SessionState::Starting,
+            needs: needs(session.state).filter(|_| activity != Activity::Waiting),
             alerting: session.alerting,
             snoozed_until_ms: session.snoozed_until_ms,
             path: prompt_path(session),
@@ -370,10 +473,7 @@ pub fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
                 .usage
                 .clone()
                 .filter(|usage| usage.status == UsageStatus::Ok),
-            took_ms: session
-                .turn_ended_ms
-                .zip(session.turn_started_ms)
-                .map(|(ended, started)| ended.saturating_sub(started)),
+            took_ms: standing(session, activity).took_ms,
             result: said.as_deref().and_then(first_line),
             now: Now {
                 attention: session.attention,
@@ -388,6 +488,7 @@ pub fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
                 helpers: session.overlays.subagents,
                 background: session.overlays.background_tasks,
                 compacting: session.overlays.compacting,
+                standing: Some(standing(session, activity)),
             },
         }),
         wsl: None,
@@ -402,7 +503,7 @@ fn needs(state: SessionState) -> Option<&'static str> {
         SessionState::NeedsPlanApproval => Some("wants plan approval"),
         SessionState::NeedsMcpInput => Some("needs input"),
         SessionState::Error => Some("hit an API error"),
-        SessionState::Stalled => Some("may be stalled"),
+        SessionState::Stalled => Some("isn't responding"),
         SessionState::Done => Some("finished"),
         _ => None,
     }
@@ -446,6 +547,7 @@ fn from_its_file(running: Running) -> LiveSession {
         activity: match running.status.as_deref() {
             Some("busy") => Activity::Working,
             Some("waiting") => Activity::NeedsYou,
+            Some("shell") => Activity::Waiting,
             _ => Activity::Idle,
         },
         agent: Some(Agent::Claude),
@@ -533,7 +635,7 @@ pub fn follow_in_wsl(
             let old = before.iter().find(|old| old.id == session.id);
             let finished = session.activity == Activity::Idle
                 && old.is_some_and(|old| match old.activity {
-                    Activity::Working => true,
+                    Activity::Working | Activity::Waiting => true,
                     Activity::Finished => old.since_ms == session.since_ms,
                     _ => false,
                 });
@@ -638,6 +740,7 @@ pub fn answers(questions: &[Question], picked: &[Vec<String>]) -> Option<Map<Str
 mod tests {
     use super::*;
     use crate::agents::steps::Step;
+    use beacon_core::progress::{CurrentStep, StepKind};
     use serde_json::json;
 
     fn session(id: &str, activity: Activity, since_ms: u64) -> LiveSession {
@@ -670,8 +773,93 @@ mod tests {
             let live = live_session(&session, None);
             (live.activity, live.beacon.unwrap().needs)
         };
-        assert_eq!(told(2), (Activity::Working, None));
-        assert_eq!(told(0), (Activity::Stalled, Some("may be stalled")));
+        assert_eq!(told(2), (Activity::Waiting, None));
+        assert_eq!(told(0), (Activity::Stalled, Some("isn't responding")));
+    }
+
+    #[test]
+    fn what_beacon_tells_becomes_the_words_of_a_session() {
+        let told = |change: fn(&mut Session)| {
+            let mut session = Session::new("a", 1_000);
+            session.state = SessionState::Working;
+            change(&mut session);
+            let standing = live_session(&session, None).standing();
+            (
+                standing.doing.activity(),
+                standing.line(session.last_event_ms).text(),
+            )
+        };
+        assert_eq!(told(|_| {}), (Activity::Working, "Working".to_owned()));
+        assert_eq!(
+            told(|session| session.state = SessionState::Starting).1,
+            "Starting"
+        );
+        assert_eq!(
+            told(|session| session.overlays.compacting = true).1,
+            "Summarising the conversation"
+        );
+        assert_eq!(
+            told(|session| {
+                session.step_current = Some(CurrentStep {
+                    kind: StepKind::Read,
+                    label: "Reading src/gate.rs".to_owned(),
+                });
+            })
+            .1,
+            "Reading gate.rs"
+        );
+        for (state, words) in [
+            (SessionState::NeedsPermission, "Waiting for your permission"),
+            (SessionState::NeedsAnswer, "Waiting for your answer"),
+            (SessionState::NeedsPlanApproval, "Plan ready to approve"),
+        ] {
+            let mut session = Session::new("a", 1_000);
+            session.state = state;
+            let standing = live_session(&session, None).standing();
+            assert_eq!(standing.line(1_000).text(), words);
+            assert_eq!(standing.doing.activity(), Activity::NeedsYou);
+        }
+
+        let mut session = Session::new("a", 1_000);
+        session.state = SessionState::Working;
+        session.step_current = Some(CurrentStep {
+            kind: StepKind::Agent,
+            label: "Subagent".to_owned(),
+        });
+        session.overlays.subagents = 2;
+        let live = live_session(&session, None);
+        assert_eq!(live.activity, Activity::Working);
+        assert_eq!(live.standing().line(1_000).text(), "Waiting for 2 agents");
+        session.turn_started_ms = Some(1_000);
+        let first_seen = live_session(&session, None).standing();
+        assert_eq!(first_seen.line(69_000).text(), "Waiting for 2 agents");
+
+        session.turn_ended_ms = Some(9_000);
+        session.last_event_ms = 9_000;
+        session.step_current = None;
+        session.overlays.background_tasks = 2;
+        let live = live_session(&session, None);
+        assert_eq!(live.activity, Activity::Waiting);
+        assert_eq!(live.activity.told_outside(), "Working");
+        assert_eq!(live.beacon.as_ref().unwrap().needs, None);
+        assert_eq!(
+            live.standing().line(69_000).text(),
+            "Waiting for 2 agents · 1m"
+        );
+
+        session.overlays = Default::default();
+        session.state = SessionState::Idle;
+        let words = |session: &Session| live_session(session, None).standing().line(9_000).text();
+        assert_eq!(words(&session), "Finished · 8s");
+        session.activity = Some("Turn interrupted".to_owned());
+        assert_eq!(words(&session), "Stopped by you · 8s");
+        session.state = SessionState::Stalled;
+        assert_eq!(
+            live_session(&session, None).standing().line(369_000).text(),
+            "No response for 6m"
+        );
+        session.state = SessionState::Error;
+        assert_eq!(words(&session), "Failed · 8s");
     }
 
     #[test]

@@ -1,11 +1,12 @@
 use super::order::{Mark, State};
+use crate::standing::Mark as Sign;
 use crate::theme::ink;
 use crate::ui::cast::Pen;
+use crate::ui::{motion, standing};
 use gpui_kit::*;
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::TAU;
 use std::time::Duration;
 
-const TURN: Duration = Duration::from_millis(1_200);
 pub const CALL: Duration = Duration::from_millis(1_600);
 const BLINK: Duration = Duration::from_millis(4_200);
 const FADED: f32 = 0.45;
@@ -21,12 +22,11 @@ fn hash(id: &str) -> u32 {
 pub fn colour(state: State, cx: &App) -> Hsla {
     let ink = ink(cx);
     match state {
-        State::Asks | State::Stalled => ink.warning,
-        State::Failed => ink.danger,
+        State::Asks => ink.warning,
+        State::Failed | State::Stalled => ink.danger,
         State::Done => ink.positive,
-        State::Working => ink.text,
-        State::Idle => ink.muted,
-        State::Starting | State::Ended => ink.faint,
+        State::Working | State::Starting => ink.text,
+        State::Waiting | State::Idle | State::Ended => ink.muted,
     }
 }
 
@@ -92,7 +92,9 @@ impl Drawing {
     fn moves(self) -> Option<(Duration, usize)> {
         match self.shape {
             Shape::Mark { calls: true, .. } => Some((CALL, 32)),
-            Shape::Mark { state, .. } => (state == State::Working).then_some((TURN, 24)),
+            Shape::Mark { state, .. } => {
+                matches!(state, State::Working | State::Starting).then(motion::working_round)
+            }
             Shape::Face { state, .. } => (state == State::Working).then_some((BLINK, 28)),
         }
     }
@@ -103,7 +105,7 @@ impl Drawing {
                 |_, _, _| {},
                 move |bounds, _, window, _| {
                     let units = match self.shape {
-                        Shape::Mark { .. } => 10.,
+                        Shape::Mark { .. } => standing::MARK,
                         Shape::Face { .. } => 20.,
                     };
                     let mut pen = Pen {
@@ -115,12 +117,12 @@ impl Drawing {
                     match self.shape {
                         Shape::Mark { state, calls } => {
                             if let Some(behind) = self.behind {
-                                paint_mark(&mut pen, state, passed, 1.5, behind);
+                                paint_mark(&mut pen, state, passed, 2., behind);
                             }
                             if calls {
-                                let ring = 4.5 + 2.5 * passed;
+                                let ring = 6. + 3. * passed;
                                 let light = self.colour.opacity(0.7 * (1. - passed));
-                                pen.arc((5., 5.), (ring, ring), 0., (0., TAU), 1., light);
+                                pen.arc((7., 7.), (ring, ring), 0., (0., TAU), 1.4, light);
                             }
                             paint_mark(&mut pen, state, passed, 0., self.colour);
                         }
@@ -139,33 +141,24 @@ impl Drawing {
 }
 
 fn paint_mark(pen: &mut Pen, state: State, passed: f32, grown: f32, colour: Hsla) {
-    let middle = (5., 5.);
-    match state {
-        State::Starting => pen.dot(middle, 2. + grown / 2., colour),
-        State::Working => {
-            let from = TAU * passed - FRAC_PI_2;
-            let round = (from, from + TAU * 0.75);
-            pen.arc(middle, (4., 4.), 0., round, 1.5 + grown, colour);
-        }
-        State::Asks => pen.dot(middle, 4.5 + grown / 2., colour),
-        State::Stalled => {
-            for x in [1.5, 6.] {
-                let at = (x - grown / 2., 1. - grown / 2.);
-                pen.block(at, (2.5 + grown, 8. + grown), 1., colour);
+    let sign = match state {
+        State::Starting | State::Working => {
+            if grown == 0. {
+                let size = 11. * pen.scale;
+                let inset = px((standing::MARK - 11.) / 2. * pen.scale);
+                let origin = pen.origin + point(inset, inset);
+                motion::paint_working(pen.window, origin, size, passed, colour);
             }
+            return;
         }
-        State::Done => pen.line(&[(1.5, 5.2), (4., 7.6), (8.5, 2.6)], 1.75 + grown, colour),
-        State::Failed => {
-            let corners = [(0.5, 9.), (5., 1.), (9.5, 9.)];
-            pen.polygon(&corners, colour);
-            if grown > 0. {
-                pen.line(&[(0.5, 9.), (5., 1.), (9.5, 9.), (0.5, 9.)], grown, colour);
-            }
-        }
-        State::Idle | State::Ended => {
-            pen.arc(middle, (3.5, 3.5), 0., (0., TAU), 1.25 + grown, colour);
-        }
-    }
+        State::Idle => return pen.dot((7., 7.), 2. + grown / 2., colour),
+        State::Waiting => Sign::Waits,
+        State::Asks => Sign::NeedsYou,
+        State::Done => Sign::Done,
+        State::Failed | State::Stalled => Sign::Trouble,
+        State::Ended => Sign::Off,
+    };
+    standing::paint(pen, sign, grown, colour);
 }
 
 fn paint_face(pen: &mut Pen, state: State, blinks: bool, ink: Hsla) {
@@ -177,7 +170,7 @@ fn paint_face(pen: &mut Pen, state: State, blinks: bool, ink: Hsla) {
     };
     match state {
         State::Working if blinks => closed(pen, 9.),
-        State::Working | State::Starting => {
+        State::Working | State::Starting | State::Waiting => {
             for x in eyes {
                 pen.dot((x, 9.), 1.6, ink);
             }
@@ -248,7 +241,7 @@ struct Moving(Drawing);
 impl Render for Moving {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let drawing = self.0;
-        let (takes, steps) = drawing.moves().unwrap_or((TURN, 1));
+        let (takes, steps) = drawing.moves().unwrap_or((CALL, 1));
         div().flex_shrink_0().with_animation(
             "moving",
             Animation::new(takes).repeat_synced().with_steps(steps),

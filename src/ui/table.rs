@@ -13,6 +13,7 @@ use super::toss::{Ledge, grabbed};
 use super::{Hub, Open, agent_icon, ago, heading, icon, now_ms, row, tokens};
 use crate::agents::Agent;
 use crate::files;
+use crate::live::Activity;
 use crate::mods::{Failure, Gathering};
 use crate::seats::{self, Helper, Mood, Party, Scene, Seat};
 use crate::settings::{Shared, TablePlace};
@@ -333,7 +334,8 @@ impl TableTab {
             .sessions
             .iter()
             .filter(|session| {
-                session.agent == Some(Agent::Claude) && Mood::of(session.activity, None).busy()
+                session.agent == Some(Agent::Claude)
+                    && (session.activity.goes_on() || session.activity == Activity::NeedsYou)
             })
             .filter_map(|session| {
                 Some((
@@ -415,7 +417,7 @@ impl TableTab {
         let calling = seat.mood == Mood::Calling;
         let second = match seat.mood {
             Mood::Calling => Some("Needs you. Click to answer".to_owned()),
-            Mood::Staring => Some("Stalled. Click to view".to_owned()),
+            Mood::Staring => Some("No response. Click to view".to_owned()),
             Mood::Sipping | Mood::Dozing if seat.doing.is_none() && seat.since_ms > 0 => {
                 Some(match ago(seat.since_ms).as_str() {
                     "now" => "Just left the desk".to_owned(),
@@ -1151,8 +1153,11 @@ impl Scene {
             .filter(|seat| seat.mood == Mood::Calling)
             .count();
         let working = self.awake().filter(|seat| seat.mood.busy()).count() - calling;
+        let waits = |seat: &&Seat| seat.mood == Mood::Sipping && seat.doing.is_some();
+        let waiting = self.awake().filter(waits).count();
         let parts = [
-            (working > 0).then(|| format!("{working} at work")),
+            (working > 0).then(|| format!("{working} working")),
+            (waiting > 0).then(|| format!("{waiting} waiting")),
             match calling {
                 0 => None,
                 1 => Some("1 needs you".to_owned()),

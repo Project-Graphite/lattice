@@ -11,6 +11,7 @@ use super::requests::{RequestCard, press, sync};
 use super::saying::Message;
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
+use super::standing::{self, Look};
 use super::workspace::SetUpAgents;
 use super::{
     Hub, HubEvent, Open, agent_icon, ago, background, context, empty, icon, now_ms, parts,
@@ -25,6 +26,7 @@ use crate::files;
 use crate::live::{Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
 use crate::settings::Settings;
+use crate::standing::Mark;
 use crate::terminal::{Launch, NextCommand, PreviousCommand, Terminal, TerminalEvent, tagged};
 use crate::theme::ink;
 use crate::worktime::dollars;
@@ -599,6 +601,21 @@ impl SessionTab {
         self.state(LiveSession::turn, cx)
     }
 
+    pub fn stands(&self, cx: &App) -> Option<Activity> {
+        self.state(LiveSession::shown, cx)
+    }
+
+    pub fn mark(&self, cx: &App) -> Option<Look> {
+        if let Some(live) = self.live(cx) {
+            return Some(standing::look(live));
+        }
+        let Some(job) = self.job(cx) else {
+            return self.rang.then_some((Mark::NeedsYou, false));
+        };
+        let is_new = self.hub.read(cx).job_activity(job) == Activity::Finished;
+        Some((job.state.doing().mark(), is_new))
+    }
+
     fn state(&self, of: fn(&LiveSession) -> Activity, cx: &App) -> Option<Activity> {
         self.live(cx)
             .map(of)
@@ -623,7 +640,10 @@ impl SessionTab {
                 None => "Something still running in terminal.",
             })
         } else {
-            let runs_on = self.is_running(cx) && self.job(cx).is_none() && self.still_runs(cx);
+            let is_waiting = self.activity(cx) == Some(Activity::Waiting);
+            let runs_on = self.is_running(cx)
+                && self.job(cx).is_none()
+                && (is_waiting || self.still_runs(cx));
             runs_on.then_some("A task the agent started is still running.")
         }
     }
@@ -1092,8 +1112,7 @@ impl SessionTab {
             return String::new();
         }
         if !self.asking().is_empty() || self.asks_in_terminal(cx) {
-            let agent = self.agent.map_or("The agent", Agent::name);
-            return format!("{agent} waits for your answer");
+            return String::new();
         }
         let has_rested = |since: Instant| since.elapsed() < READ_OUT_FOR;
         let answer = self.conversation.answer();
@@ -1424,7 +1443,8 @@ impl SessionTab {
         let tally = record.map(|record| &record.tally);
         let below = self.reading && self.takes_messages(cx);
         let is_told_below = self.reading && self.situation(cx).is_some();
-        let progress = self.progress(cx).filter(|_| !self.reading);
+        let goes_on = self.stands(cx).is_some_and(Activity::goes_on);
+        let progress = self.progress(cx).filter(|_| !self.reading && !goes_on);
         let tasks = self.tasks(cx).filter(|_| !is_told_below);
         let facts = [
             self.cwd.as_deref().map(|cwd| hub.short(cwd)),
@@ -1463,9 +1483,10 @@ impl SessionTab {
         let request = tally.and_then(|tally| tally.pull_request.clone());
         let archived = record.filter(|record| record.archived);
         let archived = archived.map(|record| BTreeSet::from([record.id.clone()]));
+        let is_told = live.is_some() || job.is_some() || self.is_open_here() || can_continue;
         let place = match record.map(|record| record.origin) {
             _ if archived.is_some() => Some("Archived"),
-            _ if !elsewhere && can_continue => job.is_none().then_some("Not running"),
+            _ if !elsewhere && can_continue => None,
             Some(Origin::App) if !elsewhere && agent == Agent::Antigravity => {
                 Some("In the Antigravity app, read only")
             }
@@ -1481,21 +1502,14 @@ impl SessionTab {
             .gap_2()
             .child(agent_icon(Some(agent), 14.))
             .children(self.name_here(cx))
-            .children(
-                live.map(|live| (live.activity, live.activity.label()))
-                    .or_else(|| {
-                        job.as_ref()
-                            .map(|job| (job.state.activity(), job.state.label()))
-                    })
-                    .filter(|_| !is_told_below)
-                    .map(|(activity, label)| {
-                        h_flex()
-                            .gap_1p5()
-                            .flex_shrink_0()
-                            .child(state_mark(activity, cx))
-                            .child(self.standing(label, cx))
-                    }),
-            )
+            .children((is_told && !is_told_below).then(|| {
+                let words = self.words(cx);
+                h_flex()
+                    .gap_1p5()
+                    .min_w_0()
+                    .child(words.mark(cx))
+                    .child(words.spoken())
+            }))
             .children(tasks.map(|tasks| tasks.text_color(ink.muted)))
             .children(progress.map(|words| div().min_w_0().truncate().child(words)))
             .when(job.is_some(), |this| {

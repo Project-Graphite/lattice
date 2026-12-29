@@ -41,7 +41,7 @@ unconfirmed, choose **Send again** or **Take back**.
 | Topic | Value |
 |---|---|
 | `workspace` | `{"name", "folders"}` of the workspace in the front window, or `null` without a window |
-| `sessions` | A list of `{"id", "title", "agent", "state"}`: running sessions first, then the most recent, up to 60. `state` is `null` for sessions that are not running |
+| `sessions` | A list of `{"id", "title", "agent", "state"}`: running sessions first, then the most recent, up to 60. `state` is `Needs you`, `Failed`, `Stalled`, `Working` (also while a session waits for its own background work), `Finished` or `Idle`, and `null` for sessions that are not running |
 
 ### What a mod can do
 

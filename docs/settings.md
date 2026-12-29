@@ -36,7 +36,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `stall_minutes` | `10` | Marks a working session as stalled after this many minutes without activity. Sessions waiting for their own background work are not counted |
+| `stall_minutes` | `10` | A working session shows **No response** after this many minutes without activity. Sessions waiting for their own background work are not counted |
 | `clear_finished_minutes` | `10` | Clears finished sessions from the list after this many minutes. `0` keeps them |
 
 ## Also on the Settings page

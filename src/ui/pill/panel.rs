@@ -571,7 +571,8 @@ impl Pill {
             marked_face(&session.id, badge, small, cx)
         };
         let title = found(&session.title, seen.query);
-        let time = order::running_ms(session, now_ms()).filter(|_| group != Group::Ended);
+        let is_timed = matches!(order::line(session, group), Line::State(..));
+        let time = order::running_ms(session, now_ms()).filter(|_| !is_timed);
         let time = time.map(|ms| quiet(11.5, order::clock(ms), cx).flex_shrink_0());
         let words = if seen.compact {
             h_flex()
@@ -720,13 +721,17 @@ impl Pill {
                 .child(one_line(command).font_family(mono(cx)).text_size(px(11.5))),
             Line::State(state, text) => {
                 let until = self.snoozed_until(session, cx);
-                let quiet = until.map(|until| format!("snoozed until {}", local_time(until)));
+                let quiet = until.map(|until| format!("Snoozed until {}", local_time(until)));
+                let is_plain = matches!(state, State::Ended | State::Failed);
                 words
                     .text_color(match state {
-                        State::Working => ink.muted,
+                        State::Working | State::Starting => ink.muted,
                         state => colour(state, cx),
                     })
-                    .child(quiet.unwrap_or(text))
+                    .map(|this| match quiet {
+                        None if !is_plain => this.child(self.hub.read(cx).words_of(session, cx)),
+                        quiet => this.child(quiet.unwrap_or(text)),
+                    })
             }
         }
     }

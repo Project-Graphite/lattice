@@ -11,7 +11,7 @@ use super::{Hub, HubEvent, Open, dialogs, empty, heading, icon, panel_header, st
 use crate::agents::Agent;
 use crate::files;
 use crate::groups::{Group, Groups, Mark, Member, summary};
-use crate::live::{Activity, InBeacon};
+use crate::live::{Activity, InBeacon, LiveSession};
 use crate::scopes::{Sight, homes, lead};
 use crate::settings::Shared;
 use crate::system::CHOOSE_FOLDER;
@@ -391,7 +391,7 @@ impl Hub {
     }
 
     fn member_activity(&self, member: &Member, cx: &App) -> Option<Activity> {
-        let live = |id: &str| self.live_session(id).map(|session| session.activity);
+        let live = |id: &str| self.live_session(id).map(LiveSession::shown);
         match member {
             Member::Session { id, .. } => live(id),
             Member::New { .. } | Member::Terminal { .. } => {

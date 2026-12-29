@@ -1,6 +1,6 @@
 use super::Hub;
 use crate::agents::{Agent, SessionRecord};
-use crate::live::Activity;
+use crate::live::{Activity, LiveSession};
 use gpui_kit::*;
 use std::collections::BTreeSet;
 
@@ -64,6 +64,13 @@ impl Hub {
             .or_else(|| self.job(id).map(|job| self.job_activity(job)))
     }
 
+    pub(super) fn shown_of(&self, id: &str) -> Option<Activity> {
+        let mut live = self.live.sessions.iter().chain(&self.live.hidden);
+        live.find(|session| session.id == id)
+            .map(LiveSession::shown)
+            .or_else(|| self.activity_of(id))
+    }
+
     pub(super) fn kept_running(&self, id: &str) -> Option<String> {
         let is_kept = self.without_tab.contains_key(id);
         is_kept.then(|| "Runs without a tab".to_owned())
@@ -102,6 +109,7 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::standing::Standing;
     use crate::ui::HubEvent;
     use crate::ui::linked::Linked;
     use crate::ui::saying::tests::live;
@@ -136,6 +144,7 @@ mod tests {
                 doing: None,
                 tasks: (0, 0),
                 still_runs: false,
+                standing: Standing::new(Activity::Idle, 1),
             };
             hub.link("gate", open, cx);
             hub.set_archived(&gate, true, cx);

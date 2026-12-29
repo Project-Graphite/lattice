@@ -1,6 +1,6 @@
 use super::{Load, Tab, View, Workspace, bring_forward};
 use crate::groups::{Member, summary};
-use crate::live::Activity;
+use crate::live::{Activity, LiveSession};
 use crate::scopes::{holding, homes, lead};
 use crate::ui::parts::HubExt;
 use crate::ui::windows::Screen;
@@ -50,7 +50,7 @@ impl Hub {
                         let homes = homes(&self.scopes, &session.id, session.cwd.as_deref());
                         homes.contains(&scope.space) && !homes.contains(&here)
                     })
-                    .map(|session| session.activity)
+                    .map(LiveSession::shown)
                     .collect::<Vec<_>>();
                 let (activity, said) = summary(&states)?;
                 Some(Neighbour {

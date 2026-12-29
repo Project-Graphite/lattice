@@ -2,7 +2,7 @@ use super::call::Call;
 use super::desk::Desk;
 use super::glance::Glance;
 use super::{SessionEvent, SessionTab};
-use crate::ui::parts::HubExt;
+use crate::ui::parts::{HubExt, after};
 
 use crate::agents::steps::Ending;
 use crate::agents::terminal_state::{self, Told};
@@ -10,12 +10,14 @@ use crate::agents::{Agent, accounts, codex, launch, options};
 use crate::alerts::{self, FINISHED, risky_script};
 use crate::direct::antigravity::Antigravity;
 use crate::direct::codex::Codex;
+use crate::direct::now::Now;
 use crate::direct::{
     Answer, Asked, Command, Connection, Event, Offers, Sandbox, Status, Surrounding, Until, bridge,
     claude, rpc,
 };
 use crate::live::{Activity, first_line};
 use crate::settings::Settings;
+use crate::standing::{Doing, Standing};
 use crate::system::is_running;
 use crate::terminal::{Launch, Question, Terminal};
 use crate::tools::Offer;
@@ -47,6 +49,7 @@ const BACK_UP: &[u8] = b"\x1b[A";
 const DOWN: &[u8] = b"\x1b[B";
 const POINTS_EVERY: Duration = Duration::from_millis(50);
 const POINTS_WITHIN: usize = 40;
+const GOES_ON_WITHIN: Duration = Duration::from_secs(4);
 
 pub struct Link {
     connection: Connection,
@@ -125,6 +128,8 @@ pub struct Direct {
     pub ending: Option<u32>,
     pub left: Option<u64>,
     pub still_runs: Option<usize>,
+    pub now: Now,
+    _goes_on: Option<Task<()>>,
     known_ms: u64,
     said_at: Option<Instant>,
     sent: usize,
@@ -143,6 +148,14 @@ fn needs(asked: &Asked) -> &'static str {
     }
 }
 
+fn wants(asked: &Asked) -> Doing {
+    match asked.kind {
+        PermissionKind::Tool => Doing::permission(&asked.tool, &asked.input),
+        PermissionKind::Question => Doing::Question,
+        PermissionKind::Plan => Doing::Plan,
+    }
+}
+
 fn about(asked: &Asked) -> Option<String> {
     match asked.kind {
         PermissionKind::Tool => Some(alerts::asks(&asked.tool, &asked.input)),
@@ -152,6 +165,17 @@ fn about(asked: &Asked) -> Option<String> {
 }
 
 impl Direct {
+    fn awaited(&self, agent: Option<Agent>) -> Option<Doing> {
+        let helpers = self.still_runs.filter(|_| agent == Some(Agent::Codex));
+        let helpers = helpers.filter(|count| *count > 0);
+        self.now
+            .awaited()
+            .or_else(|| helpers.map(|count| Doing::ForAgents(vec![String::new(); count])))
+            .or_else(|| (self.left > Some(0)).then_some(Doing::Waiting))
+            .or_else(|| self._goes_on.as_ref().map(|_| Doing::Waiting))
+            .filter(|_| self.over.is_some_and(|over| over.ending == Ending::Done))
+    }
+
     pub fn is_moving(&self) -> bool {
         self.taking.is_some() || self.link.as_ref().is_some_and(|link| link.is_leaving)
     }
@@ -286,7 +310,7 @@ impl SessionTab {
         self.reading && self.waits_in_terminal(cx)
     }
 
-    fn waits_in_terminal(&self, cx: &App) -> bool {
+    pub(super) fn waits_in_terminal(&self, cx: &App) -> bool {
         self.terminal.is_some()
             && self.is_running(cx)
             && self.cards.is_empty()
@@ -656,6 +680,7 @@ impl SessionTab {
         self.direct.notices.clear();
         self.direct.sandbox = None;
         self.direct.still_runs = None;
+        (self.direct.now, self.direct._goes_on) = Default::default();
         self.work.blocked.clear();
         if let Some(id) = self.id.clone() {
             self.hub.update(cx, |hub, cx| hub.unlink(&id, cx));
@@ -713,9 +738,11 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         let turn = self.conversation.turn();
-        let (mut is_saved, mut gives_back) = (false, false);
+        let (mut is_saved, mut gives_back, mut has_ended) = (false, false, false);
+        let was_waiting = self.direct.awaited(self.agent).is_some();
         let (mut refused, mut taken_comments) = (Vec::new(), Vec::new());
         for event in events {
+            self.direct.now.hear(&event);
             match &event {
                 Event::Ready => self.ready(cx),
                 Event::Session(id) => {
@@ -748,6 +775,7 @@ impl SessionTab {
                     self.direct.notices.retain(|(_, is_of_turn)| !is_of_turn);
                     self.direct.began = Some(now_ms());
                     self.direct.over = None;
+                    self.direct._goes_on = None;
                     self.direct.forget_asked();
                     self.direct.latest = None;
                     self.direct.failed = None;
@@ -833,9 +861,15 @@ impl SessionTab {
                     self.direct.asks_in_terminal = *asks;
                     self.direct.plan = self.direct.plan.take().filter(|_| *asks);
                 }
+                Event::Waited(_) | Event::Rests => {
+                    has_ended = true;
+                    self.direct.left = self.direct.now.left().or(self.direct.left);
+                }
                 Event::Ended(id) => {
+                    has_ended = true;
                     self.has_ended(id);
-                    self.direct.left = self.direct.left.map(|left| left.saturating_sub(1));
+                    let left = self.direct.left.map(|left| left.saturating_sub(1));
+                    self.direct.left = self.direct.now.left().or(left);
                     let running = self.direct.still_runs;
                     self.direct.still_runs = running.map(|count| count.saturating_sub(1));
                 }
@@ -880,6 +914,21 @@ impl SessionTab {
         let has_more = id.is_some_and(|id| self.hub.read(cx).waiting_for(id).next().is_some());
         if self.direct.is_returning && self.direct.began.is_none() && !has_more {
             self.leave(cx);
+        }
+        let has_waited = has_ended
+            && was_waiting
+            && self.direct.awaited(self.agent).is_none()
+            && self
+                .direct
+                .over
+                .is_some_and(|over| over.ending == Ending::Done);
+        if has_waited {
+            let goes_on = cx.background_executor().timer(GOES_ON_WITHIN);
+            self.direct._goes_on = Some(after(goes_on, cx, |this, (), cx| {
+                this.direct._goes_on = None;
+                this.tell_hub(cx);
+                cx.notify();
+            }));
         }
         self.tell_hub(cx);
         self.show_asks(window, cx);
@@ -990,6 +1039,7 @@ impl SessionTab {
             self.direct.over = None;
             self.direct.left = None;
             self.direct.still_runs = None;
+            (self.direct.now, self.direct._goes_on) = Default::default();
             self.direct.failed = None;
             self.start_over(cx);
         }
@@ -1013,9 +1063,11 @@ impl SessionTab {
             return;
         }
         let over = self.direct.over;
+        let awaited = self.direct.awaited(self.agent);
         let activity = match over {
             _ if !link.asks.is_empty() || self.direct.asks_in_terminal => Activity::NeedsYou,
             _ if self.direct.began.is_some() => Activity::Working,
+            _ if awaited.is_some() => Activity::Waiting,
             Some(over) if over.ending == Ending::Done => Activity::Finished,
             Some(over) if over.ending == Ending::Failed => Activity::Failed,
             _ => Activity::Idle,
@@ -1028,7 +1080,7 @@ impl SessionTab {
                 plan.and_then(first_line),
             ),
             (Activity::Finished, _) => (Some(FINISHED), self.direct.latest.clone()),
-            (Activity::Failed, _) => (Some("stopped with an error"), self.direct.failed.clone()),
+            (Activity::Failed, _) => (Some("failed"), self.direct.failed.clone()),
             _ => (None, None),
         };
         let moment = Moment {
@@ -1039,19 +1091,42 @@ impl SessionTab {
         };
         let known = self.direct.told.as_ref();
         let known = known.filter(|(known, _)| *known == moment);
+        let since_ms = known.map_or_else(now_ms, |(_, known)| known.since_ms);
+        let now = &self.direct.now;
+        let doing_now = match activity {
+            Activity::NeedsYou => match link.asks.first().or(link.in_terminal.first()) {
+                Some(asked) => wants(asked),
+                None if plan.is_some() => Doing::Plan,
+                None => Doing::InTerminal,
+            },
+            Activity::Waiting => awaited.unwrap_or(Doing::Waiting),
+            Activity::Failed => now.trouble().cloned().unwrap_or(Doing::Failed(None)),
+            Activity::Idle if over.is_some() => Doing::Stopped,
+            activity => activity.into(),
+        };
+        let standing = match self.direct.began {
+            Some(began) if activity == Activity::Working => now.at_work(began),
+            _ => Standing::new(doing_now, since_ms),
+        };
+        let standing = Standing {
+            took_ms: over.map(|over| over.took_ms),
+            ..standing
+        };
         let linked = Linked {
             tasks: self.conversation.tasks(),
             still_runs: self.still_runs(cx),
+            standing: standing.clone(),
             ..known.map_or_else(
                 || Linked {
                     activity,
-                    since_ms: now_ms(),
+                    since_ms,
                     has_taken_over: link.has_taken_over,
                     takes_words: self.asks_after_the_turn(),
                     needs,
                     doing,
                     tasks: (0, 0),
                     still_runs: false,
+                    standing: standing.clone(),
                 },
                 |(_, linked)| linked.clone(),
             )
@@ -1235,6 +1310,7 @@ impl SessionTab {
             link.is_ready = false;
             self.work.blocked.clear();
             self.direct.over = None;
+            (self.direct.now, self.direct._goes_on) = Default::default();
             self.direct.status = Status::default();
             (self.direct.fills, self.direct.servers) = Default::default();
             self.direct.left = self.direct.left.filter(|_| self.is_asleep(cx));
@@ -1252,7 +1328,10 @@ impl SessionTab {
         if began.is_some() {
             self.direct.over = Some(Over {
                 at: Instant::now(),
-                ending: Ending::Stopped,
+                ending: match problem {
+                    Some(_) if !link.is_leaving => Ending::Failed,
+                    _ => Ending::Stopped,
+                },
                 took_ms: 0,
             });
         }
@@ -1531,6 +1610,10 @@ impl SessionTab {
                 doing: None,
                 tasks: (0, 0),
                 still_runs: false,
+                standing: Standing::new(
+                    Doing::MovingHere(self.agent.map_or("the session", Agent::name)),
+                    now_ms(),
+                ),
             };
             self.hub.update(cx, |hub, cx| hub.link(id, linked, cx));
         }
@@ -1931,7 +2014,7 @@ impl SessionTab {
 pub(super) mod tests {
     use super::*;
     use crate::agents::steps::Step;
-    use crate::direct::Answer;
+    use crate::direct::{Answer, Awaited, Wait};
     use crate::mailbox::{Mailbox, locked};
     use crate::ui::HubEvent;
     use crate::ui::asker::About;
@@ -2479,7 +2562,7 @@ pub(super) mod tests {
                 tab.reading = false;
                 tab.tick(cx);
                 (
-                    tab.standing(activity.label(), cx),
+                    tab.standing(cx).line(now_ms() + 125_000).text(),
                     tab.progress(cx),
                     tab._ticking.is_some(),
                 )
@@ -2496,7 +2579,7 @@ pub(super) mod tests {
         let step = Step::new("1", "Bash", &json!({"command": "cargo test"}));
         wire.say(&mut told, [Event::Step(step)]);
         let (state, now, is_ticking) = header(&mut told, Activity::Working);
-        assert_eq!(state, "Working · 2m");
+        assert_eq!(state, "Running cargo test · 2m");
         assert_eq!(now.as_deref(), Some("Bash: cargo test"));
         assert!(is_ticking);
 
@@ -2506,14 +2589,14 @@ pub(super) mod tests {
         };
         wire.say(&mut told, [reply, Event::Over(Ending::Done)]);
         let (state, result, is_ticking) = header(&mut told, Activity::Idle);
-        assert_eq!(state, "Idle · took 2m 5s");
+        assert_eq!(state, "Finished · 2m 5s");
         assert_eq!(result.as_deref(), Some("The gate opens again."));
         assert!(!is_ticking);
 
         began(&mut told);
         wire.say(&mut told, [Event::Over(Ending::Stopped)]);
         let (state, result, _) = header(&mut told, Activity::Idle);
-        assert_eq!(state, "Idle · stopped after 2m 5s");
+        assert_eq!(state, "Stopped by you · 2m 5s");
         assert_eq!(result, None);
 
         began(&mut told);
@@ -2526,6 +2609,98 @@ pub(super) mod tests {
         });
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_turn_that_left_work_waits_for_it_and_finishes_when_it_does_not_go_on(
+        cx: &mut TestAppContext,
+    ) {
+        let mut told = Told::new("work-left", cx);
+        let wire = Wire::new(&mut told, None);
+        let hub = told.hub.clone();
+        let shown = |told: &mut Told| {
+            let words = wire
+                .tab
+                .read_with(told.cx, |tab, cx| tab.standing(cx).doing.words().text());
+            (wire.activity(told).unwrap(), words)
+        };
+        let waits = |names: &[&str]| {
+            let waits = names.iter().enumerate().map(|(at, name)| Wait {
+                id: at.to_string(),
+                what: Awaited::Command((*name).to_owned()),
+            });
+            Event::Waits(waits.collect())
+        };
+        let over = || Event::Over(Ending::Done);
+        wire.say(
+            &mut told,
+            [
+                Event::Session("gate".to_owned()),
+                Event::Ready,
+                Event::Began,
+            ],
+        );
+        let left = Event::Left(Some(2));
+        wire.say(
+            &mut told,
+            [left, waits(&["npm test", "npm run lint"]), over()],
+        );
+        let two = (Activity::Waiting, "Waiting for 2 commands".to_owned());
+        assert_eq!(shown(&mut told), two);
+        hub.read_with(told.cx, |hub, _| {
+            let session = hub.live_session("gate").unwrap();
+            assert_eq!(crate::alerts::alerting(session), None);
+        });
+        wire.say(&mut told, [Event::Waited("1".to_owned())]);
+        let one = (Activity::Waiting, "Waiting for npm test".to_owned());
+        assert_eq!(shown(&mut told), one);
+        wire.say(&mut told, [Event::Waited("0".to_owned())]);
+        assert_eq!(shown(&mut told).0, Activity::Waiting);
+        told.cx.executor().advance_clock(GOES_ON_WITHIN);
+        told.cx.run_until_parked();
+        let finished = (Activity::Finished, "Finished".to_owned());
+        assert_eq!(shown(&mut told), finished);
+
+        wire.say(&mut told, [Event::Began, waits(&["npm test"]), over()]);
+        wire.say(&mut told, [Event::Waited("0".to_owned()), Event::Began]);
+        assert_eq!(shown(&mut told).0, Activity::Working);
+        wire.say(
+            &mut told,
+            [waits(&["npm test"]), Event::Over(Ending::Stopped)],
+        );
+        let stopped = (Activity::Idle, "Stopped by you".to_owned());
+        assert_eq!(shown(&mut told), stopped);
+        drop((wire, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn the_time_counts_from_what_it_does_now_and_not_from_the_turn(cx: &mut TestAppContext) {
+        let mut told = Told::new("own-time", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.tab.update(told.cx, |tab, _| tab.id = None);
+        wire.say(&mut told, [Event::Ready, Event::Began]);
+        let began = now_ms() - 60_000;
+        wire.tab
+            .update(told.cx, |tab, _| tab.direct.began = Some(began));
+        let writes = Event::Text {
+            at: "a".to_owned(),
+            piece: "The gate opens again.".to_owned(),
+        };
+        wire.say(&mut told, [writes]);
+        wire.tab.read_with(told.cx, |tab, cx| {
+            let standing = tab.standing(cx);
+            assert_eq!(standing.doing, Doing::Writing);
+            assert!(standing.since_ms >= began + 60_000);
+        });
+        wire.say(&mut told, [Event::Session("gate".to_owned())]);
+        told.hub.read_with(told.cx, |hub, _| {
+            let standing = &hub.links["gate"].standing;
+            assert_eq!(standing.doing, Doing::Writing);
+            assert!(standing.since_ms >= began + 60_000);
+        });
+        drop(wire);
         told.end();
     }
 
@@ -2845,7 +3020,7 @@ pub(super) mod tests {
                     over(Ending::Failed),
                 ]
                 .concat(),
-                Some(("stopped with an error", "No paint left")),
+                Some(("failed", "No paint left")),
             ),
             (vec![Event::Began], None),
         ];

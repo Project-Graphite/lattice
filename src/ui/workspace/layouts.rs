@@ -522,7 +522,7 @@ impl Workspace {
                     .tabs
                     .iter()
                     .filter_map(|&id| match &self.entry(id).view {
-                        View::Session(view) => view.read(cx).activity(cx),
+                        View::Session(view) => view.read(cx).stands(cx),
                         _ => None,
                     })
                     .find(|state| *state != Activity::Idle),

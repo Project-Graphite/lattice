@@ -31,7 +31,9 @@ impl SessionTab {
         let id = self.id.as_ref();
         let has_more = id.is_some_and(|id| hub.held_for(id).next().is_some());
         let is_starting = self._waking.is_some() || self.is_coming_up() || self.direct.is_moving();
-        let working = match self.turn_state(cx).or(self.direct.seems) {
+        let turn = self.turn_state(cx).or(self.direct.seems);
+        let waits = turn == Some(Activity::Waiting);
+        let working = match turn {
             _ if has_more || is_starting => Some(Holds::Working),
             Some(Activity::Working | Activity::Stalled) => Some(Holds::Working),
             Some(Activity::NeedsYou) => {
@@ -53,6 +55,7 @@ impl SessionTab {
         working
             .or((tasks > 0).then_some(Holds::Tasks(tasks)))
             .or(wakes.then_some(Holds::Wakes))
+            .or(waits.then_some(Holds::Tasks(1)))
             .or((self.is_on_call() || has_draft).then_some(Holds::You))
             .or(yours)
     }

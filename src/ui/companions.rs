@@ -271,10 +271,10 @@ impl Yard {
             .retain(|id, _| present.contains_key(id.as_str()));
         for (id, session) in present {
             if let Some(walker) = self.walkers.get_mut(*id) {
-                walker.activity = session.activity;
+                walker.activity = session.shown();
             } else {
                 let mut walker = Walker::new(id);
-                walker.activity = session.activity;
+                walker.activity = session.shown();
                 walker.asleep = f32::from(walker.dozes());
                 self.walkers.insert((*id).to_owned(), walker);
             }
@@ -748,7 +748,7 @@ impl Company {
         let pet = Pet::of(self.hub.read(cx).settings.companions, look);
         let tones = Tones::of(ink(cx), cx.theme().is_dark());
         let persona = Persona::of(session.agent, session.model.as_deref());
-        let mood = Mood::of(session.activity, session.doing.as_deref());
+        let mood = Mood::of_session(session);
         let manner = Manner {
             mood,
             gait,
@@ -767,7 +767,7 @@ impl Company {
         let says = format!(
             "{}: {}",
             session.title,
-            session.activity.label().to_lowercase()
+            session.standing().doing.words().text()
         );
         let id = session.id.clone();
         let (grabbed, stroked) = (id.clone(), id.clone());

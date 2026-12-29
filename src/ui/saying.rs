@@ -212,7 +212,7 @@ pub(super) fn written(messages: impl IntoIterator<Item = Message>) -> Vec<String
 pub fn rests(activity: Activity) -> bool {
     matches!(
         activity,
-        Activity::Idle | Activity::Finished | Activity::Failed
+        Activity::Waiting | Activity::Idle | Activity::Finished | Activity::Failed
     )
 }
 

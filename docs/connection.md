@@ -77,8 +77,18 @@ stops or the mod is turned off.
 | `limits` | Plan limits, each with `name` and `windows` (`name`, `used` percentage, and `resets` as a Unix timestamp in milliseconds or `null`). |
 
 Each session includes `id`, `agent`, `title`, `folder`, `branch`, `model` and `at` (last update time in milliseconds).
-Running sessions also include `state`, `doing` and `terminal` (`true` when Lattice hosts the terminal). Past sessions
-include `pinned` and `resumable` (`true` when `open` can resume the session).
+Running sessions also include `state`, `standing`, `doing` and `terminal` (`true` when Lattice hosts the terminal). Past
+sessions include `pinned` and `resumable` (`true` when `open` can resume the session).
+
+`state` is `Needs you`, `Failed`, `Stalled`, `Working`, `Finished` or `Idle`. A session that waits for its own agents,
+commands or a set time is `Working` there. `standing` says it more precisely:
+
+| Field | Value |
+| :--- | :--- |
+| `group` | `busy`, `waiting` (continues by itself), `needs_you`, `done`, `stopped` (by the user), `trouble` or `ready` |
+| `words` | What the session is doing or waiting for, such as `Running cargo test` or `Waiting for 3 agents` |
+| `short` | The same in one or two words |
+| `since` | Unix timestamp in milliseconds at which this began, or `0` when unknown |
 
 ## Version
 

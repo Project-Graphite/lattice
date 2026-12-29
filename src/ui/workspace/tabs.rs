@@ -5,6 +5,7 @@ use super::{BOTTOM, DeedOn, Dragged, Load, NewSession, Tab, View, Workspace};
 use crate::live::Activity;
 use crate::panes::{GAP, Side};
 use crate::settings::TabGroup;
+use crate::standing::Mark;
 use crate::system::WINDOW_BUTTONS;
 use crate::theme::{corner, ink, marked, words_over};
 use crate::ui::copies::copy_item;
@@ -14,7 +15,8 @@ use crate::ui::handover::continue_elsewhere;
 use crate::ui::motion::{fade, glide};
 use crate::ui::parts::{Pressed, cross, entry, grows, menu_item, plural};
 use crate::ui::session::{SessionTab, call_item};
-use crate::ui::{Open, asleep_mark, icon, state_mark, tool, web};
+use crate::ui::standing::drawn_mark;
+use crate::ui::{Open, icon, now_ms, state_mark, tool, web};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -1036,13 +1038,22 @@ impl Workspace {
                     ink.muted
                 })
                 .child(pill.when(held, |this| this.opacity(0.35)))
-                .tooltip(spoken(
-                    title.clone(),
-                    vec![
-                        face.place.to_string(),
-                        if face.on_call { "On a call" } else { "" }.to_owned(),
-                    ],
-                ))
+                .tooltip({
+                    let (title, place) = (title.clone(), face.place.to_string());
+                    let call = if face.on_call { "On a call" } else { "" };
+                    let session = face.session.clone();
+                    let hub = self.hub.clone();
+                    move |window, cx| {
+                        let known = hub.read(cx);
+                        let session = session.as_deref().and_then(|id| known.live_session(id));
+                        let words = session.map(|session| {
+                            let standing = known.standing_of(session, cx);
+                            standing.sentence(now_ms())
+                        });
+                        let lines = vec![words.unwrap_or_default(), place.clone(), call.to_owned()];
+                        spoken(title.clone(), lines)(window, cx)
+                    }
+                })
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     let keys = event.modifiers();
                     if keys.shift || keys.secondary(cx) {
@@ -1519,11 +1530,11 @@ fn mark_of(tab: &Tab, cx: &App) -> Option<AnyElement> {
         return Some(unsaved_mark(cx));
     }
     if face.asleep {
-        return Some(asleep_mark(cx));
+        return Some(drawn_mark(Mark::Asleep, false, cx));
     }
-    face.activity
-        .filter(|activity| *activity != Activity::Idle)
-        .map(|activity| state_mark(activity, cx))
+    face.look
+        .filter(|(mark, _)| *mark != Mark::None)
+        .map(|(mark, is_new)| drawn_mark(mark, is_new, cx))
 }
 
 fn window_controls() -> TitleBar {

@@ -1,10 +1,12 @@
 use super::{
-    Answer, Asked, Event, Offer, Offers, Status,
+    Answer, Asked, Awaited, Event, Offer, Offers, Status, Wait,
     call::{self, Called},
     codex, list, offer, text,
 };
 use crate::agents::proposal;
 use crate::agents::steps::{Ending, Step};
+use crate::agents::text::iso_ms;
+use crate::standing::{Doing, next_fire};
 use crate::terminal::Launch;
 use crate::ui::now_ms;
 use crate::versions::program;
@@ -205,8 +207,20 @@ impl Told {
                 let running = said["running"].as_u64();
                 let running = running.map(|count| Event::StillRuns(count as usize));
                 let left = Event::Left(said["count"].as_u64());
-                std::iter::once(left).chain(running).collect()
+                let waits = said["tasks"].is_array().then(|| Event::Waits(waits(said)));
+                [left].into_iter().chain(running).chain(waits).collect()
             }
+            Some("helper") => vec![Event::Helper {
+                id: text("id"),
+                name: text("name"),
+            }],
+            Some("through") => vec![Event::Through(text("id"))],
+            Some("over") => vec![Event::Waited(text("id"))],
+            Some("compacts") => {
+                let compacts = said["on"] == true;
+                vec![Event::Tells(compacts.then_some(Doing::Summarising))]
+            }
+            Some("failed") => vec![Event::Tells(Some(failed(said)))],
             Some("ended") => vec![Event::Ended(text("id"))],
             Some("kept") => vec![Event::Problem(match said["why"].as_str() {
                 Some(why) => format!("Couldn't stop: {why}"),
@@ -265,7 +279,11 @@ impl Told {
                     why: category.unwrap_or(why),
                 }]
             }
-            Some("state") => vec![Event::AsksInTerminal(said["status"] == "waiting")],
+            Some("state") => {
+                let asks = Event::AsksInTerminal(said["status"] == "waiting");
+                let rests = (said["status"] == "idle").then_some(Event::Rests);
+                [asks].into_iter().chain(rests).collect()
+            }
             Some("session") => vec![
                 Event::Session(text("id")),
                 Event::Ready,
@@ -294,6 +312,55 @@ impl Told {
             _ => Vec::new(),
         }
     }
+}
+
+fn waits(said: &Value) -> Vec<Wait> {
+    let tasks = list(&said["tasks"]).map(|task| {
+        let name = text(&task["name"]);
+        Wait {
+            id: text(&task["id"]),
+            what: match task["type"].as_str() {
+                Some("subagent" | "workflow") => Awaited::Agent(name),
+                Some("shell" | "monitor") => Awaited::Command(name),
+                _ => Awaited::Other,
+            },
+        }
+    });
+    let wakes = list(&said["wakes"]).map(|wake| {
+        let schedule = wake["schedule"].as_str().unwrap_or_default();
+        let once = wake["recurring"] == false;
+        let at = once.then(|| next_fire(schedule, now_ms())).flatten();
+        Wait {
+            id: text(&wake["id"]),
+            what: Awaited::WakeUp(at),
+        }
+    });
+    tasks.chain(wakes).collect()
+}
+
+fn failed(said: &Value) -> Doing {
+    let details = text(&said["details"]).to_lowercase();
+    if details.contains("prompt is too long") {
+        return Doing::Full;
+    }
+    Doing::Failed(Some(match said["why"].as_str() {
+        Some("rate_limit") => match said["resets"].as_str() {
+            Some(resets) => return Doing::LimitReached(iso_ms(resets)),
+            None => "Too many requests",
+        },
+        Some("authentication_failed") => return Doing::SignIn,
+        Some("oauth_org_not_allowed") => "Organisation not allowed",
+        Some("account_on_hold") => "Account on hold",
+        Some("verification_required") => "Verification required",
+        Some("billing_error") => "Billing problem",
+        Some("overloaded") => "Model overloaded",
+        Some("invalid_request") => "Invalid request",
+        Some("model_not_found") => "Model not found",
+        Some("server_error") => "Server error",
+        Some("max_output_tokens") => "Answer too long",
+        Some("cloud_credential_error") => "Cloud sign-in failed",
+        _ => return Doing::Failed(None),
+    }))
 }
 
 fn pairs(said: &Value) -> impl Iterator<Item = (String, &Value)> {
