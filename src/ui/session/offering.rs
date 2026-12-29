@@ -28,7 +28,7 @@ impl SessionTab {
         });
     }
 
-    fn words(&self, index: usize) -> Option<&str> {
+    fn message_text(&self, index: usize) -> Option<&str> {
         let said = self.said();
         match said.entries.get(index)? {
             Entry::Reply(_) if said.state(index) == Some(State::Open) => None,
@@ -44,7 +44,7 @@ impl SessionTab {
     }
 
     pub(super) fn save_answer(&self, index: usize, cx: &mut Context<Self>) {
-        if let Some(text) = self.words(index).map(str::to_owned) {
+        if let Some(text) = self.message_text(index).map(str::to_owned) {
             let title = self.title(cx);
             self.hub.update(cx, |hub, cx| {
                 hub.save_markdown(&title, move || Ok(text), cx);
@@ -60,7 +60,7 @@ impl SessionTab {
     ) -> Option<Entity<PopupMenu>> {
         let words = TextSelection::selected_text(window, cx);
         let words = (!words.trim().is_empty()).then_some(words);
-        let message = self.words(index).map(str::to_owned);
+        let message = self.message_text(index).map(str::to_owned);
         if words.is_none() && message.is_none() {
             return None;
         }
@@ -152,7 +152,7 @@ mod tests {
         wire.say(told, [Event::Ready, Event::Began, reply]);
         let index = wire.tab.read_with(told.cx, |tab, _| {
             let last = tab.said().entries.len() - 1;
-            assert_eq!(tab.words(last), None);
+            assert_eq!(tab.message_text(last), None);
             last
         });
         let written = Event::Wrote {
