@@ -3,6 +3,8 @@ mod apart_tests;
 mod asking;
 pub mod beside;
 mod closed;
+#[cfg(test)]
+mod closing_tests;
 pub mod crossing;
 #[cfg(test)]
 mod crossing_tests;
@@ -38,7 +40,7 @@ mod trail;
 #[cfg(test)]
 mod welcome_tests;
 
-use super::parts::{HubExt, Pressed};
+use super::parts::{HubExt, Pressed, plural};
 use super::plan::PlanTab;
 use crate::wsl;
 use beside::{
@@ -78,7 +80,7 @@ use super::notes::{Here, NotesPanel};
 use super::notifier::{Notifier, NotifierEvent};
 use super::palette::{Act, Choice, Glyph, Kind, Mode, Palette, PaletteEvent};
 use super::preferences::Preferences;
-use super::restarting;
+use super::restarting::{self, Restarting};
 use super::scripts::ScriptsPanel;
 use super::search_panel::{SearchEvent, SearchPanel};
 use super::session::{SessionEvent, SessionTab};
@@ -124,6 +126,7 @@ use gpui_kit::*;
 use rules::{Plan, Seen, Sort, Spot, Subject, Wanted};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tab_groups::{DuplicateTab, Lifted, NewTabGroup, SideBySide, Ungroup};
@@ -236,6 +239,17 @@ fn fresh() -> u64 {
 fn bring_forward(window: &Window, cx: &App) {
     if let Some(frame) = Frame::of(window) {
         cx.spawn(async move |_| frame.bring_forward()).detach();
+    }
+}
+
+fn step_aside(hides: bool, window: &Window, cx: &App) {
+    let Some(frame) = Frame::of(window) else {
+        return;
+    };
+    if hides {
+        cx.spawn(async move |_| frame.hide()).detach();
+    } else {
+        window.minimize_window();
     }
 }
 
@@ -1304,6 +1318,7 @@ impl Workspace {
                         this.leave_all(cx);
                     }
                 }
+                HubEvent::Close => this.stop_and_close(window, cx),
             }),
             cx.observe_in(&hub, window, |this, _, window, cx| this.follow(window, cx)),
             cx.subscribe_in(&desk, window, |this, _, event, window, cx| match event {
@@ -1375,6 +1390,7 @@ impl Workspace {
                         this.quit(window, cx);
                         return;
                     }
+                    NotifierEvent::StopAndClose => return this.stop_and_close(window, cx),
                 };
                 let elsewhere = open.as_ref().and_then(|open| this.elsewhere(open, cx));
                 if elsewhere.is_none() {
@@ -1390,6 +1406,9 @@ impl Workspace {
             }),
             cx.observe_window_activation(window, |this, window, cx| this.woke(window, cx)),
             cx.observe_window_visibility(window, |this, _, window, cx| {
+                if window.is_visible() {
+                    this.opened_again(window, cx);
+                }
                 this.watch_agents(window, cx);
                 this.settle(window, cx);
             }),
@@ -2934,11 +2953,12 @@ impl Workspace {
     }
 
     fn leave_all(&mut self, cx: &mut Context<Self>) {
+        let is_out_of_sight = self.hub.read(cx).restarting.closes;
         let screens = self.hub.update(cx, |hub, _| {
             hub.without_tab.clear();
             hub.screens.all().to_vec()
         });
-        for screen in &screens {
+        for screen in screens.iter().filter(|_| !is_out_of_sight) {
             screen.update(cx, |this, window, cx| this.keep_place(window, cx));
         }
         let hub = self.hub.clone();
@@ -2955,17 +2975,122 @@ impl Workspace {
             return self.leave_window(window, cx);
         }
         if hub.settings.keep_running && hub.on("beacon") {
-            if let Some(tab) = hub.on_call(None, cx) {
-                tab.update(cx, |tab, cx| tab.hang_up(cx));
-            }
-            if let Some(frame) = Frame::of(window) {
-                cx.spawn(async move |_, _| frame.hide()).detach();
-            }
+            self.end_call(cx);
+            step_aside(true, window, cx);
             return false;
         }
         let leaves = self.nothing_is_lost(false, window, cx);
         self.hub.update(cx, |hub, _| hub.screens.leaving |= leaves);
         leaves
+    }
+
+    fn end_call(&self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.hub.read(cx).on_call(None, cx) {
+            tab.update(cx, |tab, cx| tab.hang_up(cx));
+        }
+    }
+
+    fn other_screens(&self, cx: &App) -> Vec<windows::Screen> {
+        let screens = &self.hub.read(cx).screens;
+        screens.beside(self.window).cloned().collect()
+    }
+
+    fn keep_running(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_call(cx);
+        self.hub.update(cx, |hub, cx| hub.close_when_idle(cx));
+        let hides = self
+            .notifier
+            .update(cx, |notifier, cx| notifier.waits_in_tray(cx));
+        for other in self.other_screens(cx) {
+            other.update(cx, move |other, window, cx| {
+                other.keep_place(window, cx);
+                step_aside(hides, window, cx);
+            });
+        }
+        cx.defer_in(window, move |this, window, cx| {
+            this.keep_place(window, cx);
+            step_aside(hides, window, cx);
+        });
+    }
+
+    fn opened_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).restarting.closes {
+            return;
+        }
+        self.hub.update(cx, |hub, cx| hub.stop_waiting(cx));
+        let others = self.other_screens(cx);
+        for other in &others {
+            other.update(cx, |_, window, cx| bring_forward(window, cx));
+        }
+        if !others.is_empty() {
+            cx.defer_in(window, |_, window, cx| bring_forward(window, cx));
+        }
+    }
+
+    fn stop_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lost(cx).is_some() {
+            bring_forward(window, cx);
+            return self.quit(window, cx);
+        }
+        RESTART.store(false, Ordering::Relaxed);
+        self.leave_all(cx);
+    }
+
+    fn at_work(&self, cx: &App) -> Restarting {
+        let beside = self.other_screens(cx).into_iter();
+        let beside = beside.filter_map(|other| other.workspace.upgrade());
+        let tabs = beside
+            .flat_map(|other| other.read(cx).sessions().collect::<Vec<_>>())
+            .chain(self.sessions())
+            .chain(self.hub.read(cx).without_tab.values().cloned());
+        Restarting::closing(&tabs.collect::<Vec<_>>(), cx)
+    }
+
+    fn lost(&self, cx: &mut Context<Self>) -> Option<String> {
+        let mut risks = self.risks(cx);
+        risks.twice = self.open_twice(true, cx);
+        for other in self.other_screens(cx) {
+            if let Some(other) = other.workspace.upgrade() {
+                risks = risks.and(other.update(cx, |other, cx| other.risks(cx)));
+            }
+        }
+        risks.busy = 0;
+        let is_updating = self.hub.read(cx).update.is_installing();
+        let updating = is_updating.then(|| "An update is being put in place.".to_owned());
+        let lost = risks.reason().into_iter().chain(updating);
+        let lost = lost.collect::<Vec<_>>().join(" ");
+        (!lost.is_empty()).then_some(lost)
+    }
+
+    fn says_unsaved(&self, cx: &App) -> Option<String> {
+        let others = self.other_screens(cx).into_iter();
+        let others = others.filter_map(|other| other.workspace.upgrade());
+        let files = others
+            .flat_map(|other| other.read(cx).unsaved_files(cx).collect::<Vec<_>>())
+            .chain(self.unsaved_files(cx))
+            .map(|file| file.read(cx).path.clone())
+            .collect::<BTreeSet<_>>();
+        let verb = if files.len() == 1 { "has" } else { "have" };
+        let count = plural(files.len(), "file");
+        (!files.is_empty())
+            .then(|| format!("{count} {verb} unsaved edits, so Lattice won't close by itself."))
+    }
+
+    fn why_not(&self, restart: bool, cx: &mut Context<Self>) -> (bool, String) {
+        let lost = self.lost(cx);
+        let hub = self.hub.read(cx);
+        let (still, call, unsaved) = if restart {
+            (hub.restarting.stops(), None, None)
+        } else {
+            let still = self.at_work(cx).still();
+            let call = hub.on_call(None, cx);
+            let call = call.map(|_| "Your call will end.".to_owned());
+            let unsaved = still.as_ref().and_then(|_| self.says_unsaved(cx));
+            (still, call, unsaved)
+        };
+        let is_at_work = still.is_some();
+        let reason = [still, call, unsaved, lost].into_iter().flatten();
+        (is_at_work, reason.collect::<Vec<_>>().join(" "))
     }
 
     fn nothing_is_lost(
@@ -2975,50 +3100,40 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         RESTART.store(restart, Ordering::Relaxed);
-        let hub = self.hub.read(cx);
-        let updating = hub.update.is_installing();
-        let others = hub.screens.beside(self.window).cloned().collect::<Vec<_>>();
-        let alone = hub.without_tab.values();
-        let alone = alone
-            .filter(|view| view.read(cx).closing_stops(cx).is_some())
-            .count();
-        let mut risks = self.risks(cx);
-        risks.busy += alone;
-        risks.twice = self.open_twice(true, cx);
-        for other in others {
-            if let Some(other) = other.workspace.upgrade() {
-                risks = risks.and(other.update(cx, |other, cx| other.risks(cx)));
-            }
-        }
-        if restart {
-            risks.busy = 0;
-        }
-        let reason = [
-            self.hub.read(cx).restarting.stops().filter(|_| restart),
-            risks.reason(),
-            updating.then(|| "An update is being put in place.".to_owned()),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
+        let (is_at_work, reason) = self.why_not(restart, cx);
         if self.leaving || reason.is_empty() {
             return true;
         }
-        let leave = |this: &mut Self, cx: &mut Context<Self>| {
+        if !window.is_visible() {
+            bring_forward(window, cx);
+        }
+        let leave = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             this.leaving = true;
             this.leave_all(cx);
         };
         if restart {
-            restarting::ask(self.hub.clone(), reason, leave, window, cx);
-        } else {
-            self.confirm(
-                ("Close Lattice?", "Close it"),
+            let when_idle = |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                this.hub.update(cx, |hub, cx| hub.restart_when_idle(cx));
+            };
+            restarting::ask(
+                "Restart now?",
                 reason,
-                move |this, _, cx| leave(this, cx),
+                ("Restart now", Rc::new(leave)),
+                ("Restart when idle", Rc::new(when_idle)),
                 window,
                 cx,
             );
+        } else if is_at_work {
+            restarting::ask(
+                "Close Lattice?",
+                reason,
+                ("Stop and close", Rc::new(leave)),
+                ("Keep running", Rc::new(Self::keep_running)),
+                window,
+                cx,
+            );
+        } else {
+            self.confirm(("Close Lattice?", "Close it"), reason, leave, window, cx);
         }
         false
     }
@@ -3026,6 +3141,9 @@ impl Workspace {
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for id in self.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>() {
             self.look_at(id, cx);
+        }
+        if self.hub.read(cx).restarting.closes {
+            self.retitle(window, cx);
         }
         let live = &self.hub.read(cx).live;
         let asked = live.requests.len();
@@ -3074,6 +3192,7 @@ impl Workspace {
         self.keep_place(window, cx);
         let awake = window.is_window_active();
         if awake {
+            self.opened_again(window, cx);
             wsl::nudge();
         } else if crossing::began_in(self.window.window_id(), cx) {
             crossing::stop(window, cx);
@@ -3601,7 +3720,19 @@ impl Workspace {
         }
     }
 
+    fn retitle(&mut self, window: &mut Window, cx: &App) {
+        let title = self.window_title(cx);
+        if self.titled != title {
+            window.set_window_title(&title);
+            self.titled = title;
+        }
+    }
+
     fn window_title(&self, cx: &App) -> String {
+        let restarting = &self.hub.read(cx).restarting;
+        if let Some(says) = restarting.says().filter(|_| restarting.closes) {
+            return format!("{says} - {TITLE}");
+        }
         let space = self.spaces[self.shown].name();
         let calling = match self.count(Activity::NeedsYou, cx) {
             0 => String::new(),
@@ -4025,13 +4156,7 @@ impl Render for Workspace {
                 cx.defer_in(window, Self::rearranged);
             }
         }
-        cx.defer_in(window, |this, window, cx| {
-            let title = this.window_title(cx);
-            if this.titled != title {
-                window.set_window_title(&title);
-                this.titled = title;
-            }
-        });
+        cx.defer_in(window, |this, window, cx| this.retitle(window, cx));
         self.suit_window(window, cx);
         self.offer_places(window, cx);
         let switcher = self.has_switcher(cx).then(|| self.switcher_row(window, cx));

@@ -74,3 +74,7 @@ token that changes at every start. See [Connecting another program](connection.m
 
 Lattice is one process written in Rust and drawn on the GPU with [GPUI](https://www.gpui.rs). Animations stop while the
 window is minimised.
+
+Agents and commands started in Lattice are its child processes and end with it, except Claude Code's background sessions.
+That is why Lattice asks before it closes while they work, and can
+[stay in the tray until they are done](install.md#close).

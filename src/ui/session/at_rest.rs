@@ -10,6 +10,8 @@ pub enum Holds {
     Tasks(usize),
     Wakes,
     Command,
+    Downloads(usize),
+    Unsaved,
     You,
 }
 

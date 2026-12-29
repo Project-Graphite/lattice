@@ -26,6 +26,7 @@ const TOLD: u32 = WM_APP + 2;
 pub struct Tray {
     window: isize,
     told: Arc<Mutex<Told>>,
+    pub is_shown: bool,
 }
 
 struct Shown {
@@ -48,8 +49,23 @@ impl Tray {
             .name("tray".to_owned())
             .spawn(move || run(outbox, shown, &ready))
             .ok()?;
-        let window = made.recv().ok()?;
-        Some((Self { window, told }, chosen))
+        let (window, is_shown) = made.recv().ok()?;
+        let tray = Self {
+            window,
+            told,
+            is_shown,
+        };
+        Some((tray, chosen))
+    }
+
+    #[cfg(test)]
+    pub fn made_up() -> Option<(Self, Mailbox<Chosen>)> {
+        let tray = Self {
+            window: 0,
+            told: Arc::default(),
+            is_shown: true,
+        };
+        Some((tray, Mailbox::new()))
     }
 
     pub fn tell(&self, told: Told) {
@@ -67,7 +83,11 @@ impl Drop for Tray {
     }
 }
 
-fn run(chosen: Mailbox<Chosen>, told: Arc<Mutex<Told>>, ready: &std::sync::mpsc::Sender<isize>) {
+fn run(
+    chosen: Mailbox<Chosen>,
+    told: Arc<Mutex<Told>>,
+    ready: &std::sync::mpsc::Sender<(isize, bool)>,
+) {
     unsafe {
         let program = GetModuleHandleW(std::ptr::null());
         let class = WNDCLASSW {
@@ -99,8 +119,8 @@ fn run(chosen: Mailbox<Chosen>, told: Arc<Mutex<Told>>, ready: &std::sync::mpsc:
         if window.is_null() {
             return;
         }
-        Shell_NotifyIconW(NIM_ADD, &icon(window));
-        if ready.send(window as isize).is_err() {
+        let is_shown = Shell_NotifyIconW(NIM_ADD, &icon(window)) != 0;
+        if ready.send((window as isize, is_shown)).is_err() {
             DestroyWindow(window);
         }
         let mut message = std::mem::zeroed();

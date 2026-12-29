@@ -14,6 +14,7 @@
 - **Terminals come back empty.** Each one opens again in its folder. Lattice never runs your command a second time.
 - **Background sessions.** Run a Claude Code session in the background, in its own worktree if you like. It continues after you close its tab or Lattice.
 - **Close a tab without stopping the agent.** Lattice asks whether an agent at work should stop or continue. The list then says **Runs without a tab**.
+- **Close Lattice while something works.** Lattice names what still runs and asks once. **Keep running** hides it in the system tray, where it says what it is waiting for and closes by itself when nothing is left. **Stop and close** ends everything at once. An agent that needs an answer keeps Lattice open and notifies you, and a file with unsaved edits keeps it open too. Open Lattice again to end the wait. On Linux, and without a tray, the window is minimised instead and its title says what it is waiting for. [What keeps it open](install.md#close).
 - **Idle sessions sleep.** After an hour, an idle Claude Code session stops its process to free memory. Its tab stays open, and clicking, typing or sending a message wakes it. Sessions with active work, background work or an unsent message stay awake.
 - **What each agent is doing.** Every session says what it is doing or waiting for, with the time: `Thinking`, ``Running `cargo test` ``, `Waiting for 3 agents`, ``Allow `git push`? `` or `Finished`. The words and marks are the same in tabs, the session list, conversations and the floating pill.
 
@@ -151,7 +152,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - **Its panel** groups your sessions, answers requests, and opens a session with its plan, steps and a box for the next prompt. Type to filter, or use [its keys](shortcuts.md#floating-pill). Snooze one session or all of them, and hide what you are done with.
 - **Compact** makes the pill as small as it gets, with one line for each session in the panel. Right-click the pill to switch.
 - **Notifications** use [the shared Graphite cards](https://github.com/Project-Graphite/modules/tree/main/notifications) on Windows and your desktop's own on Linux. Drag a card to choose where they appear.
-- **Alerts after closing Lattice.** Turn on **When Lattice is closed** under **Settings > Alerts**. The menu of the tray icon can then snooze and acknowledge, and on Windows, pointing at the icon shows how many need you.
+- **Alerts after closing Lattice.** Turn on **When Lattice is closed** under **Settings > Alerts**. The menu of the tray icon can then snooze and acknowledge, and on Windows, pointing at the icon shows how many need you. If you only want to wait for the agents that work now, choose **Keep running** when you close Lattice.
 - **Codex and Antigravity** show their progress here and ask their questions in their own terminal or conversation.
 
 ## Usage and setup
