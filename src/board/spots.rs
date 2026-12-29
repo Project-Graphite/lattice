@@ -39,11 +39,28 @@ pub struct Fold {
     pub seen: Vec<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct OnBoard {
     pub title: String,
     pub spot: Spot,
     pub is_gone: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Went {
+    Unsent,
+    Sent,
+    Answered,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Comment {
+    pub at_ms: u64,
+    pub on: OnBoard,
+    pub quote: String,
+    pub words: String,
+    pub went: Went,
 }
 
 #[derive(Clone, Copy)]
@@ -109,6 +126,10 @@ impl Spot {
         }
     }
 
+    pub fn name_in_a_tag(&self) -> String {
+        self.label().replace(['"', '<', '>'], "'")
+    }
+
     fn told(&self) -> String {
         let name = &self.name;
         let which = match self.nth {
@@ -163,6 +184,12 @@ impl OnBoard {
             self.spot = spot;
             self.title.clone_from(&board.title);
         }
+    }
+}
+
+impl Comment {
+    pub fn helps(&self) -> bool {
+        self.went == Went::Unsent || !self.on.is_gone
     }
 }
 
@@ -455,7 +482,7 @@ impl Kept {
         std::mem::take(&mut self.folds)
     }
 
-    pub fn carried(&self, board: &Board) -> (Vec<Fold>, Vec<Spot>) {
+    pub fn carried(&self, board: &Board) -> (Vec<Fold>, Vec<Spot>, Vec<Comment>) {
         let moves = Moves::between(&self.board, board);
         let folds = self.folds.iter().filter_map(|fold| {
             Some(Fold {
@@ -464,7 +491,12 @@ impl Kept {
             })
         });
         let opened = self.opened.iter().filter_map(|spot| moves.moved(spot));
-        (folds.collect(), opened.collect())
+        let mut comments = self.comments.clone();
+        for comment in &mut comments {
+            comment.on.follow(Some(&moves), Some(board));
+        }
+        comments.retain(Comment::helps);
+        (folds.collect(), opened.collect(), comments)
     }
 }
 
@@ -485,6 +517,7 @@ mod tests {
             has_news: false,
             folds: Vec::new(),
             opened: Vec::new(),
+            comments: Vec::new(),
         }
     }
 
@@ -512,7 +545,7 @@ mod tests {
         let mut kept = kept(before);
         kept.turn(spot);
         assert_eq!(kept.folds.len(), 1);
-        let (folds, _) = kept.carried(&board(after));
+        let (folds, ..) = kept.carried(&board(after));
         folds.into_iter().map(|fold| fold.spot).collect()
     }
 

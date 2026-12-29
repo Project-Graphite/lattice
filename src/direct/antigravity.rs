@@ -936,6 +936,7 @@ impl Protocol for Antigravity {
             | Command::Seen { .. }
             | Command::SetUpSandbox { .. }
             | Command::Look
+            | Command::Comment { .. }
             | Command::Front(_)
             | Command::FrontForForms(_)
             | Command::Unsaved(_)

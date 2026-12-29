@@ -66,14 +66,18 @@ impl SessionTab {
             self._coming_up = None;
         }
         if let Some((message, _)) = next {
-            match type_into(&terminal, &message, cx) {
-                Ok(()) => {
-                    self.show_said(&message);
-                    self.show_what_opens(&message.text, window, cx);
-                }
-                Err(problem) => {
-                    self.put_in_box(vec![message], window, cx);
-                    self.hub.fail(problem, cx);
+            if message.is_comment() {
+                self.queue_comment(message, cx);
+            } else {
+                match type_into(&terminal, &message, cx) {
+                    Ok(()) => {
+                        self.show_said(&message);
+                        self.show_what_opens(&message.text, window, cx);
+                    }
+                    Err(problem) => {
+                        self.put_in_box(vec![message], window, cx);
+                        self.hub.fail(problem, cx);
+                    }
                 }
             }
         }

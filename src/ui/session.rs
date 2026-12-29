@@ -7,7 +7,7 @@ use super::list::counted_problems;
 use super::motion::Arrivals;
 use super::naming::Naming;
 use super::parts::{HubExt, Pressed, after, button, dispatches, follow_size};
-use super::remarks::{Remark, Remarks};
+use super::remarks::Remarks;
 use super::requests::{RequestCard, press, sync};
 use super::saying::Message;
 use super::scripts::{Ending, Run, lasted};
@@ -172,7 +172,6 @@ pub struct SessionTab {
     reported: usize,
     composer: Entity<Composer>,
     sending: bool,
-    held_notes: Vec<Entity<Remark>>,
     remarks: Remarks,
     details: Option<Entity<SessionDetails>>,
     board: Option<Entity<BoardView>>,
@@ -227,7 +226,6 @@ impl SessionTab {
             _composer: writing,
             composer,
             sending: false,
-            held_notes: Vec::new(),
             remarks: Remarks::default(),
             details: None,
             board: None,
@@ -325,7 +323,7 @@ impl SessionTab {
 
     pub fn settle_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window = window.window_handle();
-        self.finish_note(cx);
+        self.finish_comment(cx);
         let notes = self
             .composer
             .update(cx, |composer, _| composer.take_remarks());
@@ -370,6 +368,7 @@ impl SessionTab {
         match event {
             HubEvent::Typed(id, message) if self.id.as_ref() == Some(id) => {
                 self.show_said(message);
+                self.comments_went(message, cx);
                 cx.notify();
             }
             HubEvent::Deliver(id, message) if self.id.as_ref() == Some(id) => {
@@ -1055,23 +1054,25 @@ impl SessionTab {
                 cx,
             );
             self.show_keys(cx);
-            if self.is_watched() {
+            if self.is_watched(cx) {
                 self.read(cx);
                 self.count_answers(cx);
             }
             self.keep_up(cx);
             self.tick(cx);
         }
+        self.find_answers(cx);
         self.look_at_place(cx);
         cx.notify();
     }
 
-    fn keep_working(&mut self, cx: &App) {
+    fn keep_working(&mut self, cx: &mut Context<Self>) {
         let is_working = self.works(cx);
         if self.is_working != is_working {
             self.is_working = is_working;
             if is_working {
                 self.place.turn_began();
+                self.drop_old_comments(cx);
             }
             self.rested = (!is_working).then(Instant::now);
             self.arrange();
@@ -1122,7 +1123,7 @@ impl SessionTab {
 
     fn keep_up(&mut self, cx: &mut Context<Self>) {
         let here = self.is_running(cx) || self.activity(cx).is_some();
-        let is_quiet = (!self.is_watched() || self.is_out_of_sight)
+        let is_quiet = (!self.is_watched(cx) || self.is_out_of_sight)
             && self.awaits.is_none()
             && !self.is_unnamed();
         if !self.shown || !here || is_quiet {
@@ -1179,7 +1180,7 @@ impl SessionTab {
                 None => indexer.refresh(),
             }
         }
-        if self.is_watched() {
+        if self.is_watched(cx) {
             self.look_at_work(cx);
             if self._reading.is_none() {
                 self.read_again(cx);
@@ -1303,6 +1304,7 @@ impl SessionTab {
                     Ok(read) if same => this.read_to = Some((path, read.read_to)),
                     read => this.take(read, path),
                 }
+                this.find_answers(cx);
                 this.land(cx);
                 if std::mem::take(&mut this.direct.is_stale) {
                     this.read_again(cx);

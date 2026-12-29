@@ -23,7 +23,7 @@ pub enum At {
         of: Option<String>,
     },
     Plan,
-    Board(OnBoard),
+    Board(OnBoard, u64),
 }
 
 pub struct Remark {
@@ -64,7 +64,7 @@ impl Remark {
         match &self.at {
             At::Lines { path, lines, .. } => format!("{}:{}", files::name(path), numbers(*lines)),
             At::Plan => "The plan".to_owned(),
-            At::Board(on) => on.spot.label(),
+            At::Board(on, _) => on.spot.label(),
         }
     }
 
@@ -79,10 +79,10 @@ impl Remark {
             }
             At::Plan if self.quote.is_empty() => return "On the whole plan:\n".to_owned(),
             At::Plan => "On this part of the plan:".to_owned(),
-            At::Board(on) if self.quote.is_empty() || !on.needs_quote() => {
+            At::Board(on, _) if self.quote.is_empty() || !on.needs_quote() => {
                 return format!("{}\n", on.told());
             }
-            At::Board(on) => on.told(),
+            At::Board(on, _) => on.told(),
         };
         format!("{place}\n{}", quoted(&self.quote))
     }
@@ -105,12 +105,15 @@ impl Remark {
     }
 }
 
-pub struct Finished;
+pub struct Finished {
+    keeps: bool,
+}
 
 pub struct RemarkBox {
     remark: Entity<Remark>,
     input: Entity<TextareaState>,
     is_new: bool,
+    is_sent: bool,
     _pressed: Subscription,
 }
 
@@ -119,18 +122,23 @@ impl EventEmitter<Finished> for RemarkBox {}
 impl RemarkBox {
     fn new(remark: Entity<Remark>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let words = remark.read(cx).words.clone();
-        let is_new = words.is_empty();
+        let is_sent = matches!(remark.read(cx).at, At::Board(..));
+        let is_new = is_sent || words.is_empty();
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 10)
                 .submit_on_enter(true)
-                .placeholder("Say what should change here")
+                .placeholder(match is_sent {
+                    true => "Write a comment",
+                    false => "Say what should change here",
+                })
                 .default_value(words)
         });
         input.update(cx, |input, cx| input.focus(window, cx));
         Self {
             remark,
             is_new,
+            is_sent,
             _pressed: cx.subscribe(&input, |this, _, event, cx| {
                 if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
                     this.finish(cx);
@@ -161,7 +169,11 @@ impl RemarkBox {
 
     fn finish(&mut self, cx: &mut Context<Self>) {
         self.keep(cx);
-        cx.emit(Finished);
+        cx.emit(Finished { keeps: true });
+    }
+
+    fn leave(cx: &mut Context<Self>) {
+        cx.emit(Finished { keeps: false });
     }
 }
 
@@ -177,7 +189,7 @@ impl Render for RemarkBox {
             .bg(ink.surface)
             .capture_action(cx.listener(|_, _: &Escape, _, cx| {
                 cx.stop_propagation();
-                cx.emit(Finished);
+                Self::leave(cx);
             }))
             .child(
                 Textarea::new(&self.input)
@@ -196,19 +208,23 @@ impl Render for RemarkBox {
                         this.child(small_button("remove-remark", "Remove").ghost().on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.remark.update(cx, Remark::drop_it);
-                                cx.emit(Finished);
+                                Self::leave(cx);
                             }),
                         ))
                     })
                     .child(
                         small_button("leave-remark", "Cancel")
                             .ghost()
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Finished))),
+                            .on_click(cx.listener(|_, _, _, cx| Self::leave(cx))),
                     )
                     .child(
                         small_button(
                             "write-remark",
-                            if self.is_new { "Add note" } else { "Save" },
+                            match self.is_new {
+                                _ if self.is_sent => "Send",
+                                true => "Add note",
+                                false => "Save",
+                            },
                         )
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| this.finish(cx))),
@@ -249,10 +265,13 @@ impl Remarks {
 pub trait Remarking: Sized + 'static {
     fn remarks(&mut self) -> &mut Remarks;
     fn collect(&mut self, remark: Entity<Remark>, cx: &mut Context<Self>);
+    fn leave(&mut self, remark: Entity<Remark>, cx: &mut Context<Self>) {
+        self.collect(remark, cx);
+    }
     fn come_back(&mut self, _: &mut Window, _: &mut Context<Self>) {}
 }
 
-fn settle<V: Remarking>(this: &mut V, made: &Entity<RemarkBox>, cx: &mut Context<V>) {
+fn settle<V: Remarking>(this: &mut V, made: &Entity<RemarkBox>, keeps: bool, cx: &mut Context<V>) {
     let (remark, is_new) = (made.read(cx).remark.clone(), made.read(cx).is_new);
     if is_new && !remark.read(cx).words.is_empty() {
         let changed = cx.observe(&remark, |_, _, cx| cx.notify());
@@ -264,14 +283,17 @@ fn settle<V: Remarking>(this: &mut V, made: &Entity<RemarkBox>, cx: &mut Context
         let written = &mut this.remarks().written;
         written.retain(|(known, _)| *known != remark.downgrade());
         written.push((remark.downgrade(), [changed, gone]));
-        this.collect(remark, cx);
+        match keeps {
+            true => this.collect(remark, cx),
+            false => this.leave(remark, cx),
+        }
     }
 }
 
 pub fn finish<V: Remarking>(this: &mut V, cx: &mut Context<V>) -> Option<FocusHandle> {
     let (open, _) = this.remarks().writing.take()?;
     open.update(cx, RemarkBox::keep);
-    settle(this, &open, cx);
+    settle(this, &open, false, cx);
     cx.notify();
     Some(open.read(cx).input.focus_handle(cx))
 }
@@ -284,12 +306,16 @@ pub fn write<V: Remarking>(
 ) {
     finish(this, cx);
     let made = cx.new(|cx| RemarkBox::new(remark, window, cx));
-    let heard = cx.subscribe_in(&made, window, |this, made, _: &Finished, window, cx| {
-        this.remarks().writing = None;
-        settle(this, made, cx);
-        this.come_back(window, cx);
-        cx.notify();
-    });
+    let heard = cx.subscribe_in(
+        &made,
+        window,
+        |this, made, finished: &Finished, window, cx| {
+            this.remarks().writing = None;
+            settle(this, made, finished.keeps, cx);
+            this.come_back(window, cx);
+            cx.notify();
+        },
+    );
     this.remarks().writing = Some((made, heard));
     cx.notify();
 }

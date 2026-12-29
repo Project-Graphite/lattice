@@ -24,8 +24,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod commenting;
 mod copying;
-mod noting;
 mod reaching;
 
 const WIDTH: f32 = 340.;
@@ -58,7 +58,7 @@ pub struct BoardView {
     notes: HashMap<Spot, (Entity<TextViewState>, Subscription)>,
     heights: Rc<RefCell<HashMap<Spot, Pixels>>>,
     places: Rc<RefCell<HashMap<Spot, Bounds<Pixels>>>>,
-    noted: noting::Noted,
+    commented: commenting::Commented,
     chosen: Option<Spot>,
     focus: FocusHandle,
     pictures: HashMap<String, (Look, Option<Arc<Drawn>>)>,
@@ -89,7 +89,7 @@ impl BoardView {
             notes: HashMap::new(),
             heights: Rc::default(),
             places: Rc::default(),
-            noted: noting::Noted::default(),
+            commented: commenting::Commented::default(),
             chosen: None,
             focus: cx.focus_handle(),
             pictures: HashMap::new(),
@@ -331,9 +331,9 @@ impl BoardView {
             )
             .children(self.note(spot, cx))
             .children(
-                self.notes_on(spot, cx)
+                self.comments_on(spot, cx)
                     .into_iter()
-                    .map(|note| note.mt_1().mb(px(2.))),
+                    .map(|comment| comment.mt_1().mb(px(2.))),
             )
     }
 
@@ -357,11 +357,11 @@ impl BoardView {
     ) -> Stateful<Div> {
         let ink = ink(cx);
         let is_chosen = self.chosen.as_ref() == Some(spot) && self.focus.is_focused(window);
-        let is_written = self.noted.writes_on(spot);
+        let is_written = self.commented.writes_on(spot);
         let line = BoxShadow::new(px(0.), px(0.), ink.text)
             .spread_radius(px(1.5))
             .inset();
-        let (noted, asked) = (spot.clone(), spot.clone());
+        let (commented, asked) = (spot.clone(), spot.clone());
         let is_anchor = self.anchor().as_ref() == Some(spot);
         let (places, scroll, view) = (self.places.clone(), self.scroll.clone(), cx.weak_entity());
         let placed = spot.clone();
@@ -371,7 +371,7 @@ impl BoardView {
             .group("spot")
             .when(is_chosen || is_written, |this| this.shadow(vec![line]))
             .on_action(cx.listener(move |this, _: &WriteNote, window, cx| {
-                this.note_on(&noted, window, cx);
+                this.comment_on(&commented, window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -389,7 +389,7 @@ impl BoardView {
                     });
                 }
             })
-            .child(self.note_button(spot, cx))
+            .child(self.comment_button(spot, cx))
     }
 
     fn cards(&self, section: &Section, window: &Window, cx: &Context<Self>) -> Div {
@@ -529,7 +529,7 @@ impl BoardView {
         let fold = self.kept.fold_of(spot);
         let marks = section.marks();
         let has_news = fold.is_some_and(|fold| fold.seen != marks);
-        let notes = fold.map_or(0, |_| self.noted.within(spot));
+        let comments = fold.map_or(0, |_| self.commented.within(spot));
         let columns = &self.kept.board.parts[section.part].columns;
         let mut cards = columns.iter().flat_map(|column| &column.cards);
         let has_states =
@@ -543,7 +543,7 @@ impl BoardView {
             Some(spot.title()),
             count.map(|count| count.to_string()),
             has_news.then(|| "changed".to_owned()),
-            (notes > 0).then(|| plural(notes, "note")),
+            (comments > 0).then(|| plural(comments, "comment")),
         ];
         let told = told.into_iter().flatten().collect::<Vec<_>>().join(", ");
         let marks_beside = [
@@ -560,7 +560,7 @@ impl BoardView {
                     .bg(ink.mark)
                     .into_any_element()
             }),
-            (notes > 0).then(|| {
+            (comments > 0).then(|| {
                 icon(IconName::MessageSquareText, 12.)
                     .text_color(ink.muted)
                     .into_any_element()
@@ -650,7 +650,7 @@ impl BoardView {
                 }),
             )
             .children(head.then(|| self.head(section, window, cx)))
-            .children(self.notes_on(spot, cx))
+            .children(self.comments_on(spot, cx))
             .children(body)
             .children(glows.flatten())
     }
@@ -676,7 +676,9 @@ impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.draw_next(cx);
         let tab = self.tab.upgrade();
-        self.noted = tab.map(|tab| tab.read(cx).noted(cx)).unwrap_or_default();
+        self.commented = tab
+            .map(|tab| tab.read(cx).commented(&self.kept.comments, cx))
+            .unwrap_or_default();
         let Kept {
             board, changed_ms, ..
         } = &self.kept;
@@ -696,7 +698,7 @@ impl Render for BoardView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::pressed))
             .on_action(cx.listener(|this, _: &WriteNote, window, cx| {
-                this.note_here(window, cx);
+                this.comment_here(window, cx);
             }))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.chosen = None))
             .on_mouse_down(
@@ -750,7 +752,7 @@ impl Render for BoardView {
                             ),
                     )
                     .child(scroll_bar(&self.scroll, cx))
-                    .children(self.note_box()),
+                    .children(self.comment_box(cx)),
             )
     }
 }
@@ -759,14 +761,14 @@ impl SessionTab {
     fn show_board(&mut self, kept: Option<Kept>, cx: &mut Context<Self>) {
         let tab = cx.weak_entity();
         let old = self.board.as_ref();
-        let old = old.map(|board| board.read(cx).kept.board.clone());
+        let old = old.map(|board| board.read(cx).kept.clone());
         match (&self.board, kept) {
             (Some(board), Some(kept)) => board.update(cx, |board, cx| board.take(kept, cx)),
             (_, kept) => {
                 self.board = kept.map(|kept| cx.new(|cx| BoardView::new(tab, kept, cx)));
             }
         }
-        self.follow_notes(old.as_ref(), cx);
+        self.follow_comments(old.as_ref(), cx);
         cx.notify();
     }
 
@@ -813,21 +815,14 @@ impl SessionTab {
     }
 
     pub(super) fn turn_board(&mut self, cx: &mut Context<Self>) {
-        let (Some(board), Some(session)) = (&self.board, &self.id) else {
-            return;
-        };
-        let data = self.hub.read(cx).paths.data.clone();
-        let kept = board.update(cx, |board, cx| {
-            board.kept.is_closed = !board.kept.is_closed;
-            board.kept.has_news = false;
-            cx.notify();
-            board.kept.keep(&data, session)
-        });
-        if let Err(problem) = kept {
-            self.hub.fail(format!("Couldn't save board: {problem}"), cx);
-        }
-        self.finish_note(cx);
-        cx.notify();
+        self.change_board(
+            |kept| {
+                kept.is_closed = !kept.is_closed;
+                kept.has_news = false;
+            },
+            cx,
+        );
+        self.finish_comment(cx);
     }
 
     pub(super) fn board_button(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -991,17 +986,22 @@ impl SessionTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::Went;
     use crate::direct::Event;
+    use crate::live::Activity;
     use crate::mailbox::locked;
-    use crate::ui::remarks::{At, Remark};
+    use crate::terminal::Terminal;
+    use crate::ui::saying::tests::{echoing, live};
     use crate::ui::session::SessionEvent;
     use crate::ui::session::link::tests::Wire;
+    use crate::ui::session::sleep::tests::show_a_prompt;
     use crate::ui::session::tests::Told;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use serde_json::json;
     use std::prelude::v1::test;
+    use std::time::Duration;
 
-    fn asks(wire: &Wire, told: &mut Told, said: Value) -> String {
+    pub fn asks(wire: &Wire, told: &mut Told, said: Value) -> String {
         locked(&wire.commands).clear();
         let mut said = said;
         said["session"] = json!("gate");
@@ -1018,7 +1018,7 @@ mod tests {
         seen.expect("it was not answered")
     }
 
-    fn shown(plums: &str) -> Value {
+    pub fn shown(plums: &str) -> Value {
         json!({"action": "show", "title": "Harvest", "parts": [
             {"text": "Two trees are left, see [the plan](plan.md)"},
             {"columns": [
@@ -1027,6 +1027,11 @@ mod tests {
             ]},
             {"timeline": [{"when": "Monday", "text": "Sort"}, {"text": "Sell", "state": "done"}]},
         ]})
+    }
+
+    pub fn without_plums() -> Value {
+        let pears = json!({"name": "Picked", "cards": [{"text": "Pears"}]});
+        json!({"action": "show", "title": "Harvest", "parts": [{"columns": [pears]}]})
     }
 
     fn stands(tab: &Entity<SessionTab>, told: &mut Told) -> Option<(bool, bool)> {
@@ -1310,16 +1315,14 @@ mod tests {
         told.end();
     }
 
-    fn waiting(tab: &Entity<SessionTab>, told: &mut Told) -> Vec<(String, String, bool)> {
+    fn commented(tab: &Entity<SessionTab>, told: &mut Told) -> Vec<(String, String, Went, bool)> {
         tab.read_with(told.cx, |tab, cx| {
-            let written = tab.remarks.written().map(|remark| {
-                let remark = remark.read(cx);
-                let At::Board(on) = &remark.at else {
-                    panic!("it is on something else");
-                };
-                (on.spot.label(), remark.words.clone(), on.is_gone)
+            let comments = &tab.board.as_ref().unwrap().read(cx).kept.comments;
+            let known = comments.iter().map(|comment| {
+                let (on, words) = (&comment.on, comment.words.clone());
+                (on.spot.label(), words, comment.went, on.is_gone)
             });
-            written.collect()
+            known.collect()
         })
     }
 
@@ -1327,7 +1330,7 @@ mod tests {
         tab.read_with(told.cx, |tab, cx| tab.message(cx).shown())
     }
 
-    fn notes(wire: &Wire, card: &str, keys: &str, told: &mut Told) {
+    pub fn comment(wire: &Wire, card: &str, keys: &str, told: &mut Told) {
         let board = board_of(&wire.tab, told);
         told.cx.update(|window, cx| {
             wire.tab.update(cx, |tab, cx| tab.focus(window, cx));
@@ -1359,98 +1362,102 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_note_on_a_card_waits_there_and_goes_with_your_message(cx: &mut TestAppContext) {
-        let mut told = Told::new("board-notes", cx);
+    fn a_comment_on_a_card_is_sent_from_there_and_stays_on_it(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-comments", cx);
         let wire = Wire::new(&mut told, None);
         wire.say(&mut told, [Event::Ready]);
         asks(&wire, &mut told, shown("waiting"));
-        notes(&wire, "Plums", "r i p e enter", &mut told);
-        let note = |gone: bool| ("Plums".to_owned(), "ripe".to_owned(), gone);
-        assert_eq!(waiting(&wire.tab, &mut told), [note(false)]);
+        comment(&wire, "Plums", "r i p e enter", &mut told);
+        let ripe = |went, gone| ("Plums".to_owned(), "ripe".to_owned(), went, gone);
+        assert_eq!(commented(&wire.tab, &mut told), [ripe(Went::Unsent, false)]);
         let board = board_of(&wire.tab, &mut told);
         let is_on_the_board = |told: &mut Told| {
             told.cx
                 .update(|window, cx| board.read(cx).focus.is_focused(window))
         };
         assert!(is_on_the_board(&mut told));
-        let on = "On the card \"Plums\" in the column \"To pick\"";
-        assert_eq!(
-            message(&wire.tab, &mut told),
-            format!("{on} of your board \"Harvest\":\nripe")
-        );
+        assert!(message(&wire.tab, &mut told).is_empty());
+        let on = "On the card \"Plums\" in the column \"To pick\" of your board \"Harvest\":";
+        let sent = wire.sent().remove(0);
+        assert!(sent.starts_with("<board_comment on=\"Plums\" at=\""));
+        assert!(sent.ends_with(&format!("\n{on}\n</board_comment>\n\nripe")));
 
         asks(&wire, &mut told, shown("done"));
-        assert_eq!(waiting(&wire.tab, &mut told), [note(false)]);
-        let pears = json!({"name": "Picked", "cards": [{"text": "Pears"}]});
-        let without =
-            json!({"action": "show", "title": "Harvest", "parts": [{"columns": [pears]}]});
-        asks(&wire, &mut told, without);
-        assert_eq!(waiting(&wire.tab, &mut told), [note(true)]);
-        assert_eq!(
-            message(&wire.tab, &mut told),
-            format!(
-                "{on}, which is no longer on your board \"Harvest\":\n> Plums (waiting)\n\nripe"
-            )
-        );
+        assert_eq!(commented(&wire.tab, &mut told), [ripe(Went::Unsent, false)]);
+        asks(&wire, &mut told, without_plums());
+        assert_eq!(commented(&wire.tab, &mut told), [ripe(Went::Unsent, true)]);
         asks(&wire, &mut told, shown("done"));
-        assert_eq!(waiting(&wire.tab, &mut told), [note(false)]);
-
-        wire.send(&mut told, "Look again");
-        assert!(wire.sent()[0].contains("\"Harvest\":\nripe"));
-        assert!(waiting(&wire.tab, &mut told).is_empty());
-
-        notes(&wire, "To pick", "m o r e enter", &mut told);
-        let remark = wire
-            .tab
-            .read_with(told.cx, |tab, _| tab.remarks.written().next().unwrap());
-        remark.update(told.cx, Remark::drop_it);
-        drop(remark);
-        told.cx.run_until_parked();
-        assert!(waiting(&wire.tab, &mut told).is_empty());
+        assert_eq!(commented(&wire.tab, &mut told), [ripe(Went::Unsent, false)]);
+        wire.say(&mut told, [Event::Taken("said-1".to_owned())]);
+        assert_eq!(commented(&wire.tab, &mut told), [ripe(Went::Sent, false)]);
+        asks(&wire, &mut told, without_plums());
+        assert!(commented(&wire.tab, &mut told).is_empty());
         assert!(message(&wire.tab, &mut told).is_empty());
         drop((board, wire));
         told.end();
     }
 
     #[gpui_kit::test]
-    fn a_note_you_are_writing_is_kept_when_the_board_goes(cx: &mut TestAppContext) {
+    fn a_comment_you_are_writing_is_kept_when_the_board_goes(cx: &mut TestAppContext) {
         let mut told = Told::new("board-goes", cx);
         let wire = Wire::new(&mut told, None);
         wire.say(&mut told, [Event::Ready]);
         asks(&wire, &mut told, shown("waiting"));
-        notes(&wire, "Plums", "r i p e", &mut told);
+        comment(&wire, "Plums", "r i p e", &mut told);
         asks(&wire, &mut told, json!({"action": "remove"}));
         assert_eq!(stands(&wire.tab, &mut told), None);
         assert!(message(&wire.tab, &mut told).ends_with("> Plums (waiting)\n\nripe"));
-        told.cx.simulate_keystrokes("o i l");
-        assert_eq!(wire.written(&mut told), "oil");
+        assert!(wire.sent().is_empty());
+        told.cx.simulate_keystrokes("space o i l");
+        assert!(wire.written(&mut told).ends_with("ripe oil"));
         drop(wire);
         told.end();
     }
 
     #[gpui_kit::test]
-    fn a_note_from_the_terminal_view_waits_when_the_agent_takes_none(cx: &mut TestAppContext) {
+    fn a_comment_from_the_terminal_view_waits_when_the_agent_takes_none(cx: &mut TestAppContext) {
         let mut told = Told::new("board-terminal", cx);
-        let wire = Wire::new(&mut told, None);
-        wire.say(&mut told, [Event::Ready]);
-        asks(&wire, &mut told, shown("waiting"));
-        notes(&wire, "Plums", "r i p e", &mut told);
-        wire.tab.update(told.cx, |tab, _| tab.sending = true);
-        told.cx.simulate_keystrokes("enter");
-        told.cx.run_until_parked();
-        assert!(message(&wire.tab, &mut told).is_empty());
-        told.cx.update(|window, cx| {
-            wire.tab.update(cx, |tab, cx| {
-                (tab.sending, tab.reading) = (false, false);
-                for note in std::mem::take(&mut tab.held_notes) {
-                    tab.take_note(note, window, cx);
-                }
-                tab.reading = true;
-            });
+        let hub = told.hub.clone();
+        let terminal = told.cx.update(|_, cx| {
+            let settings = hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
         });
-        told.cx.run_until_parked();
-        assert!(message(&wire.tab, &mut told).ends_with("\"Harvest\":\nripe"));
-        drop(wire);
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        told.until(|cx| terminal.read_with(cx, |terminal, _| terminal.takes_a_paste()));
+        wire.say(&mut told, [Event::Session("gate".to_owned()), Event::Ready]);
+        asks(&wire, &mut told, shown("waiting"));
+        wire.say(&mut told, [Event::Gone(None)]);
+        wire.tab.update(told.cx, |tab, _| tab.reading = false);
+        let rests = |cx: &mut VisualTestContext, draft: &str| {
+            hub.update(cx, |hub, _| {
+                hub.live.sessions = vec![live("gate", Activity::Idle, now_ms())];
+            });
+            show_a_prompt(cx, &terminal, draft);
+        };
+        rests(told.cx, "Oil");
+        comment(&wire, "Plums", "r i p e enter", &mut told);
+        for _ in 0..4 {
+            told.cx.executor().advance_clock(Duration::from_secs(1));
+            told.cx.run_until_parked();
+        }
+        let ripe = |went| ("Plums".to_owned(), "ripe".to_owned(), went, false);
+        assert_eq!(commented(&wire.tab, &mut told), [ripe(Went::Unsent)]);
+        terminal.read_with(told.cx, |terminal, _| {
+            assert_eq!(terminal.unsent().unwrap().text.trim(), "Oil");
+            assert!(!terminal.screen_text().contains("ripe"));
+        });
+        told.until(|cx| {
+            let text = terminal.read_with(cx, |terminal, _| terminal.screen_text());
+            let is_typed = text.contains("ripe");
+            if !is_typed {
+                rests(cx, "");
+            }
+            is_typed
+        });
+        assert_eq!(commented(&wire.tab, &mut told), [ripe(Went::Sent)]);
+        assert!(message(&wire.tab, &mut told).is_empty());
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal, hub));
         told.end();
     }
 

@@ -42,12 +42,12 @@ impl BoardView {
             sections.any(|section| section.spot == **spot && section.can_fold())
         };
         let mut items = Vec::new();
-        if let Some(noted) = spot.cloned() {
+        if let Some(commented) = spot.cloned() {
             let write = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                this.note_on(&noted, window, cx);
+                this.comment_on(&commented, window, cx);
             };
             let glyph = IconName::MessageSquareText;
-            items.push(afterwards(&this, "Write a note", glyph, write));
+            items.push(afterwards(&this, "Comment", glyph, write));
         }
         items.extend(card.map(|card| copies("Copy card", copying::card(card))));
         if let Some(id) = follows.and_then(|follows| follows.terminal) {
@@ -121,7 +121,7 @@ impl BoardView {
         spots.collect()
     }
 
-    fn choose(&mut self, spot: Spot, cx: &mut Context<Self>) {
+    pub(super) fn choose(&mut self, spot: Spot, cx: &mut Context<Self>) {
         if let Some(place) = self.places.borrow().get(&spot) {
             let (area, offset) = (self.scroll.bounds(), self.scroll.offset());
             let above = area.top() - (place.top() + offset.y);
@@ -148,11 +148,11 @@ impl BoardView {
         }
     }
 
-    pub(super) fn note_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn comment_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus.is_focused(window)
             && let Some(chosen) = self.chosen.clone()
         {
-            self.note_on(&chosen, window, cx);
+            self.comment_on(&chosen, window, cx);
         }
     }
 
