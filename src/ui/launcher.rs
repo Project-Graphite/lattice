@@ -1,6 +1,7 @@
 use super::desk::Desk;
+use super::kinds::folder_icon;
 use super::motion::glide;
-use super::palette::{Act, PaletteEvent};
+use super::palette::{Act, Glyph, PaletteEvent};
 use super::workspace::{NewWebTab, SetUpAgents};
 use super::{Hub, Open, icon};
 use crate::agents::background::Start;
@@ -334,14 +335,14 @@ impl Launcher {
                 .text_size(px(13.))
                 .text_color(if picked { ink.text } else { ink.muted })
                 .hover(|style| style.text_color(ink.text))
-                .child(icon(
+                .child(
                     if home {
-                        IconName::House
+                        Glyph::Named(IconName::House)
                     } else {
-                        IconName::Folder
-                    },
-                    14.,
-                ))
+                        Glyph::File(folder_icon(path, false))
+                    }
+                    .mark(14., None),
+                )
                 .child(if home {
                     "Home folder".to_owned()
                 } else {

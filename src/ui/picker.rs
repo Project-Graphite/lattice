@@ -1,5 +1,5 @@
-use super::icon;
-use super::kinds::file_icon;
+use super::kinds::{file_icon, folder_icon};
+use super::palette::Glyph;
 use super::parts::{Pressed, spawn_then, tinted};
 use crate::agents::Agent;
 use crate::agents::options::{self, Choice, What};
@@ -9,13 +9,12 @@ use crate::finder;
 use crate::setup::{self, Place};
 use crate::theme::{corner, ink};
 use crate::wsl;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::{MAIN_SEPARATOR_STR, PathBuf};
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::sync::Arc;
 
 pub const ROW: f32 = 32.;
@@ -25,7 +24,7 @@ const LISTED: usize = 50;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
-    pub glyph: IconName,
+    pub glyph: Glyph,
     pub text: String,
     pub detail: String,
     pub unchecked: bool,
@@ -111,7 +110,7 @@ impl<K> List<K> {
                     .text_color(colour)
                     .when(picked, |this| this.bg(ink.overlay))
                     .hover(|style| style.bg(ink.raised))
-                    .child(icon(item.glyph, 14.))
+                    .child(item.glyph.mark(14., None))
                     .child(div().flex_shrink_0().child(item.text.clone()))
                     .child(
                         tinted(12., ink.faint, item.detail.clone())
@@ -223,11 +222,11 @@ fn found(trees: &[Tree], query: &str, recent: &[PathBuf]) -> Vec<Item> {
             };
             let end = if folder { "/" } else { "" };
             Item {
-                glyph: if folder {
-                    IconName::Folder
+                glyph: Glyph::File(if folder {
+                    folder_icon(Path::new(found.path), false)
                 } else {
-                    file_icon(name)
-                },
+                    file_icon(Path::new(found.path))
+                }),
                 text: name.to_owned(),
                 detail: if here {
                     above.to_owned()

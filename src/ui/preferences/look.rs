@@ -1,13 +1,14 @@
 use super::SettingsExt;
 use crate::settings::{
-    Accent, Appearance, Colour, Companions, Corners, Icons, Motion, OwnSide, Settings, ThemeName,
-    WorkingMark,
+    Accent, Appearance, Colour, Companions, Corners, FileIcons, Icons, Motion, OwnSide, Settings,
+    ThemeName, WorkingMark,
 };
 use crate::system;
 use crate::tall::WindowLayout;
 use crate::theme::{self, Ink, corner, corner_of, ink};
 use crate::ui::companions::posing;
 use crate::ui::controls::{PICTURE, choice, page, pictured, sections, small_window};
+use crate::ui::kinds::{file_icon, folder_icon};
 use crate::ui::motion::{glide_as, working_as};
 use crate::ui::parts::{HubExt, quiet, tip};
 use crate::ui::{Hub, Setting, setting, settings_row, settings_section};
@@ -16,6 +17,7 @@ use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPick
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::path::Path;
 use std::time::Duration;
 
 const SMALL_PICTURE: Size<Pixels> = size(px(94.), px(56.));
@@ -141,6 +143,20 @@ fn rounding(corners: Corners, ink: &Ink) -> Div {
                     .bg(ink.overlay),
             ),
     )
+}
+
+fn file_marks(icons: FileIcons, ink: &Ink) -> Div {
+    let files = ["gate.rs", "package.json", "README.md"].map(|name| file_icon(Path::new(name)));
+    h_flex()
+        .justify_center()
+        .gap_1p5()
+        .bg(ink.background)
+        .child(
+            folder_icon(Path::new("src"), false)
+                .mark(14., Some(ink.muted))
+                .of(icons),
+        )
+        .children(files.map(|file| file.mark(14., Some(ink.muted)).of(icons)))
 }
 
 #[derive(IntoElement)]
@@ -509,6 +525,19 @@ impl LookSettings {
                 |now| &mut now.icons,
                 cx,
             )))
+            .child(
+                setting("File icons").below().child(pictured(
+                    [
+                        ("Default", FileIcons::Usual),
+                        ("Material", FileIcons::Material),
+                    ]
+                    .map(|(name, icons)| (name, icons, file_marks(icons, ink))),
+                    SMALL_PICTURE,
+                    settings.file_icons,
+                    cx,
+                    self.hub.set(|now| &mut now.file_icons),
+                )),
+            )
             .child(setting("Spacing").child(self.hub.choice(
                 &[("Default", false), ("Compact", true)],
                 |now| &mut now.compact,

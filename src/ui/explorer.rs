@@ -4,9 +4,9 @@ use super::asker::About;
 use super::desk::{Desk, DeskEvent};
 use super::drag::Dragged;
 use super::groups::add_menu;
-use super::kinds::file_icon;
+use super::kinds::{file_icon, folder_icon};
 use super::parts::{HubExt, Pressed, afterwards, chevron, entry, spawn_then, spawn_then_in, tip};
-use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
+use super::{Hub, HubEvent, Open, empty, heading, panel_header, row, tool};
 use crate::files::ops::{self, Done};
 use crate::files::{self, Item, clipboard};
 use crate::groups::Member;
@@ -1415,14 +1415,18 @@ impl Explorer {
         let naming = self.naming.as_ref().filter(|naming| {
             line.item.name.is_empty() || naming.renaming.as_ref() == Some(&line.item.path)
         });
-        let glyph = match (line.item.name.to_lowercase().as_str(), line.item.folder) {
-            (".agents", true) => IconName::Bot,
-            (".archive", true) => IconName::Archive,
-            (_, true) if open => IconName::FolderOpen,
-            (_, true) => IconName::Folder,
-            (name, false) => file_icon(name),
+        let named = if line.item.name.is_empty() {
+            Path::new("")
+        } else {
+            line.item.path.as_path()
+        };
+        let glyph = if line.item.folder {
+            folder_icon(named, open)
+        } else {
+            file_icon(named)
         };
         let mark = self.marks.of(&line.item.path);
+        let is_dimmed = line.item.quiet || matches!(mark, Some(Mark::Ignored));
         let shade = mark.map(|mark| match mark {
             Mark::Conflict => (ink.danger, "!"),
             Mark::Changed => (ink.warning, "M"),
@@ -1452,7 +1456,11 @@ impl Explorer {
                         )
                     }),
             )
-            .child(icon(glyph, 14.).text_color(if line.root { ink.text } else { ink.muted }));
+            .child(
+                glyph
+                    .mark(14., Some(if line.root { ink.text } else { ink.muted }))
+                    .dimmed(is_dimmed),
+            );
         if let Some(naming) = naming {
             return row
                 .child(

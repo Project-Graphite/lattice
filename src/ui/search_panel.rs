@@ -2,7 +2,7 @@ use super::asker::About;
 use super::desk::{Desk, DeskEvent};
 use super::kinds::file_icon;
 use super::parts::{HubExt, Pressed, after, chevron, follow_width, plural};
-use super::{Hub, Open, empty, icon, panel_header, row, tool};
+use super::{Hub, Open, empty, panel_header, row, tool};
 use crate::files;
 use crate::search::{self, CAP, Change, Found, Query, Stop, With};
 use crate::theme::ink;
@@ -611,7 +611,7 @@ impl SearchPanel {
                         chevron(("folded", file), !self.folded.contains(&file), 12.)
                             .text_color(ink.muted),
                     )
-                    .child(icon(file_icon(&name), 14.).text_color(ink.muted))
+                    .child(file_icon(&known.path).mark(14., Some(ink.muted)))
                     .child(div().flex_shrink_0().child(name))
                     .child(
                         div()

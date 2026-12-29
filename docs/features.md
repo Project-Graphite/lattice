@@ -90,6 +90,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 
 - **Files.** Create, rename, move, copy and paste, including to and from File Explorer on Windows. Deleted files go to the recycle bin, and you can undo.
 - **Folders outside the workspace.** A link to one shows it at the top of the **Files** panel without changing your workspace. Its menu goes up a folder or adds it to the workspace, and the cross closes it. With the **Files** panel turned off, the folder opens in File Explorer or your file manager.
+- **File icons.** Choose **Default** or the coloured icons of the [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) under **Settings > Look**. They follow the file name, its ending or the folder name in the **Files** panel, tabs, search, Git, conversations and groups, with the set's own variants on light themes.
 - **Find anything.** `Ctrl+P` opens files by name, `Ctrl+Shift+P` lists every command, and `Ctrl+Shift+F` searches and replaces inside files with a preview and undo.
 - **Editor.** Multiple cursors, folding, sticky headers, coloured brackets, an optional minimap and the usual VS Code line shortcuts.
 - **Your work is kept.** Unsaved text survives closing, crashes and updates. If a file also changes on disk, both versions are shown side by side.

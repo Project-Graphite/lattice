@@ -1,5 +1,5 @@
 use super::desk::Desk;
-use super::kinds::file_icon;
+use super::kinds::{FileIcon, file_icon, folder_icon};
 use super::motion::glide;
 use super::parts::{quiet, spawn_then};
 use super::viewer::GoToLine;
@@ -14,11 +14,11 @@ use crate::system::CHOOSE_FOLDER;
 use crate::theme::{corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Icon, h_flex, kbd::Kbd, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, kbd::Kbd, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const ROW: f32 = 36.;
@@ -65,18 +65,28 @@ impl Clone for Act {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Glyph {
     Named(IconName),
     Agent(Agent),
+    File(FileIcon),
+}
+
+impl From<IconName> for Glyph {
+    fn from(name: IconName) -> Self {
+        Self::Named(name)
+    }
 }
 
 impl Glyph {
-    pub fn icon(self, size: f32) -> Icon {
-        match self {
+    pub fn mark(self, size: f32, colour: Option<Hsla>) -> AnyElement {
+        let icon = match self {
             Self::Named(name) => icon(name, size),
             Self::Agent(agent) => agent_icon(Some(agent), size),
-        }
+            Self::File(file) => return file.mark(size, colour).into_any_element(),
+        };
+        icon.when_some(colour, |this, colour| this.text_color(colour))
+            .into_any_element()
     }
 }
 
@@ -303,7 +313,7 @@ impl Palette {
         self.choices
             .extend(folders.into_iter().map(|folder| Choice {
                 kind: Kind::Folder,
-                glyph: Glyph::Named(IconName::Folder),
+                glyph: Glyph::File(folder_icon(&folder, false)),
                 text: files::name(&folder),
                 detail: hub.beside(&folder),
                 when: String::new(),
@@ -420,7 +430,7 @@ impl Palette {
                     };
                     Some(Choice {
                         kind: Kind::File,
-                        glyph: Glyph::Named(file_icon(name)),
+                        glyph: Glyph::File(file_icon(Path::new(found.path))),
                         text: name.to_owned(),
                         detail,
                         when: if found.recent { "recent" } else { "" }.to_owned(),
@@ -558,7 +568,7 @@ impl Palette {
             .gap_2p5()
             .cursor_pointer()
             .text_size(px(13.))
-            .child(choice.glyph.icon(14.).text_color(ink.muted))
+            .child(choice.glyph.mark(14., Some(ink.muted)))
             .child(
                 div().max_w(relative(0.72)).truncate().child(
                     StyledText::new(choice.text.clone())

@@ -1,5 +1,7 @@
 use super::desk::Desk;
 use super::drag::{Dragged, chip};
+use super::kinds::{file_icon, folder_icon};
+use super::palette::Glyph;
 use super::parts::{
     HubExt, Pressed, chevron, cross, dispatches, menu_item, one_line, opens, plural,
 };
@@ -56,18 +58,15 @@ impl Mark {
     }
 }
 
-pub fn member_icon(member: &Member, size: f32) -> gpui_kit::component::Icon {
-    icon(
-        match member {
-            Member::Session { agent, .. } => agent.map_or(IconName::Bot, Agent::icon),
-            Member::New { agent, .. } => agent.icon(),
-            Member::Terminal { .. } => IconName::SquareTerminal,
-            Member::File { .. } => IconName::File,
-            Member::Folder { .. } => IconName::Folder,
-            Member::Web { .. } => IconName::Globe,
-        },
-        size,
-    )
+pub fn member_glyph(member: &Member) -> Glyph {
+    Glyph::Named(match member {
+        Member::Session { agent, .. } => agent.map_or(IconName::Bot, Agent::icon),
+        Member::New { agent, .. } => agent.icon(),
+        Member::Terminal { .. } => IconName::SquareTerminal,
+        Member::File { path } => return Glyph::File(file_icon(path)),
+        Member::Folder { path } => return Glyph::File(folder_icon(path, false)),
+        Member::Web { .. } => IconName::Globe,
+    })
 }
 
 fn items(count: usize) -> String {
@@ -1017,7 +1016,7 @@ impl GroupsPanel {
             .border_color(transparent_black())
             .cursor_pointer()
             .hover(|style| style.bg(ink.raised))
-            .child(member_icon(member, 13.).text_color(if gone { ink.faint } else { ink.muted }))
+            .child(member_glyph(member).mark(13., Some(if gone { ink.faint } else { ink.muted })))
             .child(
                 v_flex()
                     .flex_1()
@@ -1419,7 +1418,11 @@ pub fn cards(desk: &Entity<Desk>, cx: &App) -> Option<Div> {
                                 .h(px(14.))
                                 .gap_1p5()
                                 .text_color(ink.muted)
-                                .children(kinds.iter().map(|member| member_icon(member, 13.))),
+                                .children(
+                                    kinds
+                                        .iter()
+                                        .map(|member| member_glyph(member).mark(13., None)),
+                                ),
                         )
                         .child(
                             h_flex()

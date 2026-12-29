@@ -9,6 +9,7 @@ use crate::agents::transcript::Entry;
 use crate::files;
 use crate::system::local_time;
 use crate::theme::{Ink, corner, ink, mono};
+use crate::ui::kinds::file_icon;
 use crate::ui::parts::{HubExt, Pressed, after, chevron, one_line, plural};
 use crate::ui::request_body::{CODE_LINE, small};
 use crate::ui::scripts::lasted;
@@ -884,6 +885,12 @@ impl SessionTab {
             let body = self.body(index, at, step, cx);
             self.unfolding.show(index, body, window, cx)
         });
+        let file = match &step.changes[..] {
+            [only] => Some(only.path.as_str()),
+            [] if glyph(step) == IconName::FileText => step.detail.lines().next(),
+            _ => None,
+        };
+        let mark = file.and_then(|file| file_icon(Path::new(file)).only_coloured(14.));
         wide.child(
             h_flex()
                 .id(("tool", index))
@@ -906,6 +913,7 @@ impl SessionTab {
                         .text_color(ink.text)
                         .child(called(step)),
                 )
+                .children(mark)
                 .child(
                     div()
                         .flex_1()

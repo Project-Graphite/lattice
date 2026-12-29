@@ -780,10 +780,7 @@ impl Picker {
                     .items_center()
                     .justify_center()
                     .gap_1()
-                    .children(
-                        pane.glyph
-                            .map(|glyph| glyph.icon(14.).text_color(ink.muted)),
-                    )
+                    .children(pane.glyph.map(|glyph| glyph.mark(14., Some(ink.muted))))
                     .when(titled, |this| {
                         this.child(
                             div()

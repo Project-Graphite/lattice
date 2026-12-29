@@ -6,6 +6,7 @@ pub use proposal::{Proposal, Rewritten, open as open_proposal};
 pub use session::review;
 
 use super::asker::About;
+use super::kinds::{are_coloured, file_icon};
 use super::parts::{HubExt, follow_width, small_button, spawn_then};
 use super::remarks::{Remark, Remarks};
 use super::{Hub, HubEvent, Open, empty, tool};
@@ -500,6 +501,10 @@ impl Render for ChangesTab {
                     .border_b_1()
                     .border_color(ink.outline)
                     .text_size(px(12.5))
+                    .children(
+                        file.as_deref()
+                            .and_then(|file| file_icon(file).only_coloured(14.)),
+                    )
                     .child(div().min_w_0().truncate().child(title))
                     .child(div().flex_1().text_color(ink.muted).child(detail))
                     .children(self.session_tools(cx))
@@ -596,6 +601,11 @@ impl Render for ChangesTab {
                                 | What::Session(_)
                                 | What::Proposal(_)
                         ))
+                        .when(are_coloured(), |diff| {
+                            diff.render_header_prefix(|file, _, _| {
+                                file_icon(Path::new(file.path().as_str())).mark(14., None)
+                            })
+                        })
                         .gutter_markers(markers)
                         .render_gutter_marker(move |marker, _, _| {
                             let (this, place) = (view.clone(), marker.position().clone());

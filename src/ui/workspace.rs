@@ -64,6 +64,7 @@ use super::explorer::{Explorer, ExplorerEvent};
 use super::file_history::HistoryTab;
 use super::groups::{GroupsEvent, GroupsPanel};
 use super::home::Home;
+use super::kinds::{file_icon, folder_icon};
 use super::launcher::Launcher;
 use super::mod_panel::ModPanel;
 use super::motion::{Veil, fade, leave_over, leaving, rise, working};
@@ -680,7 +681,7 @@ impl View {
                 Some(agent) => return Glyph::Agent(agent),
                 None => IconName::SquareTerminal,
             },
-            Self::File(view) => super::kinds::file_icon(&files::name(&view.read(cx).path)),
+            Self::File(view) => return Glyph::File(file_icon(&view.read(cx).path)),
             Self::Web(_) => IconName::Globe,
             Self::Strata(_) => IconName::Layers,
             Self::Changes(_) => IconName::GitCommitHorizontal,
@@ -990,7 +991,7 @@ impl Tab {
         {
             return img(picture).size(px(13.)).into_any_element();
         }
-        self.face.glyph.icon(13.).into_any_element()
+        self.face.glyph.mark(13., None)
     }
 }
 
@@ -3610,7 +3611,9 @@ impl Workspace {
             place(id, name).hover(|style| style.bg(ink.overlay).text_color(ink.text))
         };
         let desk = self.desk.read(cx);
-        let folder = desk.folder.as_deref().map(files::name);
+        let folder = desk.folder.as_deref();
+        let folder_mark = folder_icon(folder.unwrap_or(Path::new("")), false).mark(12., None);
+        let folder = folder.map(files::name);
         let folder = folder.unwrap_or_else(|| "Choose a folder".to_owned());
         let status = self.source.read(cx).own();
         let compact = hub.look().compact == Some(true);
@@ -3685,7 +3688,7 @@ impl Workspace {
             })
             .child(
                 item("status-folder", folder.clone())
-                    .child(icon(IconName::Folder, 12.))
+                    .child(folder_mark)
                     .child(folder)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.show_palette(Mode::Folders, window, cx);

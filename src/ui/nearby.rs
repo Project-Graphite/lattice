@@ -36,7 +36,7 @@ impl Nearby {
     fn item(&self) -> Item {
         let (kind, glyph) = self.kind();
         Item {
-            glyph,
+            glyph: glyph.into(),
             text: self.title.clone(),
             detail: format!("{kind} · {}", self.detail),
             unchecked: false,
@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn files_come_first_and_the_rest_only_when_you_type_its_name() {
         let file = |name: &str| Item {
-            glyph: IconName::File,
+            glyph: IconName::File.into(),
             text: name.to_owned(),
             detail: String::new(),
             unchecked: false,

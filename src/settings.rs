@@ -198,6 +198,14 @@ pub enum Icons {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum FileIcons {
+    #[default]
+    Usual,
+    Material,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Motion {
     Off,
     Calm,
@@ -640,6 +648,7 @@ pub struct Settings {
     pub your_words: Option<Colour>,
     pub corners: Corners,
     pub icons: Icons,
+    pub file_icons: FileIcons,
     pub compact: bool,
     pub layout: WindowLayout,
     pub code_font: Option<String>,
@@ -746,6 +755,7 @@ impl Default for Settings {
             your_words: None,
             corners: Corners::Usual,
             icons: Icons::Lucide,
+            file_icons: FileIcons::Usual,
             compact: false,
             layout: WindowLayout::Automatic,
             code_font: None,
@@ -1204,6 +1214,17 @@ mod tests {
     }
 
     #[test]
+    fn settings_from_before_the_file_icons_keep_the_usual_ones() {
+        let older = r#"{"icons": "material", "zoom": 110}"#;
+        let mut saved = serde_json::from_str::<Settings>(older).unwrap();
+        assert_eq!(saved.file_icons, FileIcons::Usual);
+        assert_eq!((saved.icons, saved.zoom), (Icons::Material, 110));
+        saved.file_icons = FileIcons::Material;
+        let written = serde_json::to_string(&saved).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&written).unwrap(), saved);
+    }
+
+    #[test]
     fn what_the_dev_suite_saved_is_left_out_and_a_mistake_is_still_named() {
         let read = |shared: &str| {
             let text = format!(r#"{{"dev_suite": "suite", "workspaces": {{"shared": {shared}}}}}"#);
@@ -1265,6 +1286,7 @@ mod tests {
                 names([Corners::Sharp, Corners::Usual, Corners::Round]),
             ),
             ("icons", names([Icons::Lucide, Icons::Material])),
+            ("file_icons", names([FileIcons::Usual, FileIcons::Material])),
             ("compact", Vec::new()),
             (
                 "companions",

@@ -12,6 +12,7 @@ use crate::frame::{Frame, ZOOMS_LIVE};
 use crate::theme::{self, corner, ink};
 use crate::ui::changes::What;
 use crate::ui::customised::{Item, ModPart};
+use crate::ui::kinds;
 use crate::ui::links::runs;
 use crate::ui::motion::{self, fade, glide};
 use crate::ui::parts::Pressed;
@@ -275,8 +276,10 @@ impl Workspace {
         let (look, custom, commands) = (hub.look(), hub.custom().clone(), mod_keys(hub));
         self.zoomed = (look.size.unwrap_or(100) * hub.settings.zoom / 100).clamp(40, 300);
         let (motion, mark) = (hub.settings.motion, hub.settings.working_mark);
+        let file_icons = hub.settings.file_icons;
         theme::paint(&look, cx);
         motion::set(motion, mark, cx);
+        kinds::set(file_icons, cx);
         self.keep_zoom(window, cx);
         bind_shortcuts(&custom, &commands, cx);
         let mut kept = 0;
