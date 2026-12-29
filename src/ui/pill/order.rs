@@ -1,6 +1,7 @@
 use crate::agents::Agent;
 use crate::alerts::{FINISHED, alerting};
 use crate::live::{Activity, Live, LiveSession};
+use crate::standing::Doing;
 use std::collections::{HashMap, HashSet};
 
 pub const MARKS: usize = 10;
@@ -10,6 +11,7 @@ pub enum Group {
     NeedsYou,
     Snoozed,
     Working,
+    Waiting,
     Idle,
     Background,
     Ended,
@@ -22,6 +24,7 @@ impl Group {
             Self::NeedsYou => "Needs you",
             Self::Snoozed => "Snoozed",
             Self::Working => "Working",
+            Self::Waiting => "Waiting",
             Self::Idle => "Idle",
             Self::Background => "Background",
             Self::Ended => "Ended",
@@ -40,6 +43,8 @@ impl Group {
             Self::Background
         } else if is_snoozed(session) {
             Self::Snoozed
+        } else if State::of(session) == State::Waiting {
+            Self::Waiting
         } else if session.activity == Activity::Working {
             Self::Working
         } else {
@@ -56,6 +61,7 @@ pub enum State {
     Done,
     Working,
     Starting,
+    Waiting,
     Idle,
     Ended,
 }
@@ -67,22 +73,11 @@ impl State {
             Activity::Failed => Self::Failed,
             Activity::Stalled => Self::Stalled,
             Activity::Finished => Self::Done,
+            Activity::Waiting => Self::Waiting,
+            Activity::Working if session.shown() == Activity::Waiting => Self::Waiting,
             Activity::Working if session.turn() != Activity::Working => Self::Starting,
             Activity::Working => Self::Working,
             Activity::Idle => Self::Idle,
-        }
-    }
-
-    fn words(self) -> &'static str {
-        match self {
-            Self::Asks => "needs you",
-            Self::Failed => "API error",
-            Self::Stalled => "may be stalled",
-            Self::Done => "finished",
-            Self::Working => "working",
-            Self::Starting => "starting",
-            Self::Idle => "idle",
-            Self::Ended => "ended",
         }
     }
 }
@@ -149,7 +144,8 @@ fn attended(live: &Live) -> Vec<&LiveSession> {
             _ if is_snoozed(session) => 1,
             State::Working => 2,
             State::Starting => 3,
-            _ => 4,
+            State::Waiting => 4,
+            _ => 5,
         }
     };
     sessions.sort_by(|a, b| place(a).cmp(&place(b)).then_with(|| a.id.cmp(&b.id)));
@@ -222,6 +218,7 @@ impl Entries {
             Group::NeedsYou,
             Group::Snoozed,
             Group::Working,
+            Group::Waiting,
             Group::Idle,
             Group::Background,
         ]
@@ -302,6 +299,7 @@ pub fn line(session: &LiveSession, group: Group) -> Line {
         _ => State::of(session),
     };
     let beacon = session.beacon.as_ref();
+    let standing = session.standing();
     if state == State::Working {
         let (done, all) = session.tasks;
         let now = beacon.map(|beacon| &beacon.now);
@@ -313,17 +311,11 @@ pub fn line(session: &LiveSession, group: Group) -> Line {
         if command.is_some() {
             return Line::Step("Running".to_owned(), command);
         }
-        let step = now.and_then(|now| now.step.clone());
-        if let Some(step) = step.or_else(|| session.doing.clone()) {
-            return Line::Step(step, None);
-        }
     }
-    let lattice = session.lattice.as_ref().and_then(|here| here.needs);
-    let needs = lattice.or_else(|| beacon?.needs);
-    let words = match (state, needs, &session.doing) {
-        (State::Asks, Some(needs), _) => needs.to_owned(),
-        (State::Failed, _, Some(told)) => format!("{}: {told}", state.words()),
-        _ => state.words().to_owned(),
+    let words = match (state, &session.doing) {
+        (State::Ended, _) => Doing::Ended.short(),
+        (State::Failed, Some(told)) => format!("{}: {told}", standing.doing.short()),
+        _ => standing.doing.words().text(),
     };
     Line::State(state, words)
 }
@@ -349,18 +341,23 @@ pub fn clock(ms: u64) -> String {
 
 pub fn summary(live: &Live, request: Option<(usize, usize)>) -> String {
     let alerting = live.sessions.iter().filter(|s| waits(s)).count();
-    let working = live
-        .sessions
-        .iter()
-        .filter(|session| State::of(session) == State::Working)
-        .count();
+    let count = |state| {
+        let sessions = live.sessions.iter();
+        sessions
+            .filter(|session| State::of(session) == state)
+            .count()
+    };
+    let (working, waiting) = (count(State::Working), count(State::Waiting));
     let mut parts = Vec::new();
+    if working > 0 {
+        parts.push(format!("{working} working"));
+    }
+    if waiting > 0 {
+        parts.push(format!("{waiting} waiting"));
+    }
     if alerting > 0 {
         let needs = if alerting == 1 { "needs" } else { "need" };
         parts.push(format!("{alerting} {needs} you"));
-    }
-    if working > 0 {
-        parts.push(format!("{working} working"));
     }
     if let Some((at, all)) = request.filter(|(_, all)| *all > 1) {
         parts.push(format!("{at} of {all} requests"));
@@ -658,7 +655,7 @@ mod tests {
         session.doing = None;
         assert_eq!(
             line(&session, Group::Working),
-            Line::State(State::Working, "working".to_owned())
+            Line::State(State::Working, "Working".to_owned())
         );
         session.beacon.as_mut().unwrap().now.command = Some("npm test".to_owned());
         assert_eq!(
@@ -672,11 +669,11 @@ mod tests {
         );
         assert_eq!(
             line(&at("b", Activity::NeedsYou), Group::NeedsYou),
-            Line::State(State::Asks, "needs permission".to_owned())
+            Line::State(State::Asks, "Waiting for you".to_owned())
         );
         assert_eq!(
             line(&at("c", Activity::Idle), Group::Ended),
-            Line::State(State::Ended, "ended".to_owned())
+            Line::State(State::Ended, "Ended".to_owned())
         );
     }
 
@@ -690,10 +687,10 @@ mod tests {
             at("b", Activity::Working),
             at("c", Activity::Working),
         ]);
-        assert_eq!(summary(&some, Some((1, 1))), "1 needs you · 2 working");
+        assert_eq!(summary(&some, Some((1, 1))), "2 working · 1 needs you");
         assert_eq!(
             summary(&some, Some((2, 3))),
-            "1 needs you · 2 working · 2 of 3 requests"
+            "2 working · 1 needs you · 2 of 3 requests"
         );
     }
 

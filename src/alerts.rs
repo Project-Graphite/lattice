@@ -466,6 +466,7 @@ pub mod tests {
     fn a_session_in_a_conversation_alerts_once_with_or_without_beacon() {
         let here = |mut session: LiveSession, needs: Option<&'static str>| {
             session.lattice = Some(InLattice {
+                standing: None,
                 needs,
                 about: Some("Bash: cargo test".to_owned()),
                 is_alone: false,

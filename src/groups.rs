@@ -277,10 +277,11 @@ fn shift<T>(list: &mut Vec<T>, from: usize, to: usize) -> bool {
 
 pub fn summary(states: &[Activity]) -> Option<(Activity, String)> {
     let parts = [
+        Activity::Working,
+        Activity::Waiting,
         Activity::NeedsYou,
         Activity::Failed,
         Activity::Stalled,
-        Activity::Working,
         Activity::Finished,
     ]
     .into_iter()
@@ -290,20 +291,21 @@ pub fn summary(states: &[Activity]) -> Option<(Activity, String)> {
             Activity::NeedsYou if count == 1 => "needs you",
             Activity::NeedsYou => "need you",
             Activity::Failed => "failed",
-            Activity::Stalled => "stalled",
+            Activity::Stalled => "not responding",
             Activity::Working => "working",
+            Activity::Waiting => "waiting",
             Activity::Finished => "finished",
             Activity::Idle => return None,
         };
         (count > 0).then(|| (wanted, format!("{count} {word}")))
     })
     .collect::<Vec<_>>();
-    let strongest = parts.first()?.0;
+    let strongest = parts.iter().map(|(activity, _)| *activity).min()?;
     let text = parts
         .into_iter()
         .map(|(_, part)| part)
         .collect::<Vec<_>>()
-        .join(", ");
+        .join(" · ");
     Some((strongest, text))
 }
 
@@ -421,11 +423,15 @@ mod tests {
         assert_eq!(summary(&[Idle, Idle]), None);
         assert_eq!(
             summary(&[Working, Idle, NeedsYou, Working]),
-            Some((NeedsYou, "1 needs you, 2 working".to_owned()))
+            Some((NeedsYou, "2 working · 1 needs you".to_owned()))
+        );
+        assert_eq!(
+            summary(&[Waiting, Working, Waiting, Waiting]),
+            Some((Working, "1 working · 3 waiting".to_owned()))
         );
         assert_eq!(
             summary(&[Finished, NeedsYou, NeedsYou, Failed]),
-            Some((NeedsYou, "2 need you, 1 failed, 1 finished".to_owned()))
+            Some((NeedsYou, "2 need you · 1 failed · 1 finished".to_owned()))
         );
     }
 

@@ -58,7 +58,7 @@ mod requests;
 mod restarting;
 mod resuming;
 mod saying;
-mod scripts;
+pub mod scripts;
 pub mod scroll;
 mod search_panel;
 mod session;
@@ -71,6 +71,7 @@ mod shared_page;
 mod shared_panel;
 mod snapshot;
 mod source;
+mod standing;
 mod table;
 mod toss;
 mod updater;
@@ -86,6 +87,7 @@ mod workspace;
 use crate::wsl;
 pub use preferences::split as arguments;
 pub use scripts::lasted;
+use standing::{Standings, state_mark};
 pub use viewer::language::list;
 pub use windows::options as window_options;
 pub use workspace::Workspace;
@@ -331,6 +333,8 @@ pub struct Hub {
     pub state: State,
     pub index: Index,
     pub live: Live,
+    standings: Entity<Standings>,
+    _settles: Option<Task<()>>,
     pub jobs: Vec<Job>,
     in_wsl: Option<wsl::Agents>,
     pub naming: Option<String>,
@@ -478,6 +482,8 @@ impl Hub {
             state,
             index: Index::default(),
             live: Live::default(),
+            standings: cx.new(|_| Standings::default()),
+            _settles: None,
             jobs: Vec::new(),
             in_wsl: None,
             naming: None,
@@ -600,6 +606,7 @@ impl Hub {
             self.indexer.refresh();
         }
         self.live = next;
+        self.follow_standings(cx);
         self.without_tab
             .retain(|_, view| view.read(cx).is_running(cx));
         self.follow_called(cx);
@@ -1381,54 +1388,6 @@ pub fn tool(id: impl Into<ElementId>, name: IconName, tip: &'static str) -> Butt
         .icon(icon(name, 14.))
         .tooltip(tip)
         .accessibility_label(tip)
-}
-
-pub fn asleep_mark(cx: &App) -> AnyElement {
-    let muted = ink(cx).muted;
-    icon(IconName::Moon, 12.)
-        .text_color(muted)
-        .into_any_element()
-}
-
-pub fn state_mark(activity: Activity, cx: &App) -> AnyElement {
-    let ink = ink(cx);
-    let frame = || {
-        div()
-            .size(px(12.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-    };
-    match activity {
-        Activity::NeedsYou => {
-            return motion::calling(
-                frame()
-                    .rounded_full()
-                    .child(div().size(px(6.)).rounded_full().bg(ink.warning)),
-                ink.warning,
-            )
-            .into_any_element();
-        }
-        Activity::Failed => {
-            frame().child(icon(IconName::TriangleAlert, 12.).text_color(ink.danger))
-        }
-        Activity::Stalled => {
-            frame().child(icon(IconName::CirclePause, 12.).text_color(ink.warning))
-        }
-        Activity::Working => frame().child(motion::working(ink.text)),
-        Activity::Finished => frame().child(motion::popping(
-            icon(IconName::Check, 12.).text_color(ink.positive),
-        )),
-        Activity::Idle => frame().child(
-            div()
-                .size(px(7.))
-                .rounded_full()
-                .border_1()
-                .border_color(ink.muted),
-        ),
-    }
-    .into_any_element()
 }
 
 pub fn segments<T: Copy + PartialEq + 'static>(

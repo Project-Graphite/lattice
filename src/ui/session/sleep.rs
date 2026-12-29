@@ -2,12 +2,14 @@ use super::talk::beside;
 use super::{SessionEvent, SessionTab, foot};
 use crate::agents::{Agent, launch};
 use crate::live::Activity;
+use crate::standing::Mark;
 use crate::system::{is_running, local_time};
 use crate::terminal::Terminal;
 use crate::theme::ink;
 use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::saying::Message;
-use crate::ui::{asleep_mark, motion, now_ms};
+use crate::ui::standing::drawn_mark;
+use crate::ui::{motion, now_ms};
 use gpui_kit::*;
 use std::time::{Duration, Instant};
 
@@ -226,7 +228,7 @@ impl SessionTab {
             .text_color(ink.muted)
             .child(match self._waking {
                 Some(_) => motion::working(ink.muted).into_any_element(),
-                None => asleep_mark(cx),
+                None => drawn_mark(Mark::Asleep, false, cx),
             })
             .child(div().min_w_0().truncate().child(nap))
             .on_click(cx.listener(|this, _, _, cx| this.wake(cx)))

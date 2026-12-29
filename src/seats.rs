@@ -44,6 +44,7 @@ impl Mood {
             Activity::Failed => Self::Broken,
             Activity::Stalled => Self::Staring,
             Activity::Finished => Self::LeaningBack,
+            Activity::Waiting => Self::Sipping,
             Activity::Idle => Self::Dozing,
             Activity::Working => match doing.and_then(|doing| doing.split(' ').next()) {
                 Some("Editing") => Self::Scribbling,
@@ -51,6 +52,12 @@ impl Mood {
                 _ => Self::Thinking,
             },
         }
+    }
+
+    pub fn of_session(session: &LiveSession) -> Self {
+        let standing = session.standing();
+        let told = standing.doing.words().text();
+        Self::of(standing.doing.activity(), Some(&told))
     }
 
     pub fn busy(self) -> bool {
@@ -161,8 +168,11 @@ fn seat(session: &LiveSession, record: Option<&SessionRecord>, helpers: &[Helper
             .clone()
             .or_else(|| record.and_then(|record| record.model.clone())),
         title: session.title.clone(),
-        doing: session.doing.clone(),
-        mood: Mood::of(session.activity, session.doing.as_deref()),
+        doing: match session.shown() {
+            Activity::Working | Activity::Waiting => Some(session.standing().doing.words().text()),
+            _ => session.doing.clone(),
+        },
+        mood: Mood::of_session(session),
         account: session.account.clone(),
         folder: session.cwd.clone(),
         since_ms: session.since_ms,

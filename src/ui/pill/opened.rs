@@ -270,10 +270,8 @@ impl Pill {
         let ink = ink(cx);
         let state = State::of(session);
         let (done, all) = session.tasks;
-        let line = match order::line(session, Group::of(session)) {
-            order::Line::State(_, words) => words,
-            _ => session.activity.label().to_lowercase(),
-        };
+        let line = self.hub.read(cx).standing_of(session, cx);
+        let line = line.line(crate::ui::now_ms()).text();
         let badge = Mark {
             state,
             is_snoozed: order::is_snoozed(session),
@@ -283,10 +281,8 @@ impl Pill {
             state => colour(state, cx),
         });
         let told = [(0..line.len(), told)];
-        let took = order::running_ms(session, crate::ui::now_ms()).map(order::clock);
         let facts = [
             Some(line),
-            took,
             session.cwd.as_deref().map(files::name),
             session.branch.clone(),
             session.account.clone(),

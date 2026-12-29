@@ -5,6 +5,7 @@ pub mod call;
 pub mod claude;
 pub mod codex;
 pub mod copy;
+pub mod now;
 pub mod order;
 pub mod rpc;
 
@@ -12,6 +13,7 @@ use crate::agents::proposal::Proposed;
 use crate::agents::steps::{Ending, Step};
 use crate::agents::work::Todo;
 use crate::mailbox::Mailbox;
+use crate::standing::Doing;
 use beacon_core::PermissionKind;
 use call::Called;
 use serde::Serialize;
@@ -76,6 +78,15 @@ pub enum Event {
     Called(Called),
     Left(Option<u64>),
     StillRuns(usize),
+    Waits(Vec<Wait>),
+    Waited(String),
+    Rests,
+    Helper {
+        id: String,
+        name: String,
+    },
+    Through(String),
+    Tells(Option<Doing>),
     Fills(Vec<(String, u64)>),
     Servers(Vec<(String, String)>),
     Saves {
@@ -86,6 +97,20 @@ pub enum Event {
     Sandbox(Option<Sandbox>),
     Problem(String),
     Gone(Option<String>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Awaited {
+    Agent(String),
+    Command(String),
+    WakeUp(Option<u64>),
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wait {
+    pub id: String,
+    pub what: Awaited,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

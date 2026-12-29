@@ -866,7 +866,7 @@ impl Workspace {
         let sight = self.desk.read(cx).sight(hub);
         let live = hub.live.sessions.iter();
         live.filter(|session| {
-            session.activity == activity && sight.calls(&session.id, session.cwd.as_deref())
+            session.shown() == activity && sight.calls(&session.id, session.cwd.as_deref())
         })
         .count()
     }

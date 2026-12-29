@@ -129,8 +129,7 @@ pub fn shown(live: &Live) -> Vec<&LiveSession> {
     live.sessions
         .iter()
         .filter(|session| {
-            alerting(session).is_some()
-                || session.activity == Activity::Working && !session.headless
+            alerting(session).is_some() || session.activity.goes_on() && !session.headless
         })
         .collect()
 }
@@ -144,10 +143,12 @@ pub fn needs_you(live: &Live) -> bool {
 
 fn label(live: &Live) -> String {
     let sessions = live.sessions.iter();
-    let working = sessions
-        .clone()
-        .filter(|session| session.activity == Activity::Working)
-        .collect::<Vec<_>>();
+    let at = |activity| {
+        let sessions = live.sessions.iter();
+        let here = sessions.filter(|session| session.shown() == activity);
+        here.collect::<Vec<_>>()
+    };
+    let (working, resting) = (at(Activity::Working), at(Activity::Waiting));
     let (finished, waiting) = sessions
         .filter_map(|session| {
             let (_, needs) = alerting(session)?;
@@ -159,6 +160,7 @@ fn label(live: &Live) -> String {
         ([_, ..], ..) => format!("{} need you", waiting.len()),
         (_, [only], _) => only.title.clone(),
         (_, [_, ..], _) => format!("{} working", working.len()),
+        _ if !resting.is_empty() => format!("{} waiting", resting.len()),
         (_, _, [_, ..]) => format!("{} finished", finished.len()),
         _ => "Nothing running".to_owned(),
     }

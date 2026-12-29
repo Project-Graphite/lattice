@@ -338,9 +338,40 @@ export function register(on) {
 
   on('classic.Stop', async ($, e, next) => {
     const stopped = await next(e)
-    if (e.background_tasks && e.session_crons) tell({ k: 'left', count: e.background_tasks.length + e.session_crons.length, running: e.background_tasks.length })
+    if (e.background_tasks && e.session_crons) {
+      const tasks = e.background_tasks.map(({ id, type, command, agent_type, name, description }) => ({ id, type, name: command ?? agent_type ?? name ?? description }))
+      const wakes = e.session_crons.map(({ id, schedule, recurring }) => ({ id, schedule, recurring }))
+      tell({ k: 'left', count: tasks.length + wakes.length, running: tasks.length, tasks, wakes })
+    }
     return stopped
   })
+
+  on('classic.StopFailure', async ($, e, next) => {
+    const stopped = await next(e)
+    const limits = e.error === 'rate_limit' ? (await $.session.usage().catch(() => ({}))).rateLimits : []
+    tell({ k: 'failed', why: e.error, details: e.error_details, resets: limits?.find(({ percentUsed }) => percentUsed >= 100)?.resetsAt }, e.agent_id)
+    return stopped
+  })
+
+  on('session.compact', async ($, e, next) => {
+    if (e.trigger === 'precompute') return next(e)
+    tell({ k: 'compacts', on: true }, e.agentId)
+    try {
+      return await next(e)
+    } finally {
+      tell({ k: 'compacts', on: false }, e.agentId)
+    }
+  })
+
+  for (const door of ['delivery', 'queue', 'attachment']) {
+    on('session.append', { door }, ($, e, next) => {
+      for (const { text } of e.message.content) {
+        const id = text?.match(/<task-notification>\s*<task-id>([^<]+)<\/task-id>/)?.[1]
+        if (id) tell({ k: 'over', id }, e.agentId)
+      }
+      return next(e)
+    })
+  }
 
   for (const door of ['prompt', 'response', 'tool-result', 'command', 'delivery', 'compaction']) {
     on('session.append', { door }, async ($, e, next) => {
@@ -473,9 +504,11 @@ export function register(on) {
   })
 
   on('tool.call', async ($, e, next) => {
+    if (e.tool === 'Agent') tell({ k: 'helper', id: e.tool_use_id, name: e.subagent_type }, e.agentId)
     try {
       return await next(e)
     } finally {
+      tell({ k: 'through', id: e.tool_use_id }, e.agentId)
       decided(e.tool_use_id)
     }
   })

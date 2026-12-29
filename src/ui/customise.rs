@@ -511,6 +511,7 @@ impl Customise {
         let hub = self.hub.read(cx);
         let badge = |at_work| match at_work {
             Activity::Working => ink.positive,
+            Activity::Waiting => ink.muted,
             _ => ink.warning,
         };
         let line = |text: String| div().text_size(px(12.5)).child(text);

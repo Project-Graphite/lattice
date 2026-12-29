@@ -23,7 +23,8 @@ impl Hub {
             .filter(|live| live.id == *id)
             .any(|live| {
                 session.agent == Agent::Claude
-                    || matches!(live.activity, Activity::Working | Activity::NeedsYou)
+                    || live.activity.goes_on()
+                    || live.activity == Activity::NeedsYou
             });
         self.runs_here(id, cx) || in_use
     }

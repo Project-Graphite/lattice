@@ -14,8 +14,21 @@
 - **Terminals come back empty.** Each one opens again in its folder. Lattice never runs your command a second time.
 - **Background sessions.** Run a Claude Code session in the background, in its own worktree if you like. It continues after you close its tab or Lattice.
 - **Close a tab without stopping the agent.** Lattice asks whether an agent at work should stop or continue. The list then says **Runs without a tab**.
-- **Idle sessions sleep.** After an hour, an idle Claude Code session stops its process to free memory. Its tab stays open, and clicking, typing or sending a message wakes it. Sessions with active work or an unsent message stay awake.
-- **Status at a glance.** Each session shows its current task, progress, working time and context usage, which turns yellow and then red as it fills up. You can also see its model, effort, cost at list price and pull request.
+- **Idle sessions sleep.** After an hour, an idle Claude Code session stops its process to free memory. Its tab stays open, and clicking, typing or sending a message wakes it. Sessions with active work, background work or an unsent message stay awake.
+- **What each agent is doing.** Every session says what it is doing or waiting for, with the time: `Thinking`, ``Running `cargo test` ``, `Waiting for 3 agents`, ``Allow `git push`? `` or `Finished`. The words and marks are the same in tabs, the session list, conversations and the floating pill.
+
+  | Mark | Meaning |
+  | --- | --- |
+  | Moving squares | At work |
+  | Clock | Waiting for its own agents, commands or a set time, and continues by itself |
+  | Diamond | Waiting for you |
+  | Tick | Finished; green until you have seen it |
+  | Small square | Stopped by you |
+  | Triangle | Failed or not responding |
+  | Dash or moon | Ended or asleep |
+
+  Claude Code names the agents and commands it waits for. Codex tells how many agents it waits for, and Antigravity only that it waits.
+- **Status at a glance.** Each session shows its progress and context usage, which turns yellow and then red as it fills up. You can also see its model, effort, cost at list price and pull request.
 - **Switch agents.** **Resume with another agent…** starts a session of another agent in the same folder and gives it the conversation so far.
 - **WSL.** Run your agents and repositories in Linux and Lattice on Windows. Sessions, files, search, terminals, scripts, Git and pull requests all work inside your running distributions. Pull requests need the GitHub CLI inside the distribution.
 

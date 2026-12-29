@@ -253,6 +253,16 @@ impl<'a> Pen<'a> {
         self.filled(points, color);
     }
 
+    pub fn pierced(&mut self, points: &[At], middle: At, hole: f32, color: Hsla) {
+        let mut path = PathBuilder::fill();
+        let round = Self::ellipse_points(middle, (hole, hole), 0., TAU, 0.);
+        for outline in [points, &round] {
+            let outline = outline.iter().map(|&at| self.spot(at)).collect::<Vec<_>>();
+            path.add_polygon(&outline, true);
+        }
+        self.paint(path, color);
+    }
+
     pub fn slope(&mut self, points: &[At], angle: f32, [from, to]: [Hsla; 2]) {
         let from = linear_color_stop(from, 0.);
         self.filled(

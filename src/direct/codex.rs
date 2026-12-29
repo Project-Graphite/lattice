@@ -8,6 +8,7 @@ use crate::agents::proposal;
 use crate::agents::steps::{self, Ending, Step};
 use crate::agents::{Agent, options, prompts, work};
 use crate::risk;
+use crate::standing::Doing;
 use crate::tools;
 use crate::wsl;
 use beacon_core::PermissionKind;
@@ -138,6 +139,7 @@ pub struct Codex {
     plan: Option<String>,
     said: Option<String>,
     is_retrying: bool,
+    tells: Option<Doing>,
 }
 
 pub fn models(said: &Value) -> Vec<Model> {
@@ -204,6 +206,31 @@ pub(super) fn complaint(error: &Value) -> String {
         Some(more) => format!("{said}: {more}"),
         None => said.to_owned(),
     }
+}
+
+fn doing_after(error: &Value, retries: bool) -> Option<Doing> {
+    let said = text(&error["message"]);
+    if retries {
+        let count = said.split_whitespace().last();
+        let count = count.and_then(|count| count.split_once('/'));
+        let count = count.and_then(|(at, of)| Some((at.parse().ok()?, of.parse().ok()?)));
+        return Some(Doing::Retrying(count));
+    }
+    let info = &error["codexErrorInfo"];
+    let kind = info.as_object().and_then(|info| info.keys().next());
+    Some(match kind.map(String::as_str).or(info.as_str()) {
+        Some("usageLimitExceeded") => Doing::LimitReached(None),
+        Some("contextWindowExceeded") => Doing::Full,
+        Some("unauthorized") => Doing::SignIn,
+        Some(
+            "httpConnectionFailed"
+            | "responseStreamConnectionFailed"
+            | "responseStreamDisconnected",
+        ) => Doing::Disconnected,
+        Some("serverOverloaded") => Doing::Failed(Some("Model overloaded")),
+        Some("internalServerError") => Doing::Failed(Some("Server error")),
+        _ => return None,
+    })
 }
 
 fn snake(name: &str) -> String {
@@ -924,13 +951,14 @@ impl Codex {
         if goes_on && mem::take(&mut self.is_retrying) {
             self.said = None;
             out.tell(Event::Problem(String::new()));
+            self.tells(None, out);
         }
         let at = text(&params["itemId"]);
         let piece = text(&params["delta"]);
         match method {
             "turn/started" => {
                 self.turn = params["turn"]["id"].as_str().map(str::to_owned);
-                self.said = None;
+                (self.said, self.tells) = (None, None);
                 if !mem::replace(&mut self.is_busy, true) {
                     out.tell(Event::Began);
                 }
@@ -982,6 +1010,8 @@ impl Codex {
             "skills/changed" => self.ask_skills(out),
             "error" => {
                 self.is_retrying = params["willRetry"] == true;
+                let doing = doing_after(&params["error"], self.is_retrying);
+                self.tells(doing, out);
                 self.complain(&params["error"], out);
             }
             "guardianWarning" => self.complain(params, out),
@@ -1046,6 +1076,13 @@ impl Codex {
         true
     }
 
+    fn tells(&mut self, doing: Option<Doing>, out: &mut Out) {
+        if self.tells != doing {
+            self.tells.clone_from(&doing);
+            out.tell(Event::Tells(doing));
+        }
+    }
+
     fn complain(&mut self, error: &Value, out: &mut Out) {
         let said = complaint(error);
         if self.said.as_ref() != Some(&said) {
@@ -1058,6 +1095,7 @@ impl Codex {
         self.turn = None;
         self.cut(out);
         if turn["error"].is_object() {
+            self.tells(doing_after(&turn["error"], false), out);
             self.complain(&turn["error"], out);
         }
         let ending = match turn["status"].as_str() {
@@ -1151,6 +1189,9 @@ impl Codex {
                 text: None,
                 on_the_way: false,
             }),
+            (Some("contextCompaction"), _) => {
+                self.tells((!is_over).then_some(Doing::Summarising), out);
+            }
             (kind, _) => {
                 if let Some(mut step) = steps::codex_item(item) {
                     step.at_ms = item["startedAtMs"].as_u64();
@@ -2615,7 +2656,9 @@ mod tests {
             events,
             [
                 Event::Began,
+                Event::Tells(Some(Doing::Retrying(Some((1, 5))))),
                 problem("Reconnecting... 1/5: Too busy"),
+                Event::Tells(Some(Doing::LimitReached(None))),
                 problem("You've hit your usage limit"),
                 Event::Over(Ending::Failed)
             ]

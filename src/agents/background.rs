@@ -3,6 +3,7 @@ use super::{Agent, accounts, launch, text};
 use crate::live::Activity;
 use crate::mailbox::Mailbox;
 use crate::settings::Settings;
+use crate::standing::Doing;
 use crate::system::{Quietly, is_running};
 use crate::terminal::Launch;
 use crate::{files, wsl};
@@ -30,7 +31,7 @@ impl State {
         match state {
             "blocked" => Self::Blocked,
             "done" => Self::Done,
-            "failed" => Self::Failed,
+            "failed" | "crashed" => Self::Failed,
             "stopped" => Self::Stopped,
             _ if running => Self::Working,
             _ => Self::Stopped,
@@ -38,23 +39,21 @@ impl State {
     }
 
     pub fn activity(self) -> Activity {
+        self.doing().activity()
+    }
+
+    pub fn doing(self) -> Doing {
         match self {
-            Self::Working => Activity::Working,
-            Self::Blocked => Activity::NeedsYou,
-            Self::Done => Activity::Finished,
-            Self::Failed => Activity::Failed,
-            Self::Stopped => Activity::Idle,
+            Self::Working => Doing::Working,
+            Self::Blocked => Doing::NeedsYou,
+            Self::Done => Doing::Finished,
+            Self::Failed => Doing::Failed(None),
+            Self::Stopped => Doing::Ended,
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Working => "Working",
-            Self::Blocked => "Needs you",
-            Self::Done => "Done",
-            Self::Failed => "Failed",
-            Self::Stopped => "Stopped",
-        }
+    pub fn label(self) -> String {
+        self.doing().short()
     }
 }
 
@@ -422,7 +421,7 @@ mod tests {
         assert_eq!(working.detail, None);
         assert_eq!(read("working", false).state, State::Stopped);
         assert_eq!(read("blocked", false).state.activity(), Activity::NeedsYou);
-        assert_eq!(read("done", true).state.label(), "Done");
+        assert_eq!(read("done", true).state.label(), "Finished");
         assert!(job("x".to_owned(), b"{}", true, None, None).is_none());
     }
 

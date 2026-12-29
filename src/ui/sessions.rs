@@ -13,9 +13,10 @@ use super::motion::glide;
 use super::naming::{Naming, rename_entry};
 use super::parts::{HubExt, Pressed, chevron, choice_button, entry, grows, one_line, quiet, tip};
 use super::session::call_item;
+use super::standing::{self, Look, Words, drawn_mark};
 use super::{
-    Hub, Open, agent_icon, ago, asleep_mark, context, empty, heading, icon, panel_header, row,
-    state_mark, tool, until,
+    Hub, Open, agent_icon, ago, context, empty, heading, icon, panel_header, row, state_mark, tool,
+    until,
 };
 use crate::agents::background::{attach, logs};
 use crate::agents::launch::{self, attach_command, can_resume, resume_command, windows_terminal};
@@ -26,6 +27,7 @@ use crate::files;
 use crate::handed::SESSION;
 use crate::live::{Activity, LiveSession};
 use crate::settings::State;
+use crate::standing::{Mark, Standing};
 use crate::terminal::Launch;
 use crate::theme::ink;
 use crate::ui::scroll::Scrolls;
@@ -281,7 +283,7 @@ impl SessionsPanel {
             .filter(|session| {
                 let id = &session.id;
                 self.shows
-                    .is_none_or(|show| show.takes(hub, id, hub.activity_of(id)))
+                    .is_none_or(|show| show.takes(hub, id, hub.shown_of(id)))
             })
             .map(|session| Within {
                 session: session.id.clone(),
@@ -550,20 +552,21 @@ impl SessionsPanel {
                     .beacon
                     .as_ref()
                     .and_then(|beacon| beacon.snoozed_until_ms);
+                let (told, when) = standing::untold(session);
                 let detail = detail([
                     hub.job(&session.id).map(|_| "Background".to_owned()),
                     hub.kept_running(&session.id),
                     snoozed.map(|until_ms| format!("Muted for {}", until(until_ms))),
                     place(session.cwd.as_deref()),
-                    session.doing.clone(),
+                    told,
                 ]);
                 self.session_row(
                     session.id.clone(),
-                    Some(session.activity),
+                    Some((standing::look(session), hub.words_of(session, cx))),
                     session.title.clone(),
                     session.agent,
                     detail,
-                    ago(session.since_ms),
+                    when,
                     cx,
                 )
             }
@@ -575,16 +578,14 @@ impl SessionsPanel {
                 let Some(job) = hub.jobs.get(at) else {
                     return div().into_any_element();
                 };
+                let is_new = hub.job_activity(job) == Activity::Finished;
+                let doing = job.state.doing();
                 self.session_row(
                     job.session_id.clone(),
-                    Some(hub.job_activity(job)),
+                    Some(((doing.mark(), is_new), hub.words(Standing::new(doing, 0)))),
                     hub.job_name(job).clone(),
                     Some(Agent::Claude),
-                    format!(
-                        "Background · {} · {}",
-                        job.state.label(),
-                        files::name(&job.cwd)
-                    ),
+                    format!("Background · {}", files::name(&job.cwd)),
                     ago(job.updated_ms),
                     cx,
                 )
@@ -704,7 +705,7 @@ impl SessionsPanel {
     fn session_row(
         &self,
         id: String,
-        activity: Option<Activity>,
+        told: Option<(Look, Words)>,
         title: String,
         agent: Option<Agent>,
         detail: String,
@@ -720,12 +721,15 @@ impl SessionsPanel {
             .holding(self.hub.read(cx).session_member(&id));
         let hub = self.hub.read(cx);
         let fill = hub.fill(&id);
-        let mark = match activity {
-            None | Some(Activity::Idle) if hub.state.unread.contains(&id) => {
+        let (look, words) = told.unzip();
+        let mark = match look {
+            None | Some((Mark::None | Mark::Stopped | Mark::Done, _))
+                if hub.state.unread.contains(&id) =>
+            {
                 state_mark(Activity::Finished, cx)
             }
-            Some(activity) => state_mark(activity, cx),
-            None if hub.is_asleep(&id) => asleep_mark(cx),
+            Some((mark, is_new)) => drawn_mark(mark, is_new, cx),
+            None if hub.is_asleep(&id) => drawn_mark(Mark::Asleep, false, cx),
             None => div().into_any_element(),
         };
         let naming = self.naming.as_ref().filter(|naming| naming.id == id);
@@ -780,7 +784,10 @@ impl SessionsPanel {
                     .child(agent_icon(agent, 12.).text_color(ink.muted))
                     .child(name)
                     .child(mark)
-                    .child(quiet(11.5, when, cx))
+                    .child(match words {
+                        Some(words) => quiet(11.5, words.short(), cx),
+                        None => quiet(11.5, when, cx),
+                    })
             } else {
                 v_flex()
                     .flex_1()
@@ -793,6 +800,7 @@ impl SessionsPanel {
                             .text_size(px(11.5))
                             .text_color(ink.muted)
                             .child(agent_icon(agent, 12.))
+                            .children(words)
                             .child(one_line(detail))
                             .children(fill.map(|fill| context::mark(fill, "row-context", cx)))
                             .child(when),

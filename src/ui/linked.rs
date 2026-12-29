@@ -1,5 +1,6 @@
 use super::Hub;
 use crate::live::{Activity, InLattice, Live, LiveSession};
+use crate::standing::Standing;
 use gpui_kit::*;
 use std::collections::HashSet;
 
@@ -13,11 +14,13 @@ pub struct Linked {
     pub doing: Option<String>,
     pub tasks: (u32, u32),
     pub still_runs: bool,
+    pub standing: Standing,
 }
 
 impl Linked {
     fn told(&self, quiet_until_ms: Option<u64>, is_alone: bool) -> InLattice {
         InLattice {
+            standing: Some(self.standing.clone()),
             needs: self.needs.filter(|_| quiet_until_ms.is_none()),
             about: self.doing.clone(),
             is_alone,
@@ -36,7 +39,23 @@ impl Hub {
 
     pub(super) fn link(&mut self, id: &str, link: Linked, cx: &mut Context<Self>) {
         let activity = link.activity;
-        let before = self.links.insert(id.to_owned(), link);
+        let before = self.links.insert(id.to_owned(), link.clone());
+        let only_words = before.as_ref().is_some_and(|before| {
+            let standing = link.standing.clone();
+            before.standing.doing.activity() == standing.doing.activity()
+                && Linked {
+                    standing,
+                    ..before.clone()
+                } == link
+        });
+        let mut live = self.live.sessions.iter_mut();
+        let here = live
+            .find(|session| session.id == id)
+            .and_then(|session| session.lattice.as_mut());
+        if only_words && let Some(here) = here {
+            here.standing = Some(link.standing);
+            return self.words_changed(cx);
+        }
         if before.is_some_and(|before| before.activity == Activity::NeedsYou) {
             self.stop_asking(id, activity);
         }

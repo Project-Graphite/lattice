@@ -17,17 +17,25 @@ const PAGE: isize = 12;
 pub(super) enum Show {
     NeedsYou,
     Working,
+    Waiting,
     Failed,
     Unread,
 }
 
 impl Show {
-    const ALL: [Self; 4] = [Self::NeedsYou, Self::Working, Self::Failed, Self::Unread];
+    const ALL: [Self; 5] = [
+        Self::NeedsYou,
+        Self::Working,
+        Self::Waiting,
+        Self::Failed,
+        Self::Unread,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::NeedsYou => Activity::NeedsYou.label(),
             Self::Working => Activity::Working.label(),
+            Self::Waiting => Activity::Waiting.label(),
             Self::Failed => Activity::Failed.label(),
             Self::Unread => "Unread",
         }
@@ -37,6 +45,7 @@ impl Show {
         match self {
             Self::NeedsYou => activity == Some(Activity::NeedsYou),
             Self::Working => matches!(activity, Some(Activity::Working | Activity::Stalled)),
+            Self::Waiting => activity == Some(Activity::Waiting),
             Self::Failed => activity == Some(Activity::Failed),
             Self::Unread => hub.is_unread(id, activity),
         }

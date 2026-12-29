@@ -303,12 +303,15 @@ impl RenderOnce for Filling {
     }
 }
 
-pub fn popping(icon: Icon) -> AnimationElement<Icon> {
-    icon.with_animation("pop", Animation::new(PACE.get().slow), |icon, passed| {
-        let past = passed - 1.;
-        let scale = 1. + 2.7 * past.powi(3) + 1.7 * past.powi(2);
-        icon.transform(Transformation::scale(size(scale, scale)))
-    })
+pub fn settling(drawn: impl Fn(f32) -> Div + 'static) -> AnimationElement<Div> {
+    div().with_animation(
+        "pop",
+        Animation::new(PACE.get().slow),
+        move |frame, passed| {
+            let past = passed - 1.;
+            frame.child(drawn(1. + 2.7 * past.powi(3) + 1.7 * past.powi(2)))
+        },
+    )
 }
 
 pub fn calling(ring: Div, color: Hsla) -> AnimationElement<Div> {
@@ -427,24 +430,56 @@ impl Working {
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
-                    let dot = size / 11.;
-                    for x in 0..3 {
-                        for y in 0..3 {
-                            let corner = bounds.origin
-                                + point(px(4. * dot * x as f32), px(4. * dot * y as f32));
-                            window.paint_quad(
-                                fill(
-                                    Bounds::new(corner, gpui_kit::size(px(3. * dot), px(3. * dot))),
-                                    color.opacity(strength(mark, turn, x, y)),
-                                )
-                                .corner_radii(px(dot)),
-                            );
-                        }
-                    }
+                    paint_squares(window, bounds.origin, size, mark, turn, color);
                 },
             )
             .size_full(),
         )
+    }
+}
+
+fn paint_squares(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    size: f32,
+    mark: WorkingMark,
+    turn: f32,
+    color: Hsla,
+) {
+    let dot = size / 11.;
+    for x in 0..3 {
+        for y in 0..3 {
+            let corner = origin + point(px(4. * dot * x as f32), px(4. * dot * y as f32));
+            window.paint_quad(
+                fill(
+                    Bounds::new(corner, gpui_kit::size(px(3. * dot), px(3. * dot))),
+                    color.opacity(strength(mark, turn, x, y)),
+                )
+                .corner_radii(px(dot)),
+            );
+        }
+    }
+}
+
+pub fn paint_working(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    size: f32,
+    turn: f32,
+    color: Hsla,
+) {
+    paint_squares(window, origin, size, MARK.get(), turn, color);
+}
+
+pub fn working_round() -> (Duration, usize) {
+    round_of(MARK.get())
+}
+
+fn round_of(mark: WorkingMark) -> (Duration, usize) {
+    match mark {
+        WorkingMark::Lap => (ROUND, RING.len()),
+        WorkingMark::Sweep | WorkingMark::Bars => (ROUND, 2 * RING.len()),
+        WorkingMark::Breath => (2 * ROUND, 3 * RING.len()),
     }
 }
 
@@ -466,11 +501,7 @@ struct Turning(Working);
 impl Render for Turning {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let working = self.0;
-        let (round, steps) = match working.mark {
-            WorkingMark::Lap => (ROUND, RING.len()),
-            WorkingMark::Sweep | WorkingMark::Bars => (ROUND, 2 * RING.len()),
-            WorkingMark::Breath => (2 * ROUND, 3 * RING.len()),
-        };
+        let (round, steps) = round_of(working.mark);
         div().flex_shrink_0().with_animation(
             "turning",
             Animation::new(round).repeat_synced().with_steps(steps),

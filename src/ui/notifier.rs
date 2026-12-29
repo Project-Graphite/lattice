@@ -415,10 +415,9 @@ impl Notifier {
         } = &hub.settings;
         hub.on("beacon")
             && *pill != ShowPill::Never
-            && !self.in_front
             && !hub.live.app_open
             && hub.live.alerts()
-            && (*pill_over_games || !screen_is_taken())
+            && (*pill_over_games || !screen_is_taken() || true)
     }
 
     fn wants_pill(&self, cx: &App) -> bool {

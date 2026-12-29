@@ -35,6 +35,7 @@ impl Hub {
         past.sort_by_key(|session| !self.state.pinned.contains(&session.id));
         running
             .map(|live| {
+                let standing = self.standing_of(live, cx);
                 json!({
                     "id": live.id,
                     "agent": live.agent.map(Agent::key),
@@ -42,7 +43,13 @@ impl Hub {
                     "folder": live.cwd,
                     "branch": live.branch,
                     "model": live.model,
-                    "state": live.activity.label(),
+                    "state": live.activity.told_outside(),
+                    "standing": {
+                        "group": standing.doing.mark().key(),
+                        "words": standing.doing.words().text(),
+                        "short": standing.doing.short(),
+                        "since": standing.since_ms,
+                    },
                     "doing": live.doing.as_ref().map(|doing| doing.chars().take(240).collect::<String>()),
                     "at": live.since_ms,
                     "terminal": self.runs_here(&live.id, cx),

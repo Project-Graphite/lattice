@@ -69,6 +69,7 @@ mod shortcut;
 mod snippets;
 #[cfg_attr(target_os = "linux", path = "linux/socket.rs")]
 mod socket;
+mod standing;
 mod status_line;
 mod strata;
 #[cfg_attr(target_os = "linux", path = "linux/system.rs")]

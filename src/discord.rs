@@ -55,24 +55,34 @@ impl Shown {
     ) -> Option<Self> {
         let doing = |activity| {
             let sessions = live.sessions.iter();
-            sessions.filter(move |session| session.activity == activity)
+            sessions.filter(move |session| session.shown() == activity)
         };
-        let [working, waiting] =
-            [Activity::Working, Activity::NeedsYou].map(|activity| doing(activity).count());
-        if wanted.only_at_work && working + waiting == 0 {
+        let order = [Activity::Working, Activity::Waiting, Activity::NeedsYou];
+        let counts = order.map(|activity| (activity, doing(activity).count()));
+        let counts = counts.into_iter().filter(|(_, count)| *count > 0);
+        let counts = counts.collect::<Vec<_>>();
+        if wanted.only_at_work && counts.is_empty() {
             return None;
         }
         let agents = |count| match count {
             1 => "1 agent".to_owned(),
             _ => format!("{count} agents"),
         };
-        let count = match (working, waiting) {
-            (0, 0) => None,
-            (_, 0) => Some(format!("{} working", agents(working))),
-            (0, _) => Some(format!("{} waiting for an answer", agents(waiting))),
-            _ => Some(format!("{} working, {waiting} waiting", agents(working))),
-        };
-        let title = [Activity::Working, Activity::NeedsYou]
+        let parts = counts.iter().enumerate().map(|(at, (activity, count))| {
+            let what = match activity {
+                Activity::Working => "working",
+                Activity::Waiting => "waiting",
+                _ if *count == 1 => "needs you",
+                _ => "need you",
+            };
+            match at {
+                0 => format!("{} {what}", agents(*count)),
+                _ => format!("{count} {what}"),
+            }
+        });
+        let parts = parts.collect::<Vec<_>>().join(" · ");
+        let count = Some(parts).filter(|parts| !parts.is_empty());
+        let title = order
             .into_iter()
             .filter(|_| wanted.title)
             .find_map(|activity| doing(activity).min_by_key(|at| (at.since_ms, &at.id)))
@@ -89,7 +99,7 @@ impl Shown {
             (folder, branch) => folder.or(branch),
         };
         let mut who = BTreeMap::<String, BTreeSet<String>>::new();
-        for session in doing(Activity::Working).chain(doing(Activity::NeedsYou)) {
+        for session in order.into_iter().flat_map(doing) {
             let agent = session.agent.filter(|_| wanted.agents);
             let model = session.model.as_deref().filter(|_| wanted.models);
             match (agent, model.map(model_name)) {
@@ -127,11 +137,7 @@ impl Shown {
             state: Some(short(state)).filter(|state| !state.is_empty()),
             since_ms: wanted.time.then_some(since_ms),
             pictures: wanted.pictures,
-            at_work: match (working, waiting) {
-                (0, 0) => None,
-                (0, _) => Some(Activity::NeedsYou),
-                _ => Some(Activity::Working),
-            },
+            at_work: counts.first().map(|(activity, _)| *activity),
             link: wanted.link,
         })
     }
@@ -373,7 +379,7 @@ mod tests {
             change(&mut wanted);
             Shown::new(&wanted, live, orchard, 4_200_000, 1_000).map(|shown| shown.activity())
         };
-        let count = "2 agents working, 1 waiting";
+        let count = "2 agents working · 1 needs you";
         assert_eq!(told(|_| {}, &live), Some(json!({ "details": count })));
         for (change, state) in [
             (

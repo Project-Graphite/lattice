@@ -18,6 +18,7 @@ pub enum Chosen {
 pub struct Told {
     pub waiting: usize,
     pub working: usize,
+    pub rests: usize,
     pub finished: usize,
     pub has_beacon: bool,
     pub snoozed_until: Option<String>,
@@ -35,7 +36,7 @@ pub struct Choice {
 impl Told {
     pub fn of(live: &Live, settings: &Settings, snoozed_until: Option<String>) -> Self {
         let sessions = || live.sessions.iter().filter(|session| !session.headless);
-        let count = |activity| sessions().filter(|s| s.activity == activity).count();
+        let count = |activity| sessions().filter(|s| s.shown() == activity).count();
         let finished = count(Activity::Finished);
         let alerting = live.sessions.iter().filter_map(crate::alerts::alerting);
         Self {
@@ -43,6 +44,7 @@ impl Told {
                 .filter(|(_, needs)| *needs != crate::alerts::FINISHED)
                 .count(),
             working: count(Activity::Working),
+            rests: count(Activity::Waiting),
             finished,
             has_beacon: live.config.is_some(),
             snoozed_until,
@@ -58,6 +60,7 @@ impl Told {
         let parts = [
             (self.waiting, format!("{} {needs} you", self.waiting)),
             (self.working, format!("{} working", self.working)),
+            (self.rests, format!("{} waiting", self.rests)),
             (self.finished, format!("{} finished", self.finished)),
         ];
         let parts = parts.into_iter().filter(|(count, _)| *count > 0);

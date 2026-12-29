@@ -8,8 +8,8 @@ use super::parts::{Pressed, dispatches, one_line, opens};
 use super::requests::{LETTERS, RequestCard, press, sync};
 use super::usage::limits;
 use super::{
-    Hub, Open, agent_icon, ago, context, empty, heading, icon, now_ms, parts, row, state_mark,
-    tool, workspace,
+    Hub, Open, agent_icon, ago, context, empty, heading, icon, now_ms, parts, row, standing, tool,
+    workspace,
 };
 use crate::agents::{Agent, Origin};
 use crate::files;
@@ -190,6 +190,7 @@ impl Home {
         .collect::<Vec<_>>()
         .join(" · ");
         let (done, all) = session.tasks;
+        let (told, when) = standing::untold(session);
         let card = v_flex()
             .id(SharedString::from(session.id.clone()))
             .pressable(session.title.clone(), ink)
@@ -204,13 +205,13 @@ impl Home {
                     .gap_2()
                     .text_size(px(12.))
                     .text_color(ink.muted)
-                    .child(state_mark(session.activity, cx))
-                    .child(session.activity.label())
+                    .child(standing::mark_of(session, cx))
+                    .child(self.hub.read(cx).words_of(session, cx))
                     .when(self.hub.read(cx).job(&session.id).is_some(), |this| {
                         this.child(parts::chip("Background", cx))
                     })
                     .child(div().flex_1())
-                    .child(ago(session.since_ms))
+                    .child(div().flex_shrink_0().child(when))
                     .child(agent_icon(session.agent, 13.)),
             )
             .child(
@@ -225,7 +226,7 @@ impl Home {
                     .truncate()
                     .text_size(px(12.))
                     .text_color(ink.muted)
-                    .child(session.doing.clone().unwrap_or_default()),
+                    .child(told.unwrap_or_default()),
             )
             .child(div().flex_1())
             .child(
@@ -406,7 +407,7 @@ impl Home {
         let ink = ink(cx);
         let working = self
             .live_here(cx)
-            .filter(|session| session.activity == Activity::Working)
+            .filter(|session| session.shown() == Activity::Working)
             .collect::<Vec<_>>();
         let hub = self.hub.read(cx);
         let sitting = hub
@@ -428,7 +429,7 @@ impl Home {
             .map(|session| {
                 (
                     Persona::of(session.agent, session.model.as_deref()),
-                    Mood::of(session.activity, session.doing.as_deref()),
+                    Mood::of_session(session),
                 )
             })
             .collect::<Vec<_>>();
@@ -558,6 +559,9 @@ impl Focusable for Home {
 
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::env::var_os("RIG_STATES").is_some() {
+            return standing::rig_gallery(cx).into_any_element();
+        }
         let ink = ink(cx);
         let (idle, sessions) = self
             .live_here(cx)
@@ -722,5 +726,6 @@ impl Render for Home {
                             }),
                     )),
             )
+            .into_any_element()
     }
 }
