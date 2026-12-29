@@ -1,9 +1,12 @@
 use crate::agents::{Agent, accounts};
 use crate::mailbox::locked;
+use crate::settings::Settings;
 use crate::setup::{self, commented};
+use crate::terminal::Launch;
 use crate::tools::toml_text;
 use crate::{files, wsl};
 use serde_json::{Value, json};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,13 +22,16 @@ const COMPANY_RULES: [&str; 2] = ["allowManagedHooksOnly", "strictPluginOnlyCust
 const COMPANY_FILE: &str = "managed-settings.json";
 const LINUX_COMPANY: &str = "/etc/claude-code";
 const WINDOWS_COMPANY: &str = r"C:\Program Files\ClaudeCode";
-const LOCK_WAIT: Duration = Duration::from_secs(1);
+const LOCK_WAIT: Duration = Duration::from_secs(12);
 const LOCK_LEFT: Duration = Duration::from_secs(10);
-const CODEX_WAIT: Duration = Duration::from_secs(2);
+const UNHELD_WAIT: Duration = Duration::from_secs(1);
+const CODEX_WAIT: Duration = Duration::from_secs(10);
+const SAVES: usize = 5;
 
 type Written = Vec<(PathBuf, SystemTime)>;
 
-static TRUSTED_HOOKS: Mutex<Vec<Written>> = Mutex::new(Vec::new());
+static TRUSTED_HOOKS: Mutex<Vec<(OsString, Written)>> = Mutex::new(Vec::new());
+static SAVING: Mutex<()> = Mutex::new(());
 
 struct Root {
     folder: PathBuf,
@@ -38,7 +44,8 @@ impl Root {
         let folder = setup::above(&cwd).pop().unwrap_or(&cwd);
         Self {
             is_repository: folder.join(".git").exists(),
-            folder: setup::main_checkout(folder).unwrap_or_else(|| folder.to_owned()),
+            folder: setup::main_checkout(folder)
+                .map_or_else(|| folder.to_owned(), |main| on_the_drive_of(&cwd, main)),
         }
     }
 
@@ -86,6 +93,13 @@ fn spellings(cwd: &Path) -> Option<[PathBuf; 2]> {
     Some([drive.to_uppercase(), drive.to_lowercase()].map(|drive| format!("{drive}:{rest}").into()))
 }
 
+fn on_the_drive_of(cwd: &Path, folder: PathBuf) -> PathBuf {
+    let drive = |path: &Path| path.as_os_str().as_encoded_bytes().first().copied();
+    let mut spelled = spellings(&folder).into_iter().flatten();
+    let same = spelled.find(|spelled| drive(spelled) == drive(cwd));
+    same.unwrap_or(folder)
+}
+
 fn spelled(cwd: PathBuf, config: &Path) -> PathBuf {
     let Some([usual, other]) = spellings(&cwd) else {
         return cwd;
@@ -99,38 +113,112 @@ fn spelled(cwd: PathBuf, config: &Path) -> PathBuf {
     }
 }
 
-pub fn in_claude(cwd: PathBuf, account: Option<&Path>, trusts: bool, home: &Path) -> PathBuf {
-    let place = match wsl::split(&cwd) {
-        Some(_) if !trusts => None,
-        Some((distro, _)) => wsl::home_of(&distro).map(|(_, home)| {
+struct Place {
+    own: PathBuf,
+    config: PathBuf,
+    home: PathBuf,
+    companies: Vec<PathBuf>,
+}
+
+impl Place {
+    fn of(cwd: &Path, account: Option<&Path>, home: &Path) -> Option<Self> {
+        if let Some((distro, _)) = wsl::split(cwd) {
+            let (_, home) = wsl::home_of(&distro)?;
             let companies = [LINUX_COMPANY, "/mnt/c/Program Files/ClaudeCode"];
-            let companies = companies.map(|folder| wsl::unc(&distro, folder)).to_vec();
-            (
-                home.join(".claude"),
-                home.join(".claude.json"),
+            return Some(Self {
+                own: home.join(".claude"),
+                config: home.join(".claude.json"),
                 home,
-                companies,
-            )
-        }),
-        None => {
-            let own = account.map_or_else(|| accounts::claude_home(home), Path::to_owned);
-            let company = if cfg!(windows) {
-                WINDOWS_COMPANY
-            } else {
-                LINUX_COMPANY
-            };
-            let config = accounts::claude_config(home, account);
-            Some((own, config, home.to_owned(), vec![company.into()]))
+                companies: companies.map(|folder| wsl::unc(&distro, folder)).to_vec(),
+            });
         }
-    };
-    let Some((own, config, home, companies)) = place else {
+        let company = if cfg!(windows) {
+            WINDOWS_COMPANY
+        } else {
+            LINUX_COMPANY
+        };
+        Some(Self {
+            own: account.map_or_else(|| accounts::claude_home(home), Path::to_owned),
+            config: accounts::claude_config(home, account),
+            home: home.to_owned(),
+            companies: vec![company.into()],
+        })
+    }
+
+    fn asks(&self, cwd: &Path) -> bool {
+        let written = fs::read_to_string(&self.config).ok();
+        let folder = written.zip(answered_folder(cwd, &self.home));
+        folder.is_some_and(|(written, folder)| {
+            answered(&written, &folder).is_ok_and(|new| new.is_some())
+        }) && !is_decided(&self.own, &self.companies)
+    }
+
+    fn answer(&self, cwd: &Path) {
+        if !is_decided(&self.own, &self.companies) {
+            (0..SAVES).any(|_| save(cwd, &self.config, &self.home) != Ok(false));
+        }
+    }
+}
+
+pub fn in_claude(cwd: PathBuf, account: Option<&Path>, trusts: bool, home: &Path) -> PathBuf {
+    if !trusts && wsl::split(&cwd).is_some() {
+        return cwd;
+    }
+    let Some(place) = Place::of(&cwd, account, home) else {
         return cwd;
     };
-    let cwd = spelled(cwd, &config);
-    if trusts && !is_decided(&own, &companies) {
-        let _ = save(&cwd, &config, &home);
+    let cwd = spelled(cwd, &place.config);
+    if trusts {
+        place.answer(&cwd);
     }
     cwd
+}
+
+pub struct Answers {
+    agent: Agent,
+    cwd: PathBuf,
+    account: Option<PathBuf>,
+    args: Vec<String>,
+    home: PathBuf,
+}
+
+impl Answers {
+    pub fn missing(
+        agent: Agent,
+        cwd: &Path,
+        launch: &Launch,
+        settings: &Settings,
+        home: &Path,
+    ) -> Option<Self> {
+        let account = launch.env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        let mut pairs = launch.args.windows(2);
+        let trusted = pairs.find(|pair| pair[0] == "-c" && pair[1].starts_with("projects={"));
+        let is_missing = match agent {
+            _ if !settings.trust_folders => false,
+            Agent::Claude => {
+                wsl::split(cwd).is_some()
+                    || Place::of(cwd, account.as_deref(), home).is_some_and(|place| place.asks(cwd))
+            }
+            Agent::Codex => trusted.is_some() && unknown_hooks(cwd).is_some(),
+            Agent::Antigravity => false,
+        };
+        is_missing.then(|| Self {
+            agent,
+            cwd: cwd.to_owned(),
+            account,
+            args: trusted.map(<[String]>::to_vec).unwrap_or_default(),
+            home: home.to_owned(),
+        })
+    }
+
+    pub fn save(&self) {
+        if self.agent == Agent::Codex {
+            return trust_codex_hooks(&self.cwd, &self.args, &self.home);
+        }
+        if let Some(place) = Place::of(&self.cwd, self.account.as_deref(), &self.home) {
+            place.answer(&self.cwd);
+        }
+    }
 }
 
 fn is_decided(own: &Path, companies: &[PathBuf]) -> bool {
@@ -192,34 +280,38 @@ fn is_same(folder: &Path, home: &Path) -> bool {
     }
 }
 
-fn save(cwd: &Path, config: &Path, home: &Path) -> Result<(), String> {
+fn answered_folder(cwd: &Path, home: &Path) -> Option<String> {
     let root = Root::of(cwd).folder;
-    if root.parent().is_none() || is_same(&root, home) || !cwd.is_dir() {
-        return Ok(());
-    }
-    let folder = Root::key(&root);
+    let is_left_out = root.parent().is_none() || is_same(&root, home) || !cwd.is_dir();
+    (!is_left_out).then(|| Root::key(&root))
+}
+
+fn save(cwd: &Path, config: &Path, home: &Path) -> Result<bool, String> {
+    let Some(folder) = answered_folder(cwd, home) else {
+        return Ok(true);
+    };
     let told = |problem: io::Error| problem.to_string();
     let read = || fs::read_to_string(config).map_err(told);
     if answered(&read()?, &folder)?.is_none() {
-        return Ok(());
+        return Ok(true);
     }
     if let Some((distro, inside)) = wsl::split(config) {
         let written = read()?;
         return match answered(&written, &folder)? {
-            Some(new) => wsl::swap(&distro, &inside, written.as_bytes(), new.as_bytes()),
-            None => Ok(()),
+            Some(new) => {
+                wsl::swap(&distro, &inside, written.as_bytes(), new.as_bytes()).map(|()| true)
+            }
+            None => Ok(true),
         };
     }
     let config = fs::canonicalize(config).map_err(told)?;
+    let _saving = locked(&SAVING);
     let _held = Lock::take(&config).ok_or("Claude Code is writing its file")?;
     let written = fs::read_to_string(&config).map_err(told)?;
     let Some(new) = answered(&written, &folder)? else {
-        return Ok(());
+        return Ok(true);
     };
-    match files::swap_whole(&config, written.as_bytes(), new.as_bytes()).map_err(told)? {
-        true => Ok(()),
-        false => Err("Claude Code's file changed meanwhile".to_owned()),
-    }
+    files::swap_whole(&config, written.as_bytes(), new.as_bytes()).map_err(told)
 }
 
 struct Lock(PathBuf);
@@ -230,17 +322,24 @@ impl Lock {
         lock.push(".lock");
         let lock = PathBuf::from(lock);
         let since = Instant::now();
-        while since.elapsed() < LOCK_WAIT {
+        loop {
             if fs::create_dir(&lock).is_ok() {
                 return Some(Self(lock));
             }
             let held = fs::metadata(&lock).and_then(|lock| lock.modified()).ok();
             let age = held.and_then(|held| held.elapsed().ok());
+            let patience = if age.is_some() {
+                LOCK_WAIT
+            } else {
+                UNHELD_WAIT
+            };
+            if since.elapsed() > patience {
+                return None;
+            }
             if age.is_none_or(|age| age < LOCK_LEFT) || fs::remove_dir(&lock).is_err() {
                 thread::sleep(Duration::from_millis(20));
             }
         }
-        None
     }
 }
 
@@ -310,11 +409,16 @@ fn codex_hooks(cwd: &Path) -> Written {
         .collect()
 }
 
+fn unknown_hooks(cwd: &Path) -> Option<(OsString, Written)> {
+    let hooks = (cwd.as_os_str().to_owned(), codex_hooks(cwd));
+    let is_known = hooks.1.is_empty() || locked(&TRUSTED_HOOKS).contains(&hooks);
+    (!is_known).then_some(hooks)
+}
+
 fn trust_codex_hooks(cwd: &Path, args: &[String], home: &Path) {
-    let hooks = codex_hooks(cwd);
-    if hooks.is_empty() || locked(&TRUSTED_HOOKS).contains(&hooks) {
+    let Some(hooks) = unknown_hooks(cwd) else {
         return;
-    }
+    };
     let (ends, ended) = channel();
     let (cwd, args, home) = (cwd.to_owned(), args.to_vec(), home.to_owned());
     thread::spawn(move || {
@@ -348,13 +452,7 @@ pub fn args(
     }
     match agent {
         Agent::Claude => Vec::new(),
-        Agent::Codex => {
-            let args = in_codex(cwd, home);
-            if !args.is_empty() {
-                trust_codex_hooks(cwd, &args, home);
-            }
-            args
-        }
+        Agent::Codex => in_codex(cwd, home),
         Agent::Antigravity => in_antigravity(cwd, given),
     }
 }
@@ -501,6 +599,105 @@ mod tests {
             assert_eq!(rig.known(&orchard), yes());
             assert_eq!(rig.known(folder), Value::Null);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_worktree_is_answered_under_the_drive_it_is_started_on() {
+        let rig = Rig::new("trust-tree-drive");
+        let orchard = rig.folder("orchard");
+        let own = rig.folder("orchard/.git/worktrees/tree");
+        let tree = rig.folder("tree");
+        let [usual, other] = spellings(&own).unwrap();
+        fs::write(tree.join(".git"), format!("gitdir: {}", other.display())).unwrap();
+        fs::write(own.join("commondir"), "../..").unwrap();
+        fs::write(own.join("gitdir"), tree.join(".git").to_str().unwrap()).unwrap();
+        assert_ne!(Root::key(&usual), Root::key(&other));
+        rig.start(&tree, true);
+        let [usual, other] = spellings(&orchard).unwrap();
+        assert_eq!(rig.known(&usual), yes());
+        assert_eq!(rig.known(&other), Value::Null);
+        let [_, tree] = spellings(&tree).unwrap();
+        rig.knows(&other, yes());
+        assert_eq!(rig.start(&tree, false).as_os_str(), tree.as_os_str());
+    }
+
+    #[test]
+    fn a_session_whose_folder_is_gone_is_answered_for_the_one_it_goes_on_in() {
+        let rig = Rig::new("trust-gone");
+        let orchard = rig.folder("orchard");
+        let programs = [".local/bin/claude", ".codex/bin/codex", ".gemini/bin/agy"];
+        for program in programs {
+            let program = rig.home.join(format!("{program}{EXE_SUFFIX}"));
+            fs::create_dir_all(program.parent().unwrap()).unwrap();
+            fs::write(program, "").unwrap();
+        }
+        let settings = Settings {
+            trust_folders: true,
+            ..Settings::default()
+        };
+        let started = |agent, folder: &Path| {
+            let started = launch::start(agent, folder.to_owned(), None, &settings, &rig.home);
+            let mut launch = started.unwrap();
+            launch::leave_deleted_folder(&mut launch, agent, &rig.home);
+            assert_eq!(launch.cwd.as_ref(), Some(&orchard));
+            launch
+        };
+        let deleted = orchard.join("trees").join("late-frost");
+        let shown = orchard.to_string_lossy();
+        let codex = started(Agent::Codex, &deleted).args;
+        assert!(codex.contains(&format!("projects={{'{shown}'={{trust_level='trusted'}}}}")));
+        let antigravity = started(Agent::Antigravity, &deleted).args;
+        let workspaces = json!({"trustedWorkspaces": [shown]}).to_string();
+        assert!(antigravity.contains(&workspaces));
+
+        let launch = started(Agent::Claude, &deleted);
+        assert_eq!(rig.known(&orchard), Value::Null);
+        let missing = || Answers::missing(Agent::Claude, &orchard, &launch, &settings, &rig.home);
+        missing().unwrap().save();
+        assert_eq!(rig.known(&orchard), yes());
+        assert!(missing().is_none());
+    }
+
+    #[test]
+    fn nothing_is_missing_when_the_option_is_off_or_a_company_decides() {
+        let rig = Rig::new("trust-missing");
+        let orchard = rig.folder("orchard");
+        let is_missing = |trust_folders| {
+            let settings = Settings {
+                trust_folders,
+                ..Settings::default()
+            };
+            let launch = Launch::default();
+            Answers::missing(Agent::Claude, &orchard, &launch, &settings, &rig.home).is_some()
+        };
+        assert!(is_missing(true) && !is_missing(false));
+        let remote = rig.home.join(".claude").join("remote-settings.json");
+        fs::write(remote, r#"{"allowManagedHooksOnly": true}"#).unwrap();
+        assert!(!is_missing(true));
+    }
+
+    #[test]
+    fn a_lock_that_a_dead_program_left_is_waited_out() {
+        let rig = Rig::new("trust-lock");
+        let orchard = rig.folder("orchard");
+        let lock = rig.home.join(".claude.json.lock");
+        fs::create_dir(&lock).unwrap();
+        let mut options = fs::File::options();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+            options.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        let left = SystemTime::now() - (LOCK_LEFT - Duration::from_millis(1500));
+        let held = options.open(&lock).unwrap();
+        held.set_modified(left).unwrap();
+        drop(held);
+        rig.start(&orchard, true);
+        assert_eq!(rig.known(&orchard), yes());
+        assert!(left.elapsed().unwrap() >= LOCK_LEFT && !lock.exists());
     }
 
     #[cfg(unix)]

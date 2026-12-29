@@ -1,7 +1,6 @@
 use super::element::indexed_color;
 use super::{
-    Back, FIRST_SIZE, Launch, Listener, TabNote, Terminal, TerminalEvent, listener, run, screen,
-    tags,
+    Back, FIRST_SIZE, Launch, Listener, TabNote, Terminal, TerminalEvent, listener, screen, tags,
 };
 use crate::agents::launch::image_paste;
 use crate::keeper::{Held, Keeper, Line, Listed, Look, News, Size, Start};
@@ -11,6 +10,7 @@ use crate::scripts::Script;
 use crate::settings::Settings;
 use crate::system;
 use crate::theme::{Ink, ink};
+use crate::trusting::Answers;
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
@@ -284,6 +284,7 @@ impl Terminal {
         launch: Launch,
         script: Option<Script>,
         tab: TabNote,
+        answers: Option<Answers>,
         settings: &Settings,
         cx: &mut App,
     ) -> io::Result<Entity<Self>> {
@@ -318,7 +319,7 @@ impl Terminal {
         Ok(Self::follow_keeper(
             keeper,
             id,
-            Some(start),
+            Some((start, answers)),
             (launch, note),
             settings,
             cx,
@@ -341,7 +342,7 @@ impl Terminal {
     fn follow_keeper(
         keeper: &Keeper,
         id: String,
-        start: Option<Start>,
+        start: Option<(Start, Option<Answers>)>,
         (launch, noted): (Launch, Note),
         settings: &Settings,
         cx: &mut App,
@@ -357,7 +358,13 @@ impl Terminal {
         };
         let is_new = start.is_some();
         let looks = look(settings, ink(cx));
-        let line = keeper.open(id.clone(), start, move |news| feeding.hear(news));
+        let (start, answers) = start.unzip();
+        let first = move || {
+            if let Some(answers) = answers.flatten() {
+                answers.save();
+            }
+        };
+        let line = keeper.open_after(first, id.clone(), start, move |news| feeding.hear(news));
         if !is_new {
             line.look(&looks);
         }
@@ -447,7 +454,11 @@ impl Terminal {
             Told::NotStarted => {
                 let (listener, early) = (kept.listener.clone(), kept.early.take());
                 self.kept = None;
-                self.start_here(listener, early, cx);
+                if !self.stopped {
+                    self.start_here(listener, early, cx);
+                } else if self.exit_code.is_none() {
+                    self.has_ended(1, cx);
+                }
             }
             Told::Gone if kept.has_screen || kept.is_new => {
                 kept.is_lost = true;
@@ -467,26 +478,6 @@ impl Terminal {
         }
         if let Some(kept) = &self.kept {
             kept.line.seen();
-        }
-    }
-
-    fn start_here(&mut self, listener: Listener, early: Vec<u8>, cx: &mut Context<Self>) {
-        let started = self
-            .launch
-            .start()
-            .and_then(|pty| run(pty, self.term.clone(), listener));
-        match started {
-            Ok((sender, pid)) => {
-                self.sender = Some(sender);
-                self.pid = pid;
-                self.began = Instant::now();
-                let size = std::mem::replace(&mut self.size, FIRST_SIZE);
-                self.resize(size);
-                if !early.is_empty() {
-                    self.write(early);
-                }
-            }
-            Err(problem) => cx.emit(TerminalEvent::Failed(problem.to_string())),
         }
     }
 
@@ -647,6 +638,7 @@ mod tests {
                 shell(&home),
                 None,
                 TabNote::default(),
+                None,
                 &settings,
                 cx,
             )
@@ -737,6 +729,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_terminal_that_was_stopped_opens_nothing_without_a_keeper(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let mut home = Home::new("terminal-stopped-early");
+        home.keeper = Keeper::started_by(&home.data, |_| Err(io::ErrorKind::NotFound.into()));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(Default::default(), cx);
+        });
+        let terminal = cx.update(|cx| {
+            let settings = Settings::default();
+            let tab = TabNote::default();
+            Terminal::open_kept(&home.keeper, shell(&home), None, tab, None, &settings, cx).unwrap()
+        });
+        terminal.update(cx, |terminal, cx| terminal.stop(cx));
+        home.until("the refusal", |_| {
+            cx.run_until_parked();
+            terminal.read_with(cx, |terminal, _| terminal.kept_id().is_none())
+        });
+        assert_eq!(terminal.read_with(cx, |terminal, _| terminal.pid()), None);
+        drop(terminal);
+        home.leave();
+    }
+
+    #[gpui_kit::test]
     fn without_a_keeper_a_terminal_opens_here_with_what_was_typed(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let mut home = Home::new("terminal-stays-here");
@@ -748,7 +764,7 @@ mod tests {
         let terminal = cx.update(|cx| {
             let settings = Settings::default();
             let tab = TabNote::default();
-            Terminal::open_kept(&home.keeper, shell(&home), None, tab, &settings, cx).unwrap()
+            Terminal::open_kept(&home.keeper, shell(&home), None, tab, None, &settings, cx).unwrap()
         });
         terminal.read_with(cx, |terminal, _| {
             assert!(terminal.kept_id().is_some());

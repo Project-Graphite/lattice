@@ -97,7 +97,7 @@ fn launch(
 ) -> Result<Launch, String> {
     let trusts = settings.trust_folders;
     let cwd = cwd.map(|cwd| match agent {
-        Agent::Claude => trusting::in_claude(cwd, account, trusts, home),
+        Agent::Claude => trusting::in_claude(cwd, account, false, home),
         _ => cwd,
     });
     let inside = cwd.as_deref().and_then(wsl::split);
@@ -126,7 +126,7 @@ fn launch(
     let mut launch = with_account(call(agent, args, cwd.clone(), home)?, account);
     if let Some(cwd) = cwd.filter(|_| trusts) {
         let is_script = launch.program == "cmd.exe";
-        let trusted = trusting::args(agent, &cwd, is_script, given, home);
+        let trusted = trusting::args(agent, closest_left(&cwd, home), is_script, given, home);
         launch.args.extend(trusted);
     }
     Ok(launch)
@@ -440,22 +440,35 @@ fn continued(
     )
 }
 
+fn closest_left<'a>(cwd: &'a Path, home: &'a Path) -> &'a Path {
+    if wsl::split(cwd).is_some() || cwd.is_dir() {
+        return cwd;
+    }
+    cwd.ancestors()
+        .find(|folder| folder.parent().is_some() && folder.is_dir())
+        .unwrap_or(home)
+}
+
 pub fn leave_deleted_folder(launch: &mut Launch, agent: Agent, home: &Path) -> Option<String> {
     let deleted = launch.cwd.take_if(|cwd| !cwd.is_dir())?;
-    let folder = deleted
-        .ancestors()
-        .find(|folder| folder.parent().is_some() && folder.is_dir())
-        .unwrap_or(home);
+    let folder = closest_left(&deleted, home).to_owned();
+    let told = format!(
+        "{} no longer exists, so the session continues in {}",
+        deleted.display(),
+        folder.display()
+    );
     if agent == Agent::Codex {
         let folder = folder.to_string_lossy().into_owned();
         launch.args.extend(["--cd".to_owned(), folder]);
     }
-    launch.cwd = Some(folder.to_owned());
-    Some(format!(
-        "{} no longer exists, so the session continues in {}",
-        deleted.display(),
-        folder.display()
-    ))
+    launch.cwd = Some(match agent {
+        Agent::Claude => {
+            let account = launch.env.get("CLAUDE_CONFIG_DIR").map(Path::new);
+            trusting::in_claude(folder, account, false, home)
+        }
+        _ => folder,
+    });
+    Some(told)
 }
 
 pub fn shell(cwd: Option<PathBuf>, settings: &Settings) -> Launch {

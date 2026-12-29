@@ -367,6 +367,7 @@ pub struct Hub {
     pub kept: HashSet<String>,
     pub terminals: HashMap<String, WeakEntity<Terminal>>,
     pub tabs: HashMap<String, WeakEntity<session::SessionTab>>,
+    unnamed: HashMap<String, WeakEntity<session::SessionTab>>,
     pub talks: HashMap<String, WeakEntity<session::SessionTab>>,
     pub call: Option<WeakEntity<session::SessionTab>>,
     asleep: HashMap<String, u64>,
@@ -536,6 +537,7 @@ impl Hub {
             behind: HashMap::new(),
             kept: HashSet::new(),
             terminals: HashMap::new(),
+            unnamed: HashMap::new(),
             tabs: HashMap::new(),
             talks: HashMap::new(),
             asleep: HashMap::new(),
@@ -599,6 +601,14 @@ impl Hub {
 
     fn hear(&mut self, mut next: Live, cx: &mut Context<Self>) {
         self.keep_what_is_on(&mut next);
+        self.unnamed.retain(|_, tab| {
+            tab.upgrade()
+                .is_some_and(|tab| tab.read(cx).is_still_unnamed(cx))
+        });
+        let mut known = HashSet::new();
+        next.sessions.retain(|session| {
+            !self.unnamed.contains_key(&session.id) && known.insert(session.id.clone())
+        });
         let mut inside = next.sessions.iter_mut().filter(|s| s.wsl.is_some());
         if let Some(first) = inside.next() {
             let front = system::front_title();
@@ -607,6 +617,7 @@ impl Hub {
             }
         }
         self.leave_out_sleepers(&mut next);
+        self.leave_out_what_went_on(&mut next, cx);
         self.show_links(&mut next);
         self.show_names(&mut next);
         live::sort(&mut next.sessions);
