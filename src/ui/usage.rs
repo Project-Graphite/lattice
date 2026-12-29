@@ -5,6 +5,7 @@ use super::{Hub, agent_icon, ago, heading, meter, tokens, tool, until};
 use crate::agents::limits::Limits;
 use crate::agents::{Agent, Usage, UsageRow};
 use crate::theme::{Ink, corner, ink, mono};
+use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
@@ -406,7 +407,7 @@ impl Render for UsageTab {
             .iter()
             .map(|usage| usage.cache_read)
             .sum::<u64>();
-        div().id("usage").size_full().overflow_y_scroll().child(
+        div().id("usage").size_full().scrolls().child(
             v_flex()
                 .p_8()
                 .gap_8()

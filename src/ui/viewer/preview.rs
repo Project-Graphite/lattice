@@ -2,6 +2,7 @@ use super::Shown;
 use super::media::{Picture, linked};
 use crate::office::ending;
 use crate::ui::Hub;
+use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableState};
@@ -128,7 +129,7 @@ impl Preview {
         }
     }
 
-    pub fn element(&self) -> AnyElement {
+    pub fn element(&self, cx: &App) -> AnyElement {
         match self {
             Self::Text {
                 state,
@@ -146,10 +147,11 @@ impl Preview {
                         TextView::new(state)
                             .image_source(move |link| linked(link, Some((&root, &images))))
                             .selectable(true)
-                            .scrollable(true)
                             .on_link_click(move |link, _, _, cx| {
                                 hub.update(cx, |hub, cx| hub.follow_link(link, Some(&folder), cx));
                             })
+                            .scrolls_by(state.read(cx).list_state())
+                            .size_full()
                             .px_8()
                             .py_4(),
                     )

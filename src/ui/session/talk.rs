@@ -16,6 +16,7 @@ use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::resuming::is_ours;
 use crate::ui::saying::{Message, NOT_READY, as_a_prompt, type_into};
 use crate::ui::scripts::lasted;
+use crate::ui::scroll::Scrolls;
 use crate::ui::session_details::SessionDetails;
 use crate::ui::viewer::media::linked;
 use crate::ui::{Open, drag, icon, motion, near_limit, now_ms, state_mark, tool};
@@ -633,7 +634,8 @@ impl SessionTab {
                         div()
                             .id("plan")
                             .max_h(px(360.))
-                            .overflow_y_scroll()
+                            .scrolls()
+                            .in_the_edge()
                             .text_size(px(self.look.0))
                             .child(
                                 TextView::markdown("plan-text", plan)
@@ -645,7 +647,8 @@ impl SessionTab {
                         div()
                             .id("question")
                             .max_h(px(280.))
-                            .overflow_y_scroll()
+                            .scrolls()
+                            .in_the_edge()
                             .text_size(self.small())
                             .child(question.text.clone())
                     }))

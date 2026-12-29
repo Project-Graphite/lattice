@@ -5,6 +5,7 @@ use crate::theme::{corner, ink};
 use crate::ui::composer::Adding;
 use crate::ui::parts::HubExt;
 use crate::ui::saying::Message;
+use crate::ui::scroll::Scrolls;
 use crate::ui::{icon, motion, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -219,7 +220,8 @@ impl SessionTab {
             v_flex()
                 .id("aside-said")
                 .max_h(px(TALLEST).min(window.viewport_size().height * 0.3))
-                .overflow_y_scroll()
+                .scrolls()
+                .in_the_edge()
                 .gap_2()
                 .child(div().font_semibold().child(question.clone()))
                 .children(answer.map(|answer| {

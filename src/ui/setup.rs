@@ -3,7 +3,7 @@ mod connection;
 use super::connect::Connect;
 use super::controls::{Card, cards, tracks};
 use super::motion::turned;
-use super::parts::{HubExt, button, confirm, menu_item, picks, quiet, spawn_then};
+use super::parts::{HubExt, button, confirm, grows, menu_item, picks, quiet, spawn_then};
 use super::parts::{Pressed, small_button, tip};
 use super::preferences::{joined, split};
 use super::saying::Message;
@@ -109,16 +109,18 @@ fn chooser<T: Clone + PartialEq + 'static>(
         return button.disabled(true).into_any_element();
     }
     button
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            let menu = menu.max_h(px(360.)).scrollable(options.len() > MANY);
-            options.iter().cloned().fold(menu, |menu, (name, option)| {
-                let (is_now, pick) = (now.as_ref() == Some(&option), pick.clone());
-                menu.item(
-                    PopupMenuItem::new(name)
-                        .checked(is_now)
-                        .on_click(move |_, _, cx| pick(option.clone(), cx)),
-                )
-            })
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+            options
+                .iter()
+                .cloned()
+                .fold(grows(menu, window), |menu, (name, option)| {
+                    let (is_now, pick) = (now.as_ref() == Some(&option), pick.clone());
+                    menu.item(
+                        PopupMenuItem::new(name)
+                            .checked(is_now)
+                            .on_click(move |_, _, cx| pick(option.clone(), cx)),
+                    )
+                })
         })
         .into_any_element()
 }

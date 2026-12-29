@@ -4,6 +4,7 @@ use super::{Language, inside};
 use crate::files;
 use crate::theme::{corner, ink};
 use crate::ui::parts::Pressed;
+use crate::ui::scroll::Scrolls;
 use crate::ui::viewer::format::language;
 use crate::ui::{Hub, row, tool};
 use gpui_kit::assets::IconName;
@@ -140,12 +141,12 @@ impl Peek {
                     .collect::<Vec<_>>()
             }),
         )
-        .track_scroll(&self.scroll)
         .flex_shrink_0()
         .w(px(LIST))
         .h_full()
         .border_l_1()
         .border_color(ink(cx).outline)
+        .scrolls_by(&self.scroll)
     }
 }
 

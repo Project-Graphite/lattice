@@ -12,6 +12,7 @@ use crate::finder::{self, Cache, Matcher};
 use crate::settings::Shared;
 use crate::system::CHOOSE_FOLDER;
 use crate::theme::{corner, ink};
+use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, h_flex, kbd::Kbd, v_flex};
@@ -23,7 +24,7 @@ use std::sync::Arc;
 
 const ROW: f32 = 36.;
 const HEADING: f32 = 30.;
-const TALLEST: f32 = 430.;
+const TALLEST: f32 = 600.;
 const TALLEST_UPRIGHT: f32 = 760.;
 const AROUND: f32 = 190.;
 const PINNED: f32 = ROW + 2. * EDGE;
@@ -844,8 +845,7 @@ impl Render for Palette {
                         .child(
                             div()
                                 .id("choices")
-                                .overflow_y_scroll()
-                                .track_scroll(&self.scroll)
+                                .scrolls_by(&self.scroll)
                                 .h(glide("choices-height", room, true, window, cx))
                                 .child(
                                     div()
@@ -875,7 +875,7 @@ impl Render for Palette {
                                 div()
                                     .absolute()
                                     .left_0()
-                                    .right_0()
+                                    .right_3()
                                     .bottom_0()
                                     .h(px(ROW))
                                     .bg(linear_gradient(

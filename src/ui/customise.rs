@@ -29,6 +29,7 @@ use crate::mods::{self, Mod, Run};
 use crate::settings::DiscordSettings;
 use crate::strata::{self, CREDENTIAL};
 use crate::theme::{corner, ink};
+use crate::ui::scroll::Scrolls;
 use crate::versions::{self, Install};
 use crate::{beacon, remote, settings, system};
 use added::{Added, Line, boxed, line, review, runs};
@@ -1882,7 +1883,7 @@ impl Render for Customise {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .overflow_y_scroll()
+                .scrolls()
                 .child(fade(
                     ("part-in", at),
                     div().px(room.around()).py_6().child(page(parts)),

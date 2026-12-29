@@ -37,6 +37,7 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+F` | Find text in a terminal, conversation or web page |
 | `F5`, `Ctrl+R` | In a web tab, reload the page |
 | `Ctrl+Up`, `Ctrl+Down` | Jump to the previous or next command in a terminal, or your previous or next message in a conversation |
+| `Up`, `Down`, `PageUp`, `PageDown`, `Home`, `End` | Scroll the part you are in or clicked last, when it has no use of its own for the key. While you type in a field, only `PageUp` and `PageDown` do |
 | Middle click | In a terminal or conversation, scroll by moving the mouse. Click, press a key or use the wheel to stop |
 | `Ctrl+Shift+A`, `Ctrl+Shift+L` | In a terminal, select all or clear it |
 | `Ctrl+Shift+M` | In a terminal, list problems from the output |

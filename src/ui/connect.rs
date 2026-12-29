@@ -3,6 +3,7 @@ use super::parts::spawn_then;
 use crate::agents::{self, accounts};
 use crate::connecting::{self, Agent, Who, plan_text};
 use crate::theme::mono;
+use crate::ui::scroll::{Scrolled, Scrolls};
 use gpui_kit::*;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -146,11 +147,12 @@ impl Connect {
     }
 }
 
-pub fn plan_box(id: &'static str, text: String, cx: &App) -> Stateful<Div> {
+pub fn plan_box(id: &'static str, text: String, cx: &App) -> Scrolled<Stateful<Div>> {
     div()
         .id(id)
         .max_h(px(220.))
-        .overflow_y_scroll()
+        .pr_3()
+        .scrolls()
         .font_family(mono(cx))
         .text_size(px(11.5))
         .child(text)

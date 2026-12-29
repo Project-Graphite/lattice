@@ -4,6 +4,7 @@ use crate::settings;
 use crate::strata::{Branch, Leaf, Note, Page, Pins, Written, toggle_pin, tree};
 use crate::theme::ink;
 use crate::ui::parts::{HubExt, Pressed, chevron, one_line, quiet, spawn_then};
+use crate::ui::scroll::{Scrolled, Scrolls};
 use crate::ui::{HubEvent, Open, empty, heading, icon, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::v_flex;
@@ -24,13 +25,8 @@ fn titled(title: &str) -> String {
     }
 }
 
-pub(super) fn listed(id: &'static str, rows: Vec<Stateful<Div>>) -> Stateful<Div> {
-    v_flex()
-        .id(id)
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .children(rows)
+pub(super) fn listed(id: &'static str, rows: Vec<Stateful<Div>>) -> Scrolled<Stateful<Div>> {
+    v_flex().id(id).flex_1().min_h_0().scrolls().children(rows)
 }
 
 pub(super) fn as_page(note: &Note, quick: bool) -> Page {

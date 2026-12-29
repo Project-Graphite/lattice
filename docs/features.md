@@ -78,6 +78,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - **Tall windows.** On an upright monitor the side panels move below your work, panes stack, a board sits above its conversation, and the round table grows into the height. Everything goes back when the window is wide again. **Settings > Look > Window layout** can keep it wide or tall.
 - **Layouts.** Save several arrangements of panes and panels per workspace and switch with `Ctrl+Alt+L`.
 - **Groups.** These are lists in the side panel, not in the tab strip, and they stay after their tabs close. **Save to Groups** in a tab group's menu makes one. Keep related sessions, terminals, files, folders and pages together with a layout of their own. Open one with `Ctrl+Shift+1` to `9`, or message every listening session in it at once. **Import VS Code session groups** copies the ones from Claude Code's panel.
+- **Scroll without a wheel.** Everything that doesn't fit shows a scroll bar. Drag it, click beside it to jump there, or use the arrow keys, `PageUp`, `PageDown`, `Home` and `End`.
 - **Side bar.** Drag icons to the top, bottom, left or right, or hide the ones you don't use. **Reset the layout** restores the default.
 
 ## Terminals

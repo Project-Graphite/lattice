@@ -1,7 +1,6 @@
 mod line;
 
 use super::changes::{Proposal, Rewritten, open_proposal};
-use super::controls::scroll_bar;
 use super::motion::arriving;
 use super::parts::{HubExt, Pressed, follow_size, spawn_then};
 use super::plan::Plan;
@@ -14,11 +13,13 @@ use crate::direct::{Answer, Asked};
 use crate::live::{Question, answers, questions};
 use crate::risk;
 use crate::theme::{corner, ink, mono};
+use crate::ui::scroll::Scrolls;
 use crate::wsl;
 use beacon_core::{Decision, PendingDecision, PermissionKind, Request, redact};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollbarAxis;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Disableable, ElementExt, Sizable, Size, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -633,12 +634,15 @@ impl RequestCard {
             .child(
                 div()
                     .id(("preview", id))
-                    .h((line * lines.max().unwrap_or_default() as f32 + px(18.)).min(px(320.)))
+                    .h((line * lines.max().unwrap_or_default() as f32 + px(22.)).min(px(320.)))
                     .p_2()
+                    .pr_3()
+                    .pb_3()
                     .rounded(corner(6.))
                     .border_1()
                     .border_color(ink(cx).outline)
-                    .overflow_scroll()
+                    .scrolls()
+                    .along(ScrollbarAxis::Both)
                     .text_size(self.small())
                     .line_height(line)
                     .map(|this| {
@@ -820,7 +824,8 @@ impl RequestCard {
                     div()
                         .id("plan")
                         .max_h(px(320.))
-                        .overflow_y_scroll()
+                        .pr_3()
+                        .scrolls()
                         .child(self.markdown(
                             "plan-text",
                             self.request.plan.as_deref().unwrap_or_default(),
@@ -980,15 +985,13 @@ impl Render for RequestCard {
             .p_4()
             .child(
                 v_flex()
-                    .relative()
                     .min_h_0()
                     .mr(px(-12.))
                     .child(
                         v_flex()
                             .id("read")
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
+                            .scrolls_by(&self.scroll)
                             .pr(px(12.))
                             .gap_3()
                             .child(
@@ -1047,7 +1050,8 @@ impl Render for RequestCard {
                                     v_flex()
                                         .id("asked")
                                         .min_h(px(40.))
-                                        .overflow_y_scroll()
+                                        .pr_3()
+                                        .scrolls()
                                         .gap_3()
                                         .children(why)
                                         .child(body),
@@ -1062,7 +1066,6 @@ impl Render for RequestCard {
                                 )
                             }),
                     )
-                    .child(scroll_bar(&self.scroll, cx))
                     .on_prepaint(move |bounds, _, cx| {
                         let now = (bounds.size.height, is_low, is_choosing);
                         if seen.replace(now) != now {

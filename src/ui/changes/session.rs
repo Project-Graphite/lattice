@@ -5,7 +5,7 @@ use crate::agents::review::{self, Kept, Reviewed, Step, Undone};
 use crate::git::part::Place;
 use crate::mailbox::locked;
 use crate::theme::ink;
-use crate::ui::parts::{HubExt, plural, small_button, spawn_then};
+use crate::ui::parts::{HubExt, grows, plural, small_button, spawn_then};
 use crate::ui::{Hub, Open, ago, dialogs, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffFile, DiffLinePosition, DiffSide};
@@ -300,9 +300,9 @@ impl ChangesTab {
                         .max_w(px(220.))
                         .dropdown_caret(true)
                         .tooltip("Choose which changes are shown")
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
                             let whole = (Showing::Whole, "Whole session".to_owned());
-                            let menu = menu.max_w(px(420.)).max_h(px(420.)).scrollable(true);
+                            let menu = grows(menu.max_w(px(420.)), window);
                             only.clone()
                                 .into_iter()
                                 .chain([whole])

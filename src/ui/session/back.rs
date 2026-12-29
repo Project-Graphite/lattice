@@ -9,6 +9,7 @@ use crate::system::BIN;
 use crate::theme::{corner, ink};
 use crate::ui::parts::{HubExt, plural, spawn_then, spawn_then_in};
 use crate::ui::saying::Message;
+use crate::ui::scroll::Scrolls;
 use crate::ui::{Open, motion, tool};
 use crate::wsl;
 use gpui_kit::assets::IconName;
@@ -453,7 +454,7 @@ fn body(point: &Point, files: &Files, (is_lost, stops): (bool, bool), cx: &App) 
                 v_flex()
                     .id(id)
                     .max_h(px(190.))
-                    .overflow_y_scroll()
+                    .scrolls()
                     .px_3()
                     .py_1()
                     .rounded(corner(8.))

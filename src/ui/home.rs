@@ -16,6 +16,7 @@ use crate::files;
 use crate::live::{Activity, LiveSession};
 use crate::seats::Mood;
 use crate::theme::{DISPLAY_FONT, corner, ink};
+use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Icon, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -614,7 +615,6 @@ impl Render for Home {
             }))
             .relative()
             .size_full()
-            .overflow_y_scroll()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 this.point_at(Some(event.position), cx);
             }))
@@ -623,6 +623,7 @@ impl Render for Home {
                     this.point_at(None, cx);
                 }
             }))
+            .scrolls()
             .child(field(glow, strength.into(), ink.text))
             .child(
                 v_flex()

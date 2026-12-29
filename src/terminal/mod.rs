@@ -29,7 +29,6 @@ use crate::mailbox::Mailbox;
 use crate::theme::ink;
 use crate::ui::asker::About;
 use crate::ui::autoscroll::{self, Autoscroll, Autoscrolls, autoscrolled};
-use crate::ui::controls::scroll_bar;
 use crate::ui::list::List;
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
@@ -43,6 +42,7 @@ use alacritty_terminal::tty::{self, Options, Shell};
 #[cfg(test)]
 use alacritty_terminal::vte::ansi::Processor;
 use alacritty_terminal::vte::ansi::{self, CursorShape, Rgb};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::borrow::Cow;
@@ -1198,7 +1198,7 @@ impl Render for Terminal {
             }))
             .on_action(cx.listener(|this, _: &find::SelectAll, _, cx| this.select_all(cx)))
             .child(screen)
-            .child(scroll_bar(&self.history, cx))
+            .child(Scrollbar::vertical(&self.history))
             .children(self.command_marks(cx))
             .children(self.find_bar(cx))
             .children(self.problem_list())

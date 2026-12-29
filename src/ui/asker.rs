@@ -772,7 +772,7 @@ fn pill(id: &'static str, on: bool, cx: &App) -> Stateful<Div> {
 }
 
 impl Render for Asker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
         let targets = self.targets.clone();
         let starts = self.starts();
@@ -873,6 +873,7 @@ impl Render for Asker {
                                 })
                                 .ok();
                         },
+                        window,
                         cx,
                     ))
                 }

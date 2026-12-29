@@ -17,6 +17,7 @@ use crate::mods::{Failure, Gathering};
 use crate::seats::{self, Helper, Mood, Party, Scene, Seat};
 use crate::settings::{Shared, TablePlace};
 use crate::theme::{DISPLAY_FONT, corner, ink, mono};
+use crate::ui::scroll::Scrolls;
 use drawn::{
     BASE, BUBBLE, DEPTH, Paint, Painting, SURFACE, Shades, asleep_on_the_table, chair, put,
 };
@@ -1028,7 +1029,7 @@ impl TableTab {
                     div()
                         .id(("said", at))
                         .max_h(px(220.))
-                        .overflow_y_scroll()
+                        .scrolls()
                         .p_3()
                         .rounded(corner(8.))
                         .bg(ink.surface)
@@ -1254,7 +1255,6 @@ impl Render for TableTab {
         div()
             .id("round-table")
             .size_full()
-            .overflow_y_scroll()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.looks_at(Some(event.position), window, cx);
             }))
@@ -1263,6 +1263,7 @@ impl Render for TableTab {
                     this.looks_at(None, window, cx);
                 }
             }))
+            .scrolls()
             .child(
                 v_flex()
                     .max_w(px(1_120.))

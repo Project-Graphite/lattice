@@ -130,7 +130,7 @@ figcaption p { margin: 0; white-space: pre-wrap; line-height: 1.5; }
 .book { display: grid; grid-template-rows: auto 1fr auto; height: 100vh; }
 .bar { display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 10px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .bar b { min-width: 52px; font-weight: 600; }
-.bar span { font-family: "Cascadia Mono", monospace; font-size: 12px; white-space: nowrap; overflow: auto hidden; scrollbar-width: none; }
+.bar span { font-family: "Cascadia Mono", monospace; font-size: 12px; white-space: nowrap; overflow: auto hidden; scrollbar-width: thin; }
 .view { overflow: auto; background: var(--back); min-height: 0; }
 .cells { position: relative; background: #fff; color: #000; }
 .cells table { border-collapse: separate; border-spacing: 0; table-layout: fixed; width: 100%; }

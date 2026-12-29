@@ -8,6 +8,7 @@ use crate::finder;
 use crate::git::{self, history::Entry};
 use crate::local_history::{self, Version};
 use crate::theme::{ink, mono};
+use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
@@ -666,9 +667,9 @@ impl Render for HistoryTab {
                                     range.map(|at| this.line(at, cx)).collect()
                                 }),
                             )
-                            .track_scroll(&self.scroll)
                             .flex_1()
-                            .py_1(),
+                            .py_1()
+                            .scrolls_by(&self.scroll),
                         ),
                 )
                 .child(

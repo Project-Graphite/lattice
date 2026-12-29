@@ -8,6 +8,7 @@ use crate::theme::{corner, ink, mono};
 use crate::ui::motion::rise;
 use crate::ui::parts::{HubExt, Pressed, chevron, chip, one_line, quiet, small_button, tip};
 use crate::ui::requests::RequestCard;
+use crate::ui::scroll::Scrolls;
 use crate::ui::{Open, ago, empty, icon, now_ms, tool};
 use beacon_core::Request;
 use gpui_kit::assets::IconName;
@@ -146,8 +147,8 @@ impl Pill {
                 v_flex()
                     .id("rows")
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
+                    .scrolls_by(&self.scroll)
+                    .within(corner(14.))
                     .children(body),
             )
             .children(bottom)
@@ -665,7 +666,7 @@ impl Pill {
                 h_flex()
                     .h(if seen.compact { LOW_ROW } else { ROW })
                     .pl_4()
-                    .pr_2()
+                    .pr_3()
                     .gap(px(if seen.compact { 8. } else { 12. }))
                     .child(picture)
                     .child(words)

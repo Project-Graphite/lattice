@@ -1,6 +1,7 @@
 use crate::mods::Look;
 use crate::settings::{Accent, Appearance, Colour, Corners, OwnSide, ThemeName};
 use crate::shades::{contrast, far_from, mix, readable, words_on};
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{ActiveTheme, Theme, ThemeConfig, ThemeMode};
 use gpui_kit::{App, Global, Hsla, Pixels, Rgba, SharedString, WindowAppearance, px, rgb};
 use serde::Deserialize;
@@ -451,6 +452,15 @@ fn apply(system: WindowAppearance, cx: &mut App) {
         Appearance::Light => ThemeMode::Light,
     };
     Theme::change(mode, None, cx);
+    let bars = &mut cx.global_mut::<gpui_kit::base::Theme>().scrollbar;
+    let styles = bars.styles().clone();
+    *bars = bars.clone().with_mode(ScrollbarMode::Always).with_styles(
+        styles
+            .track(|track| track.width(px(12.)))
+            .thumb(|thumb| thumb.width(px(6.)).inset(px(3.)))
+            .thumb_hover(|thumb| thumb.width(px(8.)).inset(px(2.)))
+            .thumb_active(|thumb| thumb.width(px(8.)).inset(px(2.))),
+    );
     cx.refresh_windows();
 }
 

@@ -2,13 +2,13 @@ pub use super::answers::Spot;
 use crate::theme::{corner, ink};
 use crate::ui::parts::Pressed;
 use crate::ui::row;
+use crate::ui::scroll::Scrolls;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self, Input, InputEvent, InputState};
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-const SHOWN: usize = 12;
 const ROW: f32 = 28.;
 
 #[derive(Clone, Default)]
@@ -187,8 +187,9 @@ impl List {
 }
 
 impl Render for List {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colours = ink(cx);
+        let most = (window.viewport_size().height * 0.6 / px(ROW)) as usize;
         let count = self.shown.len();
         v_flex()
             .w(px(560.))
@@ -281,8 +282,8 @@ impl Render for List {
                             .collect::<Vec<_>>()
                     }),
                 )
-                .track_scroll(&self.scroll)
-                .h(px(ROW * count.min(SHOWN) as f32)),
+                .h(px(ROW * count.min(most) as f32))
+                .scrolls_by(&self.scroll),
             )
     }
 }

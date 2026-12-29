@@ -7,6 +7,7 @@ use crate::live::{Activity, Live, LiveSession};
 use crate::system::local_time;
 use crate::theme::{corner, ink, mono};
 use crate::ui::parts::{Pressed, headline, one_line, plural, quiet, small_button, tip};
+use crate::ui::scroll::Scrolls;
 use crate::ui::session_details::SessionDetails;
 use crate::ui::{Hub, heading, icon, tool};
 use beacon_core::Request;
@@ -250,7 +251,9 @@ impl Pill {
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
-                    .overflow_x_scroll()
+                    .scrolls()
+                    .along(Axis::Horizontal)
+                    .slim()
                     .children(faces.collect::<Vec<_>>()),
             )
             .child(

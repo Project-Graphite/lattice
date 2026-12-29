@@ -51,7 +51,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use media::Picture;
 use paged::Paged;
-use preview::{Preview, Rich};
+use preview::Rich;
 use safety::{Draft, Drafts, Stamp};
 use status::item;
 use std::fs;
@@ -1356,7 +1356,7 @@ impl FileTab {
             return whole
                 .child(gpui_kit::component::diff::Diff::new(compare).header_visible(false));
         }
-        let preview = code.preview.as_ref().map(Preview::element);
+        let preview = code.preview.as_ref().map(|preview| preview.element(cx));
         match (self.shown, preview) {
             (Shown::Preview, Some(preview)) => whole.child(preview),
             (Shown::Both, Some(preview)) => {

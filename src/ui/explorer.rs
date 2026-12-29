@@ -5,13 +5,16 @@ use super::desk::{Desk, DeskEvent};
 use super::drag::Dragged;
 use super::groups::add_menu;
 use super::kinds::{file_icon, folder_icon};
-use super::parts::{HubExt, Pressed, afterwards, chevron, entry, spawn_then, spawn_then_in, tip};
+use super::parts::{
+    HubExt, Pressed, afterwards, chevron, entry, grows, spawn_then, spawn_then_in, tip,
+};
 use super::{Hub, HubEvent, Open, empty, heading, panel_header, row, tool};
 use crate::files::ops::{self, Done};
 use crate::files::{self, Item, clipboard};
 use crate::groups::Member;
 use crate::system::{BIN, CHOOSE_FOLDER, REVEAL};
 use crate::theme::ink;
+use crate::ui::scroll::Scrolls;
 use crate::{watch, wsl};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -1244,9 +1247,7 @@ impl Explorer {
                     this.hub.open(open.clone(), cx);
                 })
             };
-            let menu = menu
-                .min_w(px(220.))
-                .max_h(window.viewport_size().height * 0.8)
+            let menu = grows(menu.min_w(px(220.)), window)
                 .when_some(visited, |menu, visit| {
                     menu.when(visit.parent().is_some(), |menu| {
                         menu.item(entry(&this, "Go up", IconName::ArrowUp, |this, _, cx| {
@@ -1666,9 +1667,9 @@ impl Render for Explorer {
                                             range.map(|index| this.line(index, cx)).collect()
                                         }),
                                     )
-                                    .track_scroll(&self.scroll)
                                     .flex_1()
-                                    .pb_2(),
+                                    .pb_2()
+                                    .scrolls_by(&self.scroll),
                                 )
                                 .on_drop(cx.listener(move |this, dragged: &Dragged, window, cx| {
                                     this.dropped(dragged, dropped.clone(), window, cx);

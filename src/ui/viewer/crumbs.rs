@@ -2,7 +2,7 @@ use super::FileTab;
 use crate::snippets;
 use crate::theme::ink;
 use crate::ui::kinds::{file_icon, folder_icon};
-use crate::ui::parts::HubExt;
+use crate::ui::parts::{HubExt, grows};
 use crate::ui::{Open, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -74,8 +74,8 @@ impl FileTab {
                             .xsmall()
                             .ghost()
                             .label(name)
-                            .dropdown_menu(move |menu, _, _| {
-                                let mut menu = menu.max_h(px(420.)).scrollable(true);
+                            .dropdown_menu(move |menu, window, _| {
+                                let mut menu = grows(menu, window);
                                 for (name, path, is_folder) in beside(&listed) {
                                     let hub = hub.clone();
                                     let icon = if is_folder {

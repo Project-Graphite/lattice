@@ -5,6 +5,7 @@ use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::files;
 use crate::scripts::{self, Script, Source};
 use crate::theme::{ink, mono};
+use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -341,7 +342,8 @@ impl Render for ScriptsPanel {
                         }),
                     )
                     .flex_1()
-                    .pb_1(),
+                    .pb_1()
+                    .scrolls(),
                 )
             })
     }

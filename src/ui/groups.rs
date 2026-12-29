@@ -3,7 +3,7 @@ use super::drag::{Dragged, chip};
 use super::kinds::{file_icon, folder_icon};
 use super::palette::Glyph;
 use super::parts::{
-    HubExt, Pressed, chevron, cross, dispatches, menu_item, one_line, opens, plural,
+    HubExt, Pressed, chevron, cross, dispatches, grows, menu_item, one_line, opens, plural,
 };
 use super::session::SessionTab;
 use super::workspace::{GroupOpenTabs, ImportGroups, NewGroup, SetUpAgents};
@@ -16,6 +16,7 @@ use crate::scopes::{Sight, homes, lead};
 use crate::settings::Shared;
 use crate::system::CHOOSE_FOLDER;
 use crate::theme::{corner, ink};
+use crate::ui::scroll::Scrolls;
 use crate::vscode_groups::{self, Found};
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
@@ -590,7 +591,7 @@ pub fn add_menu(
         label,
         window,
         cx,
-        move |menu, _, cx| {
+        move |menu, window, cx| {
             let known = hub.read(cx);
             let front = known.screens.front();
             let sight = known.sight(front.map_or(0, |screen| screen.saved.current));
@@ -599,7 +600,7 @@ pub fn add_menu(
                 .map(|group| (group.clone(), holds(group, &members)))
                 .filter(|(group, holds)| *holds || known.group_belongs(group, sight))
                 .collect::<Vec<_>>();
-            let menu = menu.min_w(px(180.)).check_side(Side::Right);
+            let menu = grows(menu.min_w(px(180.)), window).check_side(Side::Right);
             let menu = groups.iter().fold(menu, |menu, (group, holds)| {
                 let (id, members) = (group.id, members.clone());
                 let (name, glyph) = (group.name.clone(), group.mark.icon());
@@ -1337,7 +1338,7 @@ impl Render for GroupsPanel {
                     .id("group-list")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scrolls()
                     .px_1()
                     .pb_2()
                     .when(groups.is_empty(), |this| {

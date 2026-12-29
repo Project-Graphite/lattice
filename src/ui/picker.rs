@@ -8,6 +8,7 @@ use crate::files;
 use crate::finder;
 use crate::setup::{self, Place};
 use crate::theme::{corner, ink};
+use crate::ui::scroll::{Scrolled, Scrolls};
 use crate::wsl;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -71,14 +72,15 @@ impl<K> List<K> {
     pub fn show(
         &self,
         choose: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
+        window: &Window,
         cx: &App,
-    ) -> Stateful<Div> {
+    ) -> Scrolled<Stateful<Div>> {
         let ink = ink(cx);
+        let tallest = (window.viewport_size().height * 0.4).max(px(ROW * MOST_ROWS as f32));
         v_flex()
             .id("list")
-            .max_h(px(ROW * MOST_ROWS as f32))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .max_h(tallest)
+            .scrolls_by(&self.scroll)
             .when(self.items.is_empty(), |this| {
                 this.child(
                     h_flex()

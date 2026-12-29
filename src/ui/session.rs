@@ -2,7 +2,6 @@ use super::asker::{About, LINES_SENT};
 use super::autoscroll::{self, Autoscroll, Autoscrolls, autoscrolled};
 use super::changes::review;
 use super::composer::{Adding, Composer};
-use super::controls::scroll_bar;
 use super::list::counted_problems;
 use super::motion::Arrivals;
 use super::naming::Naming;
@@ -31,6 +30,7 @@ use crate::theme::ink;
 use crate::worktime::dollars;
 use crate::wsl;
 
+use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Backspace, Enter, IndentInline, SelectToEnd, SelectToStart};
@@ -1921,9 +1921,9 @@ impl Render for SessionTab {
                                                 this.row(at, window, cx)
                                             }),
                                         )
-                                        .size_full(),
+                                        .size_full()
+                                        .scrolls_by(&self.list),
                                     )
-                                    .child(scroll_bar(&self.list, cx))
                                     .children(self.search_bar(cx))
                                     .children(way_down)
                                     .children(autoscroll),
@@ -1957,7 +1957,7 @@ impl Render for SessionTab {
                         .id("requests")
                         .min_h(px(96.))
                         .max_h(relative(if is_low { 0.7 } else { 0.6 }))
-                        .overflow_y_scroll()
+                        .scrolls()
                         .border_t_1()
                         .border_color(ink.outline_strong)
                         .bg(ink.surface)

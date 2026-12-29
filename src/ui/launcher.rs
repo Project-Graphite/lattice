@@ -10,6 +10,7 @@ use crate::files;
 use crate::system::CHOOSE_FOLDER;
 use crate::theme::{DISPLAY_FONT, corner, ink};
 use crate::ui::parts::{Pressed, quiet};
+use crate::ui::scroll::{Scrolled, Scrolls};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
@@ -21,8 +22,8 @@ const WIDTH: f32 = 660.;
 const EDGE: f32 = 16.;
 const TILE: f32 = 88.;
 const ROW: f32 = 34.;
-const MOST_ROWS: f32 = 6.;
-const MOST_ROWS_UPRIGHT: f32 = 14.;
+const LEAST_ROWS: f32 = 6.;
+const MOST_ROWS: f32 = 14.;
 const AROUND: f32 = 420.;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -228,14 +229,8 @@ impl Launcher {
         }
     }
 
-    fn rows(&self, window: &Window, cx: &App) -> f32 {
-        let most = if self.hub.read(cx).is_tall(window) {
-            MOST_ROWS_UPRIGHT
-                .min(self.shown.len() as f32)
-                .max(MOST_ROWS)
-        } else {
-            MOST_ROWS
-        };
+    fn rows(&self, window: &Window) -> f32 {
+        let most = (self.shown.len() as f32).clamp(LEAST_ROWS, MOST_ROWS);
         ((f32::from(window.viewport_size().height) - AROUND) / ROW)
             .floor()
             .clamp(2., most)
@@ -250,7 +245,7 @@ impl Launcher {
         let hidden = -f32::from(self.scroll.offset().y);
         self.scroll.set_offset(point(
             px(0.),
-            px(-hidden.clamp((y - ROW * (self.rows(window, cx) - 1.)).max(0.), y)),
+            px(-hidden.clamp((y - ROW * (self.rows(window) - 1.)).max(0.), y)),
         ));
         cx.notify();
     }
@@ -315,7 +310,7 @@ impl Launcher {
             }))
     }
 
-    fn places(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn places(&self, window: &mut Window, cx: &mut Context<Self>) -> Scrolled<Stateful<Div>> {
         let ink = ink(cx);
         let hub = self.hub.read(cx);
         let rows = self.shown.iter().enumerate().map(|(at, &folder)| {
@@ -366,9 +361,8 @@ impl Launcher {
         let rows = rows.collect::<Vec<_>>();
         div()
             .id("places")
-            .h(px(ROW * self.rows(window, cx)))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .h(px(ROW * self.rows(window)))
+            .scrolls_by(&self.scroll)
             .child(
                 div()
                     .relative()
