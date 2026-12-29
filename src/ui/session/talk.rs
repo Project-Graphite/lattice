@@ -6,6 +6,7 @@ use crate::agents::steps::Ending;
 use crate::agents::{Agent, launch};
 use crate::direct::claude::SAY_ONE_LINE;
 use crate::direct::{Offer, aside};
+use crate::files;
 use crate::live::Activity;
 use crate::standing::{Doing, Standing};
 use crate::theme::{Ink, corner, ink, mono};
@@ -140,17 +141,43 @@ impl SessionTab {
 
     pub(super) fn keep_draft(&self, cx: &mut Context<Self>) {
         if let Some(id) = &self.id {
-            let draft = self.composer.read(cx).draft(cx);
-            self.hub.update(cx, |hub, cx| hub.keep_draft(id, draft, cx));
+            let composer = self.composer.read(cx);
+            let (draft, pictures) = (composer.draft(cx), composer.pictures());
+            self.hub.update(cx, |hub, cx| {
+                hub.keep_draft(id, draft, cx);
+                hub.keep_draft_pictures(id, pictures, cx);
+            });
         }
     }
 
     pub(super) fn bring_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let drafts = &self.hub.read(cx).state.drafts;
-        let draft = self.id.as_ref().and_then(|id| drafts.get(id)).cloned();
-        if let Some(draft) = draft.filter(|_| self.composer.read(cx).is_empty(cx)) {
+        let Some(id) = self
+            .id
+            .as_ref()
+            .filter(|_| self.composer.read(cx).is_empty(cx))
+        else {
+            return;
+        };
+        let state = &self.hub.read(cx).state;
+        let draft = state.drafts.get(id).cloned();
+        let pictures = state.draft_pictures.get(id).cloned().unwrap_or_default();
+        if let Some(draft) = draft {
             self.composer
                 .update(cx, |composer, cx| composer.write(&draft, window, cx));
+        }
+        if pictures.is_empty() {
+            return;
+        }
+        let (left, gone) = pictures
+            .into_iter()
+            .partition::<Vec<_>, _>(|path| path.is_file());
+        self.composer
+            .update(cx, |composer, cx| composer.attach(&left, cx));
+        if !gone.is_empty() {
+            let gone = gone.iter().map(|path| files::name(path));
+            let gone = gone.collect::<Vec<_>>().join(", ");
+            self.hub
+                .fail(format!("No longer there, so not attached: {gone}"), cx);
         }
     }
 
@@ -194,13 +221,22 @@ impl SessionTab {
         let Some(id) = self.id.clone() else {
             return;
         };
-        let words = as_a_prompt(message.whole());
-        self.hub
-            .update(cx, |hub, _| hub.first_words.insert(id, words));
+        let waits = !message.pictures.is_empty();
+        if !waits {
+            let words = as_a_prompt(message.whole());
+            self.hub
+                .update(cx, |hub, _| hub.first_words.insert(id, words));
+        }
         self.launch(window, cx);
         if self.terminal.is_some() {
-            self.clear_box(window, cx);
-            self.show_said(&message);
+            if waits {
+                self.goes_on(true, cx);
+                self.look_at_place(cx);
+                self.say_once_up(message, window, cx);
+            } else {
+                self.clear_box(window, cx);
+                self.show_said(&message);
+            }
             (self.reading, self.awaits) = (true, None);
             cx.emit(SessionEvent::Changed);
         }

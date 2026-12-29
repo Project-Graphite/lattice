@@ -2,7 +2,7 @@ use super::conversation::without_images;
 use super::review::Glance;
 use super::saved::Saved;
 use super::transcript::{self, Entry};
-use super::{Agent, antigravity, steps, text};
+use super::{Agent, antigravity, helpers, steps, text};
 use crate::{files, wsl};
 use serde_json::Value;
 use similar::TextDiff;
@@ -62,6 +62,7 @@ pub struct Record {
     pub asked: Vec<Asked>,
     pub moved: Vec<(u64, PathBuf)>,
     plans: BTreeSet<PathBuf>,
+    changed: BTreeSet<String>,
     read_to: BTreeMap<PathBuf, u64>,
     begun: BTreeMap<(PathBuf, u64), (String, Did)>,
     pub(super) glances: BTreeMap<String, Glance>,
@@ -72,9 +73,12 @@ pub fn uncut(agent: Agent, transcript: &Path) -> Option<PathBuf> {
     (agent == Agent::Antigravity && uncut != transcript && uncut.is_file()).then_some(uncut)
 }
 
-fn helpers(agent: Agent, transcript: &Path) -> io::Result<Vec<PathBuf>> {
+fn helpers_of(agent: Agent, transcript: &Path) -> io::Result<Vec<PathBuf>> {
     if agent == Agent::Antigravity {
         return antigravity::helpers(transcript).map_err(io::Error::other);
+    }
+    if agent == Agent::Codex {
+        return Ok(helpers::transcripts_of_codex(transcript));
     }
     let mut found = Vec::new();
     let mut folders = vec![transcript.with_extension("").join("subagents")];
@@ -107,7 +111,7 @@ impl Record {
         let uncut = uncut(agent, transcript);
         let transcript = uncut.as_deref().unwrap_or(transcript);
         let files = std::iter::once(transcript.to_owned())
-            .chain(helpers(agent, transcript)?)
+            .chain(helpers_of(agent, transcript)?)
             .map(|file| Ok((Saved::open(agent, &file)?.size()?, file)))
             .collect::<io::Result<Vec<_>>>()?;
         let shrank = |(size, file): &(u64, PathBuf)| Some(size) < self.read_to.get(file);
@@ -122,7 +126,7 @@ impl Record {
     }
 
     fn read_helpers(&mut self, agent: Agent, transcript: &Path, until_ms: u64) -> io::Result<()> {
-        let mut helpers = helpers(agent, transcript)?.into_iter();
+        let mut helpers = helpers_of(agent, transcript)?.into_iter();
         let known = std::mem::take(&mut self.edits);
         let read = helpers.try_for_each(|file| self.read_file(agent, transcript, &file));
         self.edits.retain(|edit| edit.at_ms < until_ms);
@@ -155,6 +159,7 @@ impl Record {
             if let Ok(text) = std::str::from_utf8(&line)
                 && matters(agent, text)
                 && let Ok(value) = serde_json::from_str(text)
+                && !self.is_inherited(&value)
             {
                 let Ok(did) = self.did(agent, path, &value, steps.as_ref()) else {
                     break;
@@ -167,6 +172,13 @@ impl Record {
         }
         self.read_to.insert(path.to_owned(), read_to);
         Ok(())
+    }
+
+    fn is_inherited(&mut self, line: &Value) -> bool {
+        let item = &line["payload"]["item"];
+        item["type"] == "FileChange"
+            && item["id"].is_string()
+            && !self.changed.insert(item.to_string())
     }
 
     fn take(
@@ -659,6 +671,56 @@ mod tests {
             );
         }
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn what_helpers_of_codex_changed_is_read_once() {
+        let id = "01890a5d-ac96-774b-bcce-b302099a805";
+        let path = written("codex-helper-edits", &[]);
+        let folder = path.parent().unwrap().to_owned();
+        let rollout = |at: u32| folder.join(format!("rollout-1970-01-01T00-00-00-{id}{at}.jsonl"));
+        let made = |second: u32, name: &str| {
+            json!({"timestamp":format!("1970-01-01T00:00:{second:02}Z"),"type":"event_msg","payload":
+                {"type":"item_completed","item":{"type":"FileChange","id":name,"status":"completed",
+                    "changes":{name:{"type":"add","content":"new\n"}}}}})
+        };
+        let database = rusqlite::Connection::open(folder.join("state_5.sqlite")).unwrap();
+        database
+            .execute_batch(
+                "CREATE TABLE threads (id, rollout_path, created_at, agent_nickname, agent_role, \
+                     first_user_message, agent_path);\
+                 CREATE TABLE thread_spawn_edges (parent_thread_id, child_thread_id);",
+            )
+            .unwrap();
+        for at in 1..4 {
+            database
+                .execute(
+                    "INSERT INTO threads VALUES (?1, ?2, ?3, '', '', '', '')",
+                    rusqlite::params![format!("{id}{at}"), rollout(at).to_str(), at],
+                )
+                .unwrap();
+            database
+                .execute(
+                    "INSERT INTO thread_spawn_edges VALUES (?1, ?2)",
+                    [format!("{id}{}", at - 1), format!("{id}{at}")],
+                )
+                .unwrap();
+        }
+        drop(database);
+        add(&rollout(0), &[made(1, "a.rs")]);
+        add(&rollout(1), &[made(2, "a.rs"), made(3, "b.rs")]);
+        add(&rollout(2), &[made(4, "b.rs"), made(5, "c.rs")]);
+        let mut record = Record::default();
+        for _ in 0..2 {
+            record.read_on(Agent::Codex, &rollout(0)).unwrap();
+            let edits = record.edits.iter();
+            let edits = edits.map(|edit| (edit.at_ms, edit.path.to_str().unwrap()));
+            assert_eq!(
+                edits.collect::<Vec<_>>(),
+                [(1_000, "a.rs"), (3_000, "b.rs"), (5_000, "c.rs")]
+            );
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

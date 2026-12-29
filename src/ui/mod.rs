@@ -137,6 +137,7 @@ use preferences::wanted;
 use remarks::Remark;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
@@ -975,7 +976,7 @@ impl Hub {
         self.told(cleared, cx);
     }
 
-    fn told(&mut self, saved: std::io::Result<()>, cx: &mut Context<Self>) {
+    fn told(&mut self, saved: io::Result<()>, cx: &mut Context<Self>) {
         if let Err(error) = saved {
             self.fail(format!("Couldn't save recent alerts: {error}"), cx);
         }
@@ -1069,6 +1070,23 @@ impl Hub {
         } else {
             self.state.drafts.insert(id.to_owned(), text);
         }
+        self.drafts_changed(cx);
+    }
+
+    fn keep_draft_pictures(&mut self, id: &str, pictures: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let known = self.state.draft_pictures.get(id);
+        if known.map_or(&[][..], Vec::as_slice) == pictures {
+            return;
+        }
+        if pictures.is_empty() {
+            self.state.draft_pictures.remove(id);
+        } else {
+            self.state.draft_pictures.insert(id.to_owned(), pictures);
+        }
+        self.drafts_changed(cx);
+    }
+
+    fn drafts_changed(&mut self, cx: &mut Context<Self>) {
         self.keep_held();
         if self.screens.leaving {
             return self.save_state(cx);
@@ -1079,16 +1097,21 @@ impl Hub {
 
     pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         self.reread_settings(cx);
-        if std::mem::take(&mut self.settings_mistaken) {
+        if self.settings_mistaken {
             match settings::set_aside(&self.paths.settings) {
                 Ok(aside) => self.say(
                     format!("Invalid settings file moved to {}", aside.display()),
                     cx,
                 ),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => {
-                    self.fail(format!("Couldn't keep old settings file: {error}"), cx);
+                    return self.fail(
+                        format!("Settings unchanged. Couldn't keep old settings file: {error}"),
+                        cx,
+                    );
                 }
             }
+            self.settings_mistaken = false;
         }
         let mut next = self.settings.clone();
         change(&mut next);

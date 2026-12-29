@@ -1,7 +1,7 @@
 use super::SessionTab;
 use super::sleep::in_its_window;
 use crate::ui::parts::HubExt;
-use crate::ui::saying::{COMMAND_ENDS, Message, type_into};
+use crate::ui::saying::{COMMAND_ENDS, Message, landing, type_into};
 use gpui_kit::*;
 use std::time::{Duration, Instant};
 
@@ -57,12 +57,15 @@ impl SessionTab {
             }
             return Some(LOOKS_AGAIN);
         }
-        if self.awaits.take().is_some() {
+        let next = self.next_unsent();
+        if next.is_some() && self.awaits.take().is_some() {
             self.show_by_itself(true, window, cx);
         }
-        let next = self.next_unsent();
-        let is_last = next.as_ref().is_none_or(|(_, is_last)| *is_last);
-        if is_last {
+        let is_over = next
+            .as_ref()
+            .is_none_or(|(message, is_last)| *is_last && message.pictures.is_empty());
+        let lands = next.as_ref().map(|(message, _)| landing(message));
+        if is_over {
             self._coming_up = None;
         }
         if let Some((message, _)) = next {
@@ -82,7 +85,7 @@ impl SessionTab {
             }
         }
         cx.notify();
-        (!is_last).then_some(COMMAND_ENDS)
+        lands.filter(|_| !is_over).map(|lands| lands + COMMAND_ENDS)
     }
 
     pub(super) fn say_once_up(
@@ -135,7 +138,7 @@ mod tests {
     use crate::ui::session::sleep::tests::{install_an_agent, show_a_prompt};
     use crate::ui::session::tests::Told;
     use beacon_core::session::Session;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use std::fs;
     use std::prelude::v1::test;
 
@@ -558,6 +561,99 @@ mod tests {
             terminal.read_with(told.cx, |terminal, _| times(terminal)),
             once
         );
+        end(told, tab, terminal);
+    }
+
+    #[gpui_kit::test]
+    fn a_message_waits_until_the_pictures_before_it_have_landed(cx: &mut TestAppContext) {
+        let mut told = Told::new("sent-with-pictures", cx);
+        install_an_agent(&mut told);
+        let tab = opened(&mut told, true);
+        let pictures = ["a.pdf", "b.pdf", "c.pdf"].map(std::path::PathBuf::from);
+        tab.update(told.cx, |tab, cx| {
+            tab.composer
+                .update(cx, |composer, cx| composer.attach(&pictures, cx));
+        });
+        send(&mut told, &tab, "Oil the hinge");
+        send(&mut told, &tab, "Paint the gate");
+        let terminal = terminal_of(&mut told, &tab);
+        show_a_prompt(told.cx, &terminal, "");
+        let said = |cx: &mut VisualTestContext| {
+            terminal.read_with(cx, |terminal, _| terminal.last_lines(30))
+        };
+        let has_oil = std::cell::Cell::new(false);
+        told.until(|cx| {
+            let said = said(cx);
+            let (oil, paint) = (said.find("Oil the hinge"), said.find("Paint the gate"));
+            assert!(paint.is_none() || has_oil.get() || oil.is_some_and(|oil| Some(oil) < paint));
+            has_oil.set(has_oil.get() || oil.is_some());
+            show_a_prompt(cx, &terminal, "");
+            paint.is_some()
+        });
+        end(told, tab, terminal);
+    }
+
+    #[gpui_kit::test]
+    fn a_command_with_pictures_is_waited_for_and_its_terminal_stays(cx: &mut TestAppContext) {
+        let mut told = Told::new("command-with-pictures", cx);
+        install_an_agent(&mut told);
+        let tab = opened(&mut told, true);
+        let pictures = ["a.pdf", "b.pdf", "c.pdf"].map(std::path::PathBuf::from);
+        tab.update(told.cx, |tab, cx| {
+            tab.composer
+                .update(cx, |composer, cx| composer.attach(&pictures, cx));
+        });
+        send(&mut told, &tab, "/model");
+        let terminal = terminal_of(&mut told, &tab);
+        told.until(|cx| {
+            show_a_prompt(cx, &terminal, "");
+            tab.read_with(cx, |tab, _| !tab.reading)
+        });
+        assert!(tab.read_with(told.cx, |tab, _| tab.is_coming_up()));
+        told.until(|cx| {
+            show_a_prompt(cx, &terminal, "");
+            tab.read_with(cx, |tab, _| !tab.is_coming_up())
+        });
+        assert!(tab.read_with(told.cx, |tab, _| !tab.reading && tab.awaits.is_some()));
+        end(told, tab, terminal);
+    }
+
+    #[gpui_kit::test]
+    fn pictures_go_along_with_a_message_to_a_past_session(cx: &mut TestAppContext) {
+        let mut told = Told::new("past-pictures", cx);
+        install_an_agent(&mut told);
+        let hub = told.hub.clone();
+        let picture = std::path::PathBuf::from("plum.pdf");
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.show(true, window, cx);
+                assert!(tab.can_go_on(cx));
+                tab.composer
+                    .update(cx, |composer, cx| composer.attach(&[picture], cx));
+            });
+        });
+        send(&mut told, &tab, "Oil the hinge");
+        tab.read_with(told.cx, |tab, cx| {
+            assert!(tab.reading && tab.composer.read(cx).is_empty(cx));
+            assert_eq!(
+                tab.said().said().last().map(String::as_str),
+                Some("Oil the hinge")
+            );
+        });
+        let terminal = tab.read_with(told.cx, |tab, _| tab.terminal.clone().unwrap());
+        let (has_picture, has_words) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+        told.until(|cx| {
+            let said = terminal.read_with(cx, |terminal, _| terminal.last_lines(30));
+            has_picture.set(has_picture.get() || said.contains("plum.pdf"));
+            has_words.set(has_words.get() || said.contains("Oil the hinge"));
+            show_a_prompt(cx, &terminal, "");
+            has_picture.get() && has_words.get()
+        });
+        drop(hub);
         end(told, tab, terminal);
     }
 

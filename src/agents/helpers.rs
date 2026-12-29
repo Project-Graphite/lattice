@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 const TAIL_BYTES: u64 = 64 * 1024;
+const ID_LENGTH: usize = 36;
 const OF_CODEX: &str = "WITH RECURSIVE helper(id) AS (\
      SELECT child_thread_id FROM thread_spawn_edges WHERE parent_thread_id = ?1 \
      UNION SELECT edge.child_thread_id FROM thread_spawn_edges edge \
@@ -84,7 +85,10 @@ impl Parent {
             if self.agent == Agent::Codex {
                 (helper.ended, helper.written_ms) = match same {
                     Some(same) => (same.ended, same.written_ms),
-                    None => codex_end(&helper.transcript),
+                    None => {
+                        let (ended, last_ms) = codex_end(&helper.transcript);
+                        (ended, last_ms.unwrap_or(helper.written_ms))
+                    }
                 };
             }
             if self
@@ -198,6 +202,23 @@ impl Parent {
     }
 }
 
+pub(super) fn transcripts_of_codex(transcript: &Path) -> Vec<PathBuf> {
+    let name = transcript.file_stem().unwrap_or_default().to_string_lossy();
+    let id = name.len().checked_sub(ID_LENGTH);
+    let parent = Parent {
+        agent: Agent::Codex,
+        id: id.and_then(|at| name.get(at..)).unwrap_or(&name).to_owned(),
+        transcript: transcript.to_owned(),
+        runs_since: None,
+        tells_steps: false,
+    };
+    let helpers = parent.of_codex().unwrap_or_default().into_iter();
+    helpers
+        .map(|helper| helper.transcript)
+        .filter(|path| wsl::is_near(path, transcript) && Saved::open(Agent::Codex, path).is_ok())
+        .collect()
+}
+
 fn tail(path: &Path) -> io::Result<Vec<u8>> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
@@ -207,7 +228,7 @@ fn tail(path: &Path) -> io::Result<Vec<u8>> {
     Ok(tail)
 }
 
-fn codex_end(path: &Path) -> (Option<Ending>, u64) {
+fn codex_end(path: &Path) -> (Option<Ending>, Option<u64>) {
     let ends = [
         (r#""type":"task_started""#, None),
         (r#""type":"task_complete""#, Some(Ending::Done)),
@@ -224,7 +245,7 @@ fn codex_end(path: &Path) -> (Option<Ending>, u64) {
         let line = serde_json::from_str::<Value>(line).ok()?;
         text::iso_ms(line["timestamp"].as_str()?)
     });
-    (ending.flatten(), last_ms.unwrap_or_default())
+    (ending.flatten(), last_ms)
 }
 
 #[cfg(test)]
@@ -411,6 +432,13 @@ mod tests {
             };
             assert_eq!(parent.helpers(&known)[0].ended, ended);
         }
+        let printed = "x".repeat(TAIL_BYTES as usize);
+        save(&path, &[event("task_started"), json!({"payload": printed})]);
+        let parent = Parent {
+            runs_since: Some(1),
+            ..parent
+        };
+        assert_eq!(parent.helpers(&[])[0].ended, None);
         drop(connection);
         fs::remove_dir_all(home).unwrap();
     }

@@ -1,7 +1,7 @@
 use super::rpc::{Out, Protocol};
 use super::{
-    Answer, Asked, Command, Event, Model, Offer, Offers, Status, list, offer, questions, refused,
-    text, unnamed,
+    Answer, Asked, Command, Event, Model, Offer, Offers, Status, list, offer, picked, questions,
+    refused, text, told_apart, unnamed,
 };
 use crate::agents::proposal;
 use crate::agents::steps::{self, Ending, Outcome, Step};
@@ -199,40 +199,39 @@ impl Request {
             })
     }
 
+    fn asked(&self) -> Vec<String> {
+        let fields = self.fields();
+        told_apart(fields.map(|(name, _, title, _)| (title.to_owned(), name.clone())))
+    }
+
     fn questions(&self) -> Value {
-        questions(self.fields().map(|(_, field, title, choices)| {
+        let asked = self.asked().into_iter().zip(self.fields());
+        questions(asked.map(|(question, (_, field, _, choices))| {
             let options = choices.iter().filter_map(|choice| {
                 let label = choice["title"].as_str()?.to_owned();
                 Some((label, text(&choice["description"])))
             });
             let is_several = field["type"] == "array";
-            (
-                title.to_owned(),
-                String::new(),
-                is_several,
-                options.collect(),
-            )
+            (question, String::new(), is_several, options.collect())
         }))
     }
 
     fn reply(&self, given: &Map<String, Value>) -> Value {
         let mut content = Map::new();
-        for (name, field, title, choices) in self.fields() {
-            let Some(mut said) = given.get(title).and_then(Value::as_str) else {
+        for (question, (name, field, _, choices)) in self.asked().iter().zip(self.fields()) {
+            let Some(mut said) = given.get(question).and_then(Value::as_str) else {
                 continue;
             };
-            let mut picked = Vec::new();
+            let mut chosen = Vec::new();
             while !said.is_empty()
-                && let Some((choice, rest)) = choices
-                    .iter()
-                    .filter_map(|choice| {
-                        let rest = said.strip_prefix(choice["title"].as_str()?)?;
-                        let rest = rest.strip_prefix(", ").or(rest.is_empty().then_some(""))?;
-                        Some((choice, rest))
-                    })
-                    .min_by_key(|(_, rest)| rest.len())
+                && let Some((at, rest)) = picked(
+                    said,
+                    choices
+                        .iter()
+                        .map(|choice| choice["title"].as_str().unwrap_or_default()),
+                )
             {
-                picked.push(choice["const"].clone());
+                chosen.push(choices[at]["const"].clone());
                 said = rest;
             }
             if !said.is_empty() {
@@ -242,13 +241,13 @@ impl Request {
                     said.into(),
                 );
             }
-            if !picked.is_empty() {
-                let picked = if field["type"] == "array" {
-                    picked.into()
+            if !chosen.is_empty() {
+                let chosen = if field["type"] == "array" {
+                    chosen.into()
                 } else {
-                    picked.swap_remove(0)
+                    chosen.swap_remove(0)
                 };
-                content.insert(name.clone(), picked);
+                content.insert(name.clone(), chosen);
             }
         }
         json!({"action": "accept", "content": content})
@@ -1701,6 +1700,25 @@ mod tests {
             let lines = talk.lines();
             assert_eq!(lines.last().unwrap()["result"], json!({"action": action}));
         }
+    }
+
+    #[test]
+    fn questions_with_the_same_words_keep_their_own_answers() {
+        let mut talk = Talk::working();
+        let same = json!({"type": "string", "title": "Which one?"});
+        let request = asked(talk.hear(json!({"id": "1", "method": "elicitation/create",
+            "params": {"sessionId": "s1", "toolCallId": "call_1", "mode": "form", "message": "",
+                "requestedSchema": {"type": "object", "properties": {"q1": same, "q2": same}}}})));
+        assert_eq!(request.input["questions"][1]["question"], "Which one? (q2)");
+        let given = json!({"Which one?": "Red", "Which one? (q2)": "Blue"});
+        talk.obey(answer(
+            "\"1\"",
+            Answer::Answers(given.as_object().unwrap().clone()),
+        ));
+        assert_eq!(
+            talk.lines()[0]["result"]["content"],
+            json!({"q1": "Red", "q2": "Blue"})
+        );
     }
 
     #[test]

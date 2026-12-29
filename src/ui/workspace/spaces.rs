@@ -643,6 +643,20 @@ impl Workspace {
             return;
         };
         let ids = self.with_layouts(id);
+        let within = self.tabs_within(&ids);
+        let tabs = self.tabs.iter().filter(|tab| within.contains(&tab.id));
+        let files = tabs.filter_map(|tab| match &tab.view {
+            View::File(view) => Some(view.clone()),
+            _ => None,
+        });
+        let mut files = files.collect::<Vec<_>>();
+        files.sort_by_key(|file| file.read(cx).loses_text(cx));
+        if !files
+            .iter()
+            .all(|file| file.update(cx, |file, cx| file.close(cx)))
+        {
+            return;
+        }
         if ids.contains(&self.spaces[self.shown].id) {
             let (leads, lead) = (self.leads(), self.lead_of(at));
             let next = Some(lead).filter(|&lead| lead != at).or_else(|| {
@@ -668,9 +682,6 @@ impl Workspace {
         let gone = self.tabs_of(at);
         for tab in &self.tabs {
             if gone.contains(&tab.id) {
-                if let View::File(view) = &tab.view {
-                    view.update(cx, |view, cx| view.close(cx));
-                }
                 tab.view.show(false, window, cx);
             }
         }

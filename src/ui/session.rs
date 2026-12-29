@@ -186,6 +186,7 @@ pub struct SessionTab {
     seen_ms: u64,
     pub rang: bool,
     problem: Option<String>,
+    unread: Option<String>,
     place: Place,
     reported: usize,
     composer: Entity<Composer>,
@@ -324,6 +325,7 @@ impl SessionTab {
             seen_ms: 0,
             rang: false,
             problem: None,
+            unread: None,
             place: Place::default(),
             reported: 0,
             _reading: None,
@@ -766,6 +768,9 @@ impl SessionTab {
         }
         self.rang = false;
         self.answers.is_stale = true;
+        if self.unread.is_some() {
+            self.read_ms = None;
+        }
         if !self.is_open_here() && self.problem.is_none() && !self.reading {
             self.launch(window, cx);
         }
@@ -1328,6 +1333,7 @@ impl SessionTab {
         self.rested = None;
         self.read_ms = None;
         self.read_to = None;
+        self.unread = None;
         self.answers = Answers::default();
         self._reading = None;
         self.opened.clear();
@@ -1487,7 +1493,12 @@ impl SessionTab {
                 let same = read.as_ref().is_ok_and(|read| !read.has_news())
                     && !this.conversation.is_live();
                 match read {
-                    Ok(read) if same => this.read_to = Some((path, read.read_to)),
+                    Ok(read) if same => {
+                        this.read_to = Some((path, read.read_to));
+                        if this.unread.take().is_some() {
+                            cx.notify();
+                        }
+                    }
                     read => this.take(read, path),
                 }
                 this.find_answers(cx);
@@ -1506,12 +1517,18 @@ impl SessionTab {
         }));
     }
 
+    fn what_failed(&self) -> Option<&String> {
+        let unread = self.unread.as_ref().or(self.answers.problem.as_ref());
+        self.problem.as_ref().or(unread)
+    }
+
     fn take(&mut self, read: std::io::Result<Transcript>, path: PathBuf) {
         match read {
             Ok(transcript) => {
                 let turn = self.conversation.turn();
                 let is_new = transcript.from_the_start;
                 self.read_to = Some((path, transcript.read_to));
+                self.unread = None;
                 self.conversation.take(transcript);
                 self.follow_new_names();
                 self.work.is_stale = true;
@@ -1528,7 +1545,7 @@ impl SessionTab {
                 }
             }
             Err(error) => {
-                self.problem = Some(format!("Couldn't read session history: {error}"));
+                self.unread = Some(format!("Couldn't read session history: {error}"));
             }
         }
     }
@@ -2010,8 +2027,9 @@ impl Render for SessionTab {
                 }
             }))
             .when_some(self.agent, |this, agent| this.child(self.header(agent, cx)))
-            .when_some(self.problem.clone(), |this, problem| {
-                let is_missing = self.cwd.as_deref().and_then(wsl::split).is_none()
+            .when_some(self.what_failed().cloned(), |this, problem| {
+                let is_missing = self.problem.is_some()
+                    && self.cwd.as_deref().and_then(wsl::split).is_none()
                     && self
                         .agent
                         .is_some_and(|agent| !self.hub.read(cx).is_installed(agent));
@@ -2421,6 +2439,85 @@ pub(super) mod tests {
             })
         });
         drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_history_that_could_not_be_read_once_does_not_stop_the_session(cx: &mut TestAppContext) {
+        let mut told = Told::new("history-unread", cx);
+        let hub = told.hub.clone();
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.said().entries.len() == 121));
+        told.until(|cx| tab.read_with(cx, |tab, _| !tab.answers.is_stale));
+        let path = told.folder.join(".claude/projects/orchard/gate.jsonl");
+        let aside = path.with_extension("aside");
+        fs::rename(&path, &aside).unwrap();
+        let read_again = |told: &mut Told| {
+            tab.update(told.cx, |tab, cx| {
+                tab.read_ms = None;
+                tab.answers.is_stale = true;
+                tab.read(cx);
+            });
+        };
+        read_again(&mut told);
+        told.until(|cx| {
+            tab.read_with(cx, |tab, _| {
+                tab.unread.is_some() && tab.answers.problem.is_some()
+            })
+        });
+        tab.read_with(told.cx, |tab, _| {
+            assert_eq!(tab.problem, None);
+            assert_eq!(tab.what_failed(), tab.unread.as_ref());
+        });
+        fs::rename(&aside, &path).unwrap();
+        read_again(&mut told);
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.what_failed().is_none()));
+        tab.read_with(told.cx, |tab, _| assert_eq!(tab.said().entries.len(), 121));
+        drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_draft_comes_back_with_the_pictures_that_are_still_there(cx: &mut TestAppContext) {
+        let mut told = Told::new("draft-pictures", cx);
+        let hub = told.hub.clone();
+        let pictures = ["kept.pdf", "gone.pdf"].map(|name| told.folder.join(name));
+        for picture in &pictures {
+            fs::write(picture, "").unwrap();
+        }
+        let open = |told: &mut Told| {
+            let tab = told.cx.update(|window, cx| {
+                cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+            });
+            told.cx.run_until_parked();
+            tab
+        };
+        let first = open(&mut told);
+        first.update(told.cx, |tab, cx| {
+            tab.composer
+                .update(cx, |composer, cx| composer.attach(&pictures, cx));
+        });
+        told.cx.run_until_parked();
+        drop(first);
+        fs::remove_file(&pictures[1]).unwrap();
+        let again = open(&mut told);
+        again.read_with(told.cx, |tab, cx| {
+            assert_eq!(tab.composer.read(cx).pictures(), pictures[..1]);
+            let kept = &tab.hub.read(cx).state.draft_pictures;
+            assert_eq!(kept["gate"], pictures[..1]);
+        });
+        told.cx
+            .update(|window, cx| again.update(cx, |tab, cx| tab.clear_box(window, cx)));
+        told.cx.run_until_parked();
+        hub.read_with(told.cx, |hub, _| {
+            assert!(hub.state.draft_pictures.is_empty())
+        });
+        drop((again, hub));
         told.end();
     }
 
