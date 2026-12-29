@@ -1,6 +1,6 @@
 use super::cast::{Act, At, Face, Persona, Pose, mixed};
 use super::motion;
-use super::table::drawn::{Painting, Stirs};
+use super::table::drawn::{BUBBLE, Painting, Stirs};
 use super::toss::{
     Body, Clock, Flight, Hand, Held, Ledge, Room, SPRINGS, Stacks, Strokes, gentle, length,
 };
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 pub const BALL: f32 = 9.;
 pub const FIGURE: f32 = 112.;
-const BESIDE: f32 = 80.;
+const BESIDE: f32 = 102.;
 const REACH: f32 = 38.;
 const HARD: f32 = 260.;
 const NEAR: f32 = 260.;
@@ -475,6 +475,7 @@ pub struct Play {
     turns: BTreeMap<u64, (Mood, Mood, Instant)>,
     blends: BTreeMap<u64, (Moved, Instant)>,
     stacks: Stacks<u64>,
+    carriers: BTreeSet<u64>,
     dizzy: BTreeSet<u64>,
     knocked: Option<(At, Instant)>,
     hand: Hand,
@@ -543,6 +544,10 @@ impl Play {
             App::notify(cx, above);
         }
         travelled.extend(self.travellers());
+        let carriers = self.stacks.pairs().into_iter().map(|(_, base)| base);
+        let carriers = carriers.collect::<BTreeSet<_>>();
+        travelled.extend(&carriers);
+        travelled.extend(std::mem::replace(&mut self.carriers, carriers));
         let breathes = !self.runs || calmly && self.breath.falls(motion::BREATHES, now);
         let all = breathes || calmly && (was_looking || self.is_looking());
         for painting in &self.paintings {
@@ -636,6 +641,20 @@ impl Play {
 
     pub fn rides(&self, key: u64) -> bool {
         self.stacks.rides(&key)
+    }
+
+    pub fn riders(&self, base: u64) -> impl Iterator<Item = (u64, &Flight)> {
+        let riders = std::iter::successors(self.stacks.on(&base), |rider| self.stacks.on(rider));
+        riders.filter_map(|rider| Some((*rider, self.aloft.get(rider)?)))
+    }
+
+    fn perch(&self, rider: u64, base: u64, stage: &Stage) -> Option<At> {
+        let (x, y) = self.head_of(base, stage)?;
+        if self.stacks.rides(&base) {
+            return Some((x, y - FIGURE * 0.45));
+        }
+        let chin = self.figures.get(&rider)?.persona.chin();
+        Some((x, stage.spot(base)?.at.1 - BUBBLE - FIGURE * (1. - chin)))
     }
 
     pub fn face_aloft(&self, key: u64, flight: &Flight) -> Face {
@@ -1423,7 +1442,8 @@ impl Play {
             }
         }
         let perches = self.stacks.pairs().into_iter();
-        let perches = perches.filter_map(|(rider, base)| Some((rider, self.head_of(base, stage)?)));
+        let perches =
+            perches.filter_map(|(rider, base)| Some((rider, self.perch(rider, base, stage)?)));
         let perches = perches.collect::<BTreeMap<_, _>>();
         let held = self.held.as_ref().filter(|held| held.lifted);
         let mut landed = Vec::new();
@@ -1435,8 +1455,8 @@ impl Play {
                 flight.dangles(seconds, held.to, held.hand.pull(now), &stage.room());
                 continue;
             }
-            if let Some((x, y)) = perches.get(key) {
-                flight.rides(seconds, (*x, y - FIGURE * 0.45));
+            if let Some(perch) = perches.get(key) {
+                flight.rides(seconds, *perch);
                 if let Some(ball) = &mut self.ball
                     && self.rolls
                     && flight.body.bumps(ball, 140.)

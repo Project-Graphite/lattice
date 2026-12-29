@@ -1,7 +1,7 @@
 use super::super::cast::{self, Act, At, Face, Pen, Persona, Tones};
 use super::super::parts::{Pressed, tip};
 use super::super::play::{BALL, FIGURE, Figure, Picked, Play};
-use super::super::toss::{self, Holds, length};
+use super::super::toss::{self, Flight, Holds, length};
 use crate::files;
 use crate::seats::Mood;
 use crate::settings::TableToy;
@@ -56,23 +56,8 @@ impl Render for Painting {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Shades {
-    pub back: Hsla,
-    pub side: Hsla,
-    pub tones: Tones,
-}
-
-impl Shades {
-    pub fn of(cx: &App) -> Self {
-        let ink = ink(cx);
-        let dark = cx.theme().is_dark();
-        Self {
-            back: if dark { ink.raised } else { ink.surface },
-            side: ink.outline_strong,
-            tones: Tones::of(ink, dark),
-        }
-    }
+pub fn tones(cx: &App) -> Tones {
+    Tones::of(ink(cx), cx.theme().is_dark())
 }
 
 pub fn put(pen: &mut Pen, key: u64, (x, top): At, play: &Play, now: Instant, tones: Tones) {
@@ -103,6 +88,21 @@ pub fn put(pen: &mut Pen, key: u64, (x, top): At, play: &Play, now: Instant, ton
     }
     if !play.is_away(key) {
         person(pen, key, (x, top), figure, play, now, tones);
+    }
+    for (rider, flight) in play.riders(key) {
+        if let Some(act) = play.aloft(rider, flight) {
+            let at = (
+                flight.body.at.0 - FIGURE / 2.,
+                flight.body.at.1 - FIGURE * 0.55,
+            );
+            let origin = play.stage.borrow().origin + point(px(at.0), px(at.1));
+            let mut mask = pen.window.content_mask();
+            let card = pen.origin.y + px(top - BUBBLE / 2.);
+            mask.bounds.size.height = card - mask.bounds.top();
+            pen.window.with_content_mask(Some(mask), |window| {
+                cast::perform(window, origin, FIGURE, act, tones);
+            });
+        }
     }
 }
 
@@ -364,6 +364,21 @@ impl Play {
         )
     }
 
+    fn aloft(&self, key: u64, flight: &Flight) -> Option<Act> {
+        let figure = self.figures.get(&key)?;
+        let kicks = flight.kicks() && !self.rides(key);
+        Some(Act {
+            pose: flight.pose(),
+            was: Mood::Staring,
+            eased: 0.,
+            face: self.face_aloft(key, flight),
+            raised: if kicks { 1. } else { 0. },
+            trail: flight.trail(),
+            gait: Some(if kicks { flight.age * 15. } else { 0. }),
+            ..Act::of(figure.persona, figure.mood, 0.)
+        })
+    }
+
     fn above(
         &self,
         this: &Entity<Self>,
@@ -380,20 +395,10 @@ impl Play {
         };
         let mut shown = Vec::new();
         for (key, flight) in self.flights() {
-            let Some(figure) = self.figures.get(&key) else {
+            let Some(act) = self.aloft(key, flight) else {
                 continue;
             };
-            let kicks = flight.kicks() && !self.rides(key);
-            let act = Act {
-                pose: flight.pose(),
-                was: Mood::Staring,
-                eased: 0.,
-                face: self.face_aloft(key, flight),
-                raised: if kicks { 1. } else { 0. },
-                trail: flight.trail(),
-                gait: Some(if kicks { flight.age * 15. } else { 0. }),
-                ..Act::of(figure.persona, figure.mood, 0.)
-            };
+            let rides = self.rides(key);
             shown.push(
                 framed(flight.body.at)
                     .id(("aloft", key))
@@ -411,7 +416,13 @@ impl Play {
                             };
                         toss::grabbed(figure, window.listener_for(this, grabs))
                     })
-                    .child(figured(act, tones))
+                    .map(|this| {
+                        if rides {
+                            this.h(px(FIGURE * (1. - act.persona.chin())))
+                        } else {
+                            this.child(figured(act, tones))
+                        }
+                    })
                     .into_any_element(),
             );
         }
@@ -457,7 +468,7 @@ pub struct Above(pub Entity<Play>);
 
 impl Render for Above {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tones = Shades::of(cx).tones;
+        let tones = tones(cx);
         let now = cx.background_executor().now();
         let (this, play) = (&self.0, self.0.read(cx));
         let stage = play.stage.clone();

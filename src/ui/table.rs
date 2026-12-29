@@ -19,8 +19,8 @@ use crate::seats::{self, Helper, Mood, Party, Scene, Seat};
 use crate::settings::{Shared, TablePlace};
 use crate::theme::{DISPLAY_FONT, corner, ink, mono};
 use crate::ui::scroll::Scrolls;
-use drawn::{Above, BUBBLE, Paint, Painting, SURFACE, Shades, Stirs, asleep_on_the_table, put};
-use furniture::{FLOOR, FRONT, PLATE, Table};
+use drawn::{Above, BUBBLE, Paint, Painting, SURFACE, Stirs, asleep_on_the_table, put, tones};
+use furniture::{CLOTH, FLOOR, FRONT, PLATE, Table, armchair};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, StyledExt, h_flex, v_flex};
@@ -40,7 +40,10 @@ const WIDEST: f32 = 240.;
 const OVERHANG: f32 = 28.;
 const MOST_ABREAST: usize = 4;
 const GROUND: f32 = 20.;
-const TIER: f32 = SURFACE + FRONT + 8.;
+const HEADROOM: f32 = 24.;
+const CEILING: f32 = 8.;
+const TIER: f32 = FLOOR + GROUND + CEILING;
+const CROWDED: f32 = 194.;
 const NAME: f32 = 38.;
 const ROW: f32 = SURFACE + NAME;
 const AROUND: f32 = 116.;
@@ -78,7 +81,7 @@ impl Places {
             fit
         };
         let rows = count.div_ceil(fit).max(1);
-        let first = count.div_ceil(rows).max(2) as f32;
+        let first = count.div_ceil(rows).max(1) as f32;
         let slot = (room / first).min(WIDEST);
         let tiers = (0..rows).map(|row| {
             let abreast = count / rows + usize::from(row < count % rows);
@@ -97,7 +100,7 @@ impl Places {
             above: 0.,
             below: 0.,
         };
-        let spare = (most - places.floor() - GROUND).max(0.);
+        let spare = (most - places.high()).max(0.);
         places.above = (spare * 0.85).min(MOST_ABOVE);
         places.below = (spare * 0.15).min(MOST_BELOW);
         places
@@ -108,19 +111,52 @@ impl Places {
         tiers.flat_map(|(row, seats)| seats.iter().map(move |&x| (x, row as f32 * TIER + SURFACE)))
     }
 
-    fn floor(&self) -> f32 {
-        (self.tiers.len() - 1) as f32 * TIER + FLOOR
+    fn cloths(&self, seats: &[f32]) -> Vec<f32> {
+        let middle = seats.iter().sum::<f32>() / seats.len() as f32;
+        match seats.len() {
+            1 => Vec::new(),
+            abreast if abreast % 2 == 0 => vec![middle],
+            _ => vec![middle - self.slot / 2., middle + self.slot / 2.],
+        }
     }
 
-    fn room(&self, width: f32) -> Room {
-        Room {
+    fn plates(&self) -> impl Iterator<Item = f32> {
+        self.tiers.iter().flat_map(move |seats| {
+            let cloths = self.cloths(seats);
+            seats.iter().map(move |x| {
+                let aside = cloths.iter().map(|cloth| (cloth - x).abs());
+                let clear = aside.map(|aside| 2. * (aside - self.slot * CLOTH) - 12.);
+                clear.fold(self.slot - 8., f32::min)
+            })
+        })
+    }
+
+    fn high(&self) -> f32 {
+        let tiers = self.tiers.len() as f32 * TIER - CEILING;
+        HEADROOM + self.above + tiers + self.below
+    }
+
+    fn rooms(&self, width: f32) -> Vec<Room> {
+        let rooms = (0..self.tiers.len()).map(|order| Room {
+            order,
+            down: order as f32 * TIER,
             width,
-            top: -self.above,
-            floor: self.floor(),
-            ground: self.floor(),
-            bottom: self.floor() + GROUND + self.below,
+            top: if order == 0 {
+                -HEADROOM - self.above
+            } else {
+                -CEILING
+            },
+            floor: FLOOR,
+            bottom: FLOOR
+                + GROUND
+                + if order + 1 == self.tiers.len() {
+                    self.below
+                } else {
+                    0.
+                },
             is_hall: true,
-        }
+        });
+        rooms.collect()
     }
 }
 
@@ -155,7 +191,7 @@ fn figure(seat: &Seat) -> Figure {
 
 fn measured(
     stage: Rc<RefCell<Stage>>,
-    room: Rc<Room>,
+    rooms: Rc<Vec<Room>>,
     spots: Vec<Spot>,
     ledges: Vec<Ledge>,
 ) -> impl IntoElement {
@@ -163,8 +199,17 @@ fn measured(
         move |bounds, _, _| {
             let mut stage = stage.borrow_mut();
             let (left, top) = stage.on_stage(bounds.origin);
-            stage.bottom = stage.bottom.max(top + room.bottom);
-            stage.places.push((top + room.top, top + room.ground));
+            for room in rooms.iter() {
+                let top = top + room.down;
+                stage.bottom = stage.bottom.max(top + room.bottom);
+                if room.is_hall {
+                    stage.places.push((top + room.top, top + room.floor));
+                }
+            }
+            if !rooms[0].is_hall {
+                let bottom = stage.bottom;
+                stage.places.push((top, bottom));
+            }
             stage.spots.extend(spots.into_iter().map(|spot| Spot {
                 at: (left + spot.at.0, top + spot.at.1),
                 ..spot
@@ -451,7 +496,7 @@ impl TableTab {
         id: SharedString,
         (who, seat): (u64, &Seat),
         ((x, top), width): (At, f32),
-        place: Option<bool>,
+        place: Option<(bool, f32)>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> [AnyElement; 2] {
@@ -554,7 +599,7 @@ impl TableTab {
                         }
                     }))
             });
-        let leads = place == Some(true);
+        let leads = place.is_some_and(|(leads, _)| leads);
         let label = h_flex()
             .absolute()
             .left(px(x - width / 2.))
@@ -566,7 +611,7 @@ impl TableTab {
             })
             .child(
                 h_flex()
-                    .max_w(px(width - 8.))
+                    .max_w(px(place.map_or(width - 8., |(_, most)| most)))
                     .min_h(px(20.))
                     .gap_1()
                     .text_size(px(11.5))
@@ -605,7 +650,7 @@ impl TableTab {
 
     fn scenery(
         &self,
-        room: Room,
+        rooms: Vec<Room>,
         placed: &[Placed],
         ledges: Vec<Ledge>,
         paintings: Vec<(Stirs, Paint)>,
@@ -615,13 +660,22 @@ impl TableTab {
         let place = self.hub.read(cx).settings.table_place;
         let (ink, dark) = (ink(cx), cx.theme().is_dark());
         let light = places::light(place, ink, dark);
-        let room = Rc::new(room);
-        let (width, above) = (px(room.width), px(-room.top));
+        let rooms = Rc::new(rooms);
+        let (width, above) = (px(rooms[0].width), px(-rooms[0].top));
+        let bottom = rooms.iter().map(|room| room.down + room.bottom);
+        let bottom = px(bottom.fold(0., f32::max));
         let alive = {
-            let room = room.clone();
+            let rooms = rooms.clone();
             self.painting(
                 Stirs::Slowly,
-                Rc::new(move |pen, play, _| places::alive(pen, place, &room, play.time, light)),
+                Rc::new(move |pen, play, _| {
+                    let origin = pen.origin;
+                    for room in rooms.iter() {
+                        pen.origin.y = origin.y + px(room.down);
+                        places::alive(pen, place, room, play.time, light);
+                    }
+                    pen.origin = origin;
+                }),
                 cx,
             )
         };
@@ -629,11 +683,11 @@ impl TableTab {
         let paintings = paintings.map(|(stirs, paint)| self.painting(stirs, paint, cx));
         let paintings = paintings.collect::<Vec<_>>();
         let stage = self.play.read(cx).stage.clone();
-        let measured = measured(stage, room.clone(), spots(placed), ledges);
+        let measured = measured(stage, rooms.clone(), spots(placed), ledges);
         div()
             .relative()
             .w(width)
-            .h(px(room.bottom) + above)
+            .h(bottom + above)
             .child(
                 div()
                     .absolute()
@@ -645,8 +699,11 @@ impl TableTab {
                             |_, _, _| {},
                             move |bounds, _, window, _| {
                                 let origin = bounds.origin + point(px(0.), above);
-                                let mut pen = Pen::new(window, origin, 1.);
-                                places::backdrop(&mut pen, place, &room, ink, dark);
+                                for room in rooms.iter() {
+                                    let origin = origin + point(px(0.), px(room.down));
+                                    let mut pen = Pen::new(window, origin, 1.);
+                                    places::backdrop(&mut pen, place, room, ink, dark);
+                                }
                             },
                         )
                         .size_full(),
@@ -684,8 +741,8 @@ impl TableTab {
             place: self.hub.read(cx).settings.table_place,
             x: width / 2.,
             half: places.half,
+            slot: places.slot,
             lamp: None,
-            is_last: false,
             ink: ink(cx),
             dark: cx.theme().is_dark(),
         };
@@ -694,13 +751,12 @@ impl TableTab {
         let mut shown = Vec::new();
         for (row, seats) in places.tiers.iter().enumerate() {
             let down = row as f32 * TIER;
-            let lamp = seats.first().filter(|_| row == 0);
+            let lamp = seats.first().filter(|_| row == 0 && places.slot >= CROWDED);
             let table = Table {
                 lamp: lamp.map(|x| x - places.slot / 2.),
-                is_last: row == last,
                 ..table
             };
-            chairs.push((table, down, seats.clone()));
+            chairs.push((table, down, seats.clone(), places.cloths(seats)));
             shown.push(
                 div()
                     .id(("top", row))
@@ -717,13 +773,13 @@ impl TableTab {
         }
         let paint: Paint = Rc::new(move |pen, play, now| {
             let origin = pen.origin;
-            for (row, (table, down, seats)) in chairs.iter().enumerate() {
+            for (row, (table, down, seats, cloths)) in chairs.iter().enumerate() {
                 pen.origin.y = origin.y + px(*down);
                 for (at, x) in seats.iter().enumerate() {
                     table.chair(pen, *x, row + at == 0);
                 }
                 let top = play.on_stage(pen.origin + point(px(0.), px(SURFACE)));
-                table.draw(pen, play.dip(top.1, now));
+                table.draw(pen, cloths, play.dip(top.1, now));
             }
             pen.origin = origin;
         });
@@ -766,12 +822,13 @@ impl TableTab {
         let seats = party.head.iter().chain(&party.guests);
         let seats = keys_of(party).into_iter().zip(seats).collect::<Vec<_>>();
         let places = Places::around(seats.len(), width, most);
-        let shades = Shades::of(cx);
+        let tones = tones(cx);
         let mut placed = Vec::new();
         let mut stations = Vec::new();
         let mut children = Vec::new();
         let first = places.tiers[0].first().copied().unwrap_or_default();
-        for (at, ((x, y), &(key, seat))) in places.seats().zip(&seats).enumerate() {
+        let spots = places.seats().zip(places.plates()).zip(&seats);
+        for (at, (((x, y), plate), &(key, seat))) in spots.enumerate() {
             let sits = (x, y - FIGURE);
             placed.push(Placed {
                 key,
@@ -782,14 +839,14 @@ impl TableTab {
                 format!("table-{id}-{at}").into(),
                 (key, seat),
                 (sits, places.slot),
-                Some(at == 0 && party.head.is_some()),
+                Some((at == 0 && party.head.is_some(), plate)),
                 window,
                 cx,
             ));
             stations.push(self.station((key, seat), (x, y), outward(x, first)));
         }
         let (table, ledges, mut shown) = self.furnished(&places, width, cx);
-        let paintings = figures(&placed, shades.tones);
+        let paintings = figures(&placed, tones);
         let paintings = paintings.map(|(stirs, paint)| self.painting(stirs, paint, cx));
         shown.extend(paintings.map(|painting| painting.into_any_element()));
         let work = Work {
@@ -797,13 +854,13 @@ impl TableTab {
             shelf: table.shelf(),
             head: party.head.is_some().then(|| stations.remove(0)),
             guests: stations,
-            tones: shades.tones,
+            tones,
         };
         let work: Paint = Rc::new(move |pen, play, now| work.draw(pen, play, now));
         let work = self.painting(Stirs::WhenCarried, work, cx);
         shown.push(work.into_any_element());
         shown.extend(children);
-        self.scenery(places.room(width), &placed, ledges, Vec::new(), shown, cx)
+        self.scenery(places.rooms(width), &placed, ledges, Vec::new(), shown, cx)
     }
 
     fn corner(
@@ -818,7 +875,8 @@ impl TableTab {
         let cell = (width / ((width / SLOT).floor().max(1.))).min(SLOT + 24.);
         let count = seats.len();
         let rows = count.div_ceil(per_row);
-        let shades = Shades::of(cx);
+        let place = self.hub.read(cx).settings.table_place;
+        let [side_color, back_color] = armchair(place, ink(cx), cx.theme().is_dark());
         let mut placed = Vec::new();
         let mut children = Vec::new();
         for (order, seat) in seats.iter().enumerate() {
@@ -873,25 +931,27 @@ impl TableTab {
                     .into_any_element()
             }));
         }
-        let room = Room {
+        let rooms = (0..rows).map(|order| Room {
+            order,
+            down: order as f32 * ROW,
             width,
             top: 0.,
-            floor: SURFACE - 6.,
-            ground: rows as f32 * ROW,
-            bottom: rows as f32 * ROW,
+            floor: SURFACE + 8.,
+            bottom: ROW,
             is_hall: false,
-        };
+        });
+        let rooms = rooms.collect::<Vec<_>>();
         let sits = placed.iter().map(|one| one.at).collect::<Vec<_>>();
         let (behind, before): (Paint, Paint) = if has_armchairs {
             let sat = sits.clone();
             let back: Paint = Rc::new(move |pen, _, _| {
                 for &(x, top) in &sat {
-                    pen.block((x - 54., top + 30.), (108., FIGURE - 22.), 34., shades.side);
+                    pen.block((x - 54., top + 30.), (108., FIGURE - 22.), 34., side_color);
                     pen.block(
                         (x - 52.5, top + 31.5),
                         (105., FIGURE - 23.),
                         33.,
-                        shades.back,
+                        back_color,
                     );
                 }
             });
@@ -903,10 +963,10 @@ impl TableTab {
                             (x + side * 52. - 11., seat - 16.),
                             (22., 30.),
                             11.,
-                            shades.side,
+                            side_color,
                         );
                     }
-                    pen.block((x - 58., seat + 2.), (116., 14.), 7., shades.side);
+                    pen.block((x - 58., seat + 2.), (116., 14.), 7., side_color);
                 }
             });
             (back, front)
@@ -915,24 +975,19 @@ impl TableTab {
                 for row in 0..rows {
                     let floor = row as f32 * ROW + SURFACE;
                     let in_row = per_row.min(count - row * per_row) as f32;
-                    pen.block(
-                        (8., floor - 1.),
-                        (in_row * cell - 16., 9.),
-                        4.5,
-                        shades.side,
-                    );
+                    pen.block((8., floor - 1.), (in_row * cell - 16., 9.), 4.5, side_color);
                     for post in 0..in_row as usize {
                         let x = post as f32 * cell + cell / 2.;
-                        pen.block((x - 2., floor + 8.), (4., 4.), 1., shades.side);
+                        pen.block((x - 2., floor + 8.), (4., 4.), 1., side_color);
                     }
                 }
             });
             (Rc::new(|_, _, _| {}), shelf)
         };
         let mut paintings = vec![(Stirs::Never, behind)];
-        paintings.extend(figures(&placed, shades.tones));
+        paintings.extend(figures(&placed, tones(cx)));
         paintings.push((Stirs::Never, before));
-        self.scenery(room, &placed, ledges, paintings, children, cx)
+        self.scenery(rooms, &placed, ledges, paintings, children, cx)
     }
 
     fn plays(
@@ -1015,7 +1070,7 @@ impl TableTab {
 
     fn vacant(&self, (width, most): (f32, f32), cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let tones = Shades::of(cx).tones;
+        let tones = tones(cx);
         let places = Places::around(3, width, most);
         let (_, ledges, mut shown) = self.furnished(&places, width, cx);
         let asleep: Paint = Rc::new(move |pen, play, _| {
@@ -1023,11 +1078,11 @@ impl TableTab {
         });
         let asleep = self.painting(Stirs::Slowly, asleep, cx);
         shown.push(asleep.into_any_element());
-        let room = places.room(width);
+        let rooms = places.rooms(width);
         v_flex()
             .items_center()
             .gap_2()
-            .child(self.scenery(room, &[], ledges, Vec::new(), shown, cx))
+            .child(self.scenery(rooms, &[], ledges, Vec::new(), shown, cx))
             .child(
                 div()
                     .font_family(DISPLAY_FONT)
@@ -1464,15 +1519,32 @@ mod tests {
     }
 
     #[test]
+    fn no_name_plate_touches_a_cloth() {
+        for width in [340., 520., 760., 1_056.] {
+            for count in 1..=14 {
+                let places = Places::around(count, width, 0.);
+                let mut plates = places.plates();
+                for seats in &places.tiers {
+                    let cloths = places.cloths(seats);
+                    for (x, plate) in seats.iter().zip(&mut plates) {
+                        assert!(plate >= 80.);
+                        let clear = plate / 2. + places.slot * CLOTH;
+                        assert!(cloths.iter().all(|cloth| (cloth - x).abs() > clear));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_council_in_a_tall_window_uses_the_height_it_is_left() {
         for width in [340., 660., 968.] {
             for count in 1..=14 {
-                let least = Places::around(count, width, 1.).room(width).bottom;
+                let least = Places::around(count, width, 1.).high();
                 let mut last = least;
                 for most in [400., 700., 1_000., 1_300.] {
                     let places = Places::around(count, width, most);
-                    let room = places.room(width);
-                    let high = room.bottom - room.top;
+                    let high = places.high();
                     assert!(high >= last - 0.01 && high <= most.max(least) + 0.01);
                     assert!(places.tiers.iter().all(|row| row.len() <= MOST_ABREAST));
                     assert_eq!(places.seats().count(), count);

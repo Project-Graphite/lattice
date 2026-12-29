@@ -12,6 +12,7 @@ const INSET: f32 = 18.;
 const ENDS: f32 = 58.;
 const UNDER: f32 = SURFACE + BOARD + APRON;
 pub const FRONT: f32 = BOARD + APRON;
+pub const CLOTH: f32 = 0.16;
 pub const PLATE: f32 = SURFACE + BOARD + APRON / 2.;
 pub const FLOOR: f32 = SURFACE + 118.;
 
@@ -20,8 +21,8 @@ pub struct Table {
     pub place: TablePlace,
     pub x: f32,
     pub half: f32,
+    pub slot: f32,
     pub lamp: Option<f32>,
-    pub is_last: bool,
     pub ink: &'static Ink,
     pub dark: bool,
 }
@@ -38,6 +39,22 @@ impl Stuff {
         let light = (self.light + by).clamp(0., 1.);
         hsla(self.hue, self.saturation, light, 1.)
     }
+}
+
+pub fn armchair(place: TablePlace, ink: &Ink, dark: bool) -> [Hsla; 2] {
+    let (hue, saturation) = match place {
+        TablePlace::Plain => {
+            return [
+                ink.outline_strong,
+                if dark { ink.raised } else { ink.surface },
+            ];
+        }
+        TablePlace::Library => (0.045, 0.30),
+        TablePlace::Garden => (0.075, 0.28),
+        TablePlace::Space => (0.64, 0.20),
+    };
+    let light = if dark { [0.33, 0.21] } else { [0.62, 0.86] };
+    light.map(|light| hsla(hue, saturation, light, 1.))
 }
 
 impl Table {
@@ -88,25 +105,16 @@ impl Table {
         }
     }
 
-    pub fn draw(&self, pen: &mut Pen, dip: f32) {
-        if !self.is_last {
-            let step = self.stuff().lit(match self.place {
-                TablePlace::Plain => self.pick(-0.12, 0.05),
-                TablePlace::Library => self.pick(-0.13, 0.36),
-                TablePlace::Garden => self.pick(-0.19, 0.19),
-                TablePlace::Space => self.pick(-0.15, 0.12),
-            });
-            let (left, wide) = (self.x - self.half + 4., 2. * self.half - 8.);
-            pen.block((left, FLOOR), (wide, 150.), 6., step);
-            pen.block((left, FLOOR), (wide, 3.), 1.5, self.edge());
-        }
+    pub fn draw(&self, pen: &mut Pen, cloths: &[f32], dip: f32) {
         self.rug(pen);
         self.foot(pen);
         let origin = pen.origin;
         pen.origin.y += px(dip);
         self.apron(pen);
         self.board(pen);
-        self.runner(pen);
+        for &x in cloths {
+            self.runner(pen, x);
+        }
         if let Some(x) = self.lamp {
             self.lamp(pen, (x, SURFACE));
         }
@@ -141,16 +149,18 @@ impl Table {
             round - 2.,
             stuff.lit(0.03),
         );
-        let seat = if leads {
+        if leads {
             pen.block(
                 (left + 7.4, top + 7.4),
                 (wide - 14.8, high),
                 round - 6.4,
                 self.trim(),
             );
-            self.cloth()
-        } else {
-            stuff.lit(self.pick(-0.07, -0.07))
+        }
+        let seat = match (self.place, self.dark) {
+            (TablePlace::Library, false) => stuff.lit(0.42),
+            _ if leads => self.cloth(),
+            _ => stuff.lit(-0.07),
         };
         pen.block((left + 9., top + 9.), (wide - 18., high), round - 8., seat);
         for (row, buttons) in [(0., [-14., 14.]), (1., [-24., 24.])] {
@@ -259,14 +269,9 @@ impl Table {
         }
     }
 
-    fn runner(&self, pen: &mut Pen) {
-        let half = (self.half * 0.16).clamp(34., 58.);
-        let (x, top, cloth, trim) = (self.x, SURFACE - 1.6, self.cloth(), self.trim());
-        let hem = if self.is_last {
-            UNDER + 26.
-        } else {
-            UNDER - 4.
-        };
+    fn runner(&self, pen: &mut Pen, x: f32) {
+        let (half, hem) = (self.slot * CLOTH, UNDER + 26.);
+        let (top, cloth, trim) = (SURFACE - 1.6, self.cloth(), self.trim());
         let shape = |inset: f32| match self.place {
             TablePlace::Garden => {
                 let scallops = 5;
@@ -330,9 +335,7 @@ impl Table {
             1.,
             cloth.blend(white().opacity(0.16)),
         );
-        if self.is_last {
-            self.emblem(pen, (x, hem - 5.));
-        }
+        self.emblem(pen, (x, hem - 5.));
     }
 
     fn emblem(&self, pen: &mut Pen, (x, y): At) {
@@ -404,7 +407,7 @@ impl Table {
 
     fn foot(&self, pen: &mut Pen) {
         let stuff = self.stuff();
-        let (edge, wide) = (self.edge(), (self.half * 0.34).clamp(74., 150.));
+        let (edge, wide) = (self.edge(), (self.half * 0.34).clamp(62., 150.));
         let base = (wide * 0.86).max(70.);
         let under = |by: f32| stuff.lit(by - self.pick(0.05, 0.06));
         let profile = match self.place {
@@ -458,7 +461,7 @@ impl Table {
                 plinth(pen, wide * 0.44, UNDER + 11., 8., self.trim());
                 plinth(pen, base, FLOOR - 13., 13., under(0.05));
                 for side in [-1., 1.] {
-                    let at = (self.x + side * (base - 6.), FLOOR - 6.);
+                    let at = (self.x + side * (base - 6.), FLOOR - 8.);
                     pen.dot(at, 7., self.trim());
                 }
             }
@@ -472,6 +475,13 @@ impl Table {
                 let knot = (self.x - wide * 0.2, UNDER + 38.);
                 pen.arc(knot, (6., 6.), 0., (0., TAU), 1.6, under(-0.09));
                 pen.dot(knot, 2.4, under(-0.09));
+                let grass = [-0.95, -0.55, 0.2, 0.6, 0.98].into_iter().flat_map(|side| {
+                    let x = self.x + side * wide * 0.94;
+                    [-5., -1.5, 2., 5.5]
+                        .map(|lean| [(x + lean * 0.5, FLOOR + 3.), (x + lean, FLOOR - 7.)])
+                });
+                let green = hsla(0.36, 0.22, self.pick(0.34, 0.58), 1.);
+                pen.strokes(&grass.collect::<Vec<_>>(), 1.8, green);
             }
             TablePlace::Space => {
                 let light = self.trim();
@@ -513,7 +523,7 @@ impl Table {
         };
         match self.place {
             TablePlace::Plain | TablePlace::Library => {
-                shines(pen, 19., y - 33., 38.);
+                shines(pen, 19., y - 33., 27.);
                 pen.block((x - 13., y - 4.), (26., 4.), 2., metal);
                 pen.block((x - 1.6, y - 36.), (3.2, 33.), 1.6, metal);
                 let shade = if self.place == TablePlace::Plain {

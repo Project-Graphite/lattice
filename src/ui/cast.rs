@@ -69,9 +69,18 @@ impl Persona {
             * match self {
                 Self::Opus => 0.87,
                 Self::Haiku => 0.65,
-                Self::Pro | Self::Flash | Self::Gemini | Self::Visitor | Self::Open => 0.8,
+                Self::Pro | Self::Flash | Self::Gemini | Self::Visitor | Self::Open => 0.76,
                 Self::Coder | Self::Mini | Self::Senior | Self::Gpt => 0.83,
                 _ => 0.77,
+            }
+    }
+
+    pub fn chin(self) -> f32 {
+        self.size()
+            * match self {
+                Self::Opus | Self::Coder | Self::Mini | Self::Senior | Self::Gpt => 0.42,
+                Self::Haiku => 0.24,
+                _ => 0.32,
             }
     }
 }
@@ -1015,7 +1024,7 @@ fn antigravity(pen: &mut Pen, act: Act, tones: Tones) {
         Mood::Dozing => 5. + (time * 1.1).sin() * 1.5,
         _ => (time * 1.9).sin() * 3.,
     });
-    let y = 49. + float;
+    let y = 54. + float;
     let middle = (50., y + 8.);
     let (sway, bounce) = act.trail;
     let (tilt, ring) = (-0.24 + sway * 0.03, (45., 13.));

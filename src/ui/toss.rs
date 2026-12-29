@@ -238,13 +238,18 @@ impl<K: Ord + Clone> Stacks<K> {
         self.0.get(rider).is_none_or(|(_, left)| *left <= 0.)
     }
 
+    pub fn on(&self, base: &K) -> Option<&K> {
+        let mut pairs = self.0.iter();
+        pairs.find_map(|(rider, (other, _))| (other == base).then_some(rider))
+    }
+
     pub fn takes(&self, base: &K) -> bool {
         let mut under = base;
         let mut high = 0;
         while let Some((next, _)) = self.0.get(under) {
             (under, high) = (next, high + 1);
         }
-        high < HIGHEST && self.0.values().all(|(other, _)| other != base)
+        high < HIGHEST && self.on(base).is_none()
     }
 
     pub fn passes(&mut self, seconds: f32) {

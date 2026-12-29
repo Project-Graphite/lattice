@@ -362,6 +362,7 @@ fn keepsake(pen: &mut Pen, persona: Persona, x: f32, tones: Tones) {
         Persona::Fable => {
             let flame = hsla(0.11, 0.85, 0.62, 1.);
             pen.dot((x, -19.), 9., flame.opacity(0.18));
+            pen.block((x - 4.3, -15.8), (8.6, 15.), 1.8, tones.shade);
             pen.block((x - 3.5, -15.), (7., 14.), 1.4, tones.paper);
             pen.line(&[(x + 2.8, -13.), (x + 2.8, -3.)], 1., tones.shade);
             pen.oval((x, -19.5), (2.3, 4.4), 0., flame);
