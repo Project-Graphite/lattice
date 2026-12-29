@@ -150,7 +150,7 @@ pub struct Direct {
     sent: usize,
     told: Option<(Moment, Linked)>,
     terminal_told: Option<Told>,
-    meant: Option<String>,
+    pub(super) meant: Option<String>,
     wants_mode: Option<(String, u8, Instant)>,
     _taking: Option<Task<()>>,
 }
@@ -1759,12 +1759,22 @@ impl SessionTab {
         let pid = self.direct.ending;
         let saved = self.transcript(cx);
         let saved = saved.filter(|(agent, ..)| *agent == Agent::Codex);
+        let answers = saved.as_ref().and_then(|(agent, ..)| {
+            let (launch, _) = self.serve(cx).ok()?;
+            let hub = self.hub.read(cx);
+            hub.answers(*agent, self.cwd.as_deref()?, &launch)
+        });
         self.direct._taking = Some(cx.spawn(async move |this, cx| {
             let since = Instant::now();
             while pid.is_some_and(is_running) && since.elapsed() < ENDS_WITHIN {
                 cx.background_executor().timer(LOOKS_AGAIN).await;
             }
-            let last_set = cx.background_spawn(async move { codex::set_ms(&saved?.1) });
+            let last_set = cx.background_spawn(async move {
+                if let Some(answers) = answers {
+                    answers.save();
+                }
+                codex::set_ms(&saved?.1)
+            });
             let set_ms = last_set.await;
             let Ok(window) = this.read_with(cx, |this, _| this.window) else {
                 return;

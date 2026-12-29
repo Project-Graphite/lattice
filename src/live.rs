@@ -146,6 +146,7 @@ impl LiveSession {
 #[derive(Clone, Debug, PartialEq)]
 pub struct InBeacon {
     pub key: String,
+    pub pid: Option<u32>,
     pub is_only_listed: bool,
     pub starting: bool,
     pub needs: Option<&'static str>,
@@ -244,7 +245,7 @@ impl Watcher {
                             if let Some(snapshot) = reply.snapshot {
                                 let next = Live {
                                     notices: notices.clone(),
-                                    ..from_beacon(snapshot, source, own_name.as_deref())
+                                    ..from_beacon(snapshot, source, own_name.as_deref(), &home)
                                 };
                                 publish(next, &mut last, &outbox);
                             }
@@ -303,16 +304,35 @@ fn publish(next: Live, last: &mut Live, outbox: &Mailbox<Live>) {
     }
 }
 
-fn from_beacon(snapshot: Snapshot, source: Source, own_name: Option<&str>) -> Live {
+fn has_moved_on(session: &Session, running: &[&Session], home: &Path) -> bool {
+    let Some(pid) = session.claude_pid else {
+        return false;
+    };
+    let mut beside = running
+        .iter()
+        .filter(|other| other.claude_pid == Some(pid) && other.session_id != session.session_id)
+        .peekable();
+    beside.peek().is_some()
+        && session_of(home, pid).is_some_and(|now| beside.any(|other| other.session_id == now))
+}
+
+fn from_beacon(snapshot: Snapshot, source: Source, own_name: Option<&str>, home: &Path) -> Live {
+    let running = snapshot.sessions.iter();
+    let running = running.filter(|session| session.state != SessionState::Ended);
+    let running = running.collect::<Vec<_>>();
     let [sessions, hidden] = [false, true].map(|dismissed| {
-        let mut sessions = snapshot
-            .sessions
+        let mut sessions = running
             .iter()
             .filter(|session| {
-                session.state != SessionState::Ended && session.dismissed == dismissed
+                session.dismissed == dismissed && !has_moved_on(session, &running, home)
             })
             .map(|session| {
                 let mut live = live_session(session, own_name);
+                live.headless |= session.limited
+                    && session
+                        .claude_pid
+                        .and_then(|pid| its_file(home, pid))
+                        .is_some_and(|running| running.is_headless());
                 let mut asked = snapshot
                     .pending
                     .iter()
@@ -455,6 +475,7 @@ pub fn live_session(session: &Session, own_name: Option<&str>) -> LiveSession {
         headless: session.unattended(),
         beacon: Some(InBeacon {
             key: session.session_id.clone(),
+            pid: session.claude_pid,
             is_only_listed: session.limited,
             starting: session.state == SessionState::Starting,
             needs: needs(session.state).filter(|_| activity != Activity::Waiting),
@@ -539,6 +560,22 @@ struct Running {
     status_updated_at: u64,
 }
 
+impl Running {
+    fn is_headless(&self) -> bool {
+        let entry = self.entrypoint.as_ref();
+        entry.is_some_and(|entry| entry.starts_with("sdk"))
+    }
+
+    fn is_the_one(&self) -> bool {
+        is_the_one(self.pid, self.proc_start.as_deref())
+    }
+}
+
+pub fn is_the_one(pid: u32, started: Option<&str>) -> bool {
+    let known = started.zip(system::created(pid));
+    known.is_none_or(|(started, created)| started == created.to_string())
+}
+
 fn without_beacon(home: &Path, problem: Option<String>) -> Live {
     let mut sessions = running(home).map(from_its_file).collect::<Vec<_>>();
     sort(&mut sessions);
@@ -551,6 +588,7 @@ fn without_beacon(home: &Path, problem: Option<String>) -> Live {
 
 fn from_its_file(running: Running) -> LiveSession {
     LiveSession {
+        headless: running.is_headless(),
         activity: match running.status.as_deref() {
             Some("busy") => Activity::Working,
             Some("waiting") => Activity::NeedsYou,
@@ -570,9 +608,6 @@ fn from_its_file(running: Running) -> LiveSession {
         since_ms: running.status_updated_at,
         context_tokens: None,
         tasks: (0, 0),
-        headless: running
-            .entrypoint
-            .is_some_and(|entry| entry.starts_with("sdk")),
         beacon: None,
         wsl: None,
         lattice: None,
@@ -667,16 +702,20 @@ pub fn claude_pids(home: &Path) -> Vec<u32> {
     running(home).map(|running| running.pid).collect()
 }
 
-pub fn session_of(home: &Path, pid: u32) -> Option<String> {
+fn its_file(home: &Path, pid: u32) -> Option<Running> {
     accounts::claude_places(home, "sessions")
         .iter()
         .filter_map(|sessions| files::json::<Running>(&sessions.join(format!("{pid}.json"))))
+        .filter(Running::is_the_one)
         .max_by_key(|running| running.status_updated_at)
-        .map(|running| running.session_id)
+}
+
+pub fn session_of(home: &Path, pid: u32) -> Option<String> {
+    its_file(home, pid).map(|running| running.session_id)
 }
 
 fn running(home: &Path) -> impl Iterator<Item = Running> {
-    recorded(home).filter(|running| is_running(running.pid))
+    recorded(home).filter(|running| is_running(running.pid) && running.is_the_one())
 }
 
 fn recorded(home: &Path) -> impl Iterator<Item = Running> {
@@ -769,6 +808,119 @@ mod tests {
             wsl: None,
             lattice: None,
         }
+    }
+
+    fn recorded_in(home: &Path, pid: u32, told: Value) {
+        let sessions = home.join(".claude").join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(home.join(".claude").join("projects")).unwrap();
+        let mut told = told;
+        told["pid"] = pid.into();
+        std::fs::write(sessions.join(format!("{pid}.json")), told.to_string()).unwrap();
+    }
+
+    fn told_by_beacon(sessions: Vec<Session>, home: &Path) -> Vec<(String, bool)> {
+        let snapshot = Snapshot {
+            sessions,
+            ended_count: 0,
+            pending: Vec::new(),
+            resolved: Vec::new(),
+            snoozed_until_ms: None,
+            account_usage: None,
+            config: LiveConfig {
+                stall_minutes: 10,
+                answer_unattended: false,
+                clear_finished_minutes: 10,
+            },
+        };
+        let live = from_beacon(snapshot, Source::default(), None, home);
+        let mut told = live
+            .sessions
+            .into_iter()
+            .map(|session| (session.id, session.headless))
+            .collect::<Vec<_>>();
+        told.sort();
+        told
+    }
+
+    #[test]
+    fn a_program_that_went_on_in_another_session_is_one_agent() {
+        let home = std::env::temp_dir().join(format!("lattice-one-agent-{}", std::process::id()));
+        recorded_in(&home, 7, json!({ "sessionId": "after" }));
+        recorded_in(&home, 8, json!({ "sessionId": "beside" }));
+        let running = |id: &str, pid| {
+            let mut session = Session::new(id, 1);
+            session.state = SessionState::Working;
+            session.claude_pid = Some(pid);
+            session
+        };
+        let one = |id: &str| (id.to_owned(), false);
+        assert_eq!(
+            told_by_beacon(
+                vec![
+                    running("before", 7),
+                    running("after", 7),
+                    running("beside", 8)
+                ],
+                &home
+            ),
+            [one("after"), one("beside")]
+        );
+        assert_eq!(
+            told_by_beacon(vec![running("before", 7)], &home),
+            [one("before")]
+        );
+        assert_eq!(
+            told_by_beacon(vec![running("one", 9), running("two", 9)], &home),
+            [one("one"), one("two")]
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_side_question_that_beacon_found_listed_is_no_agent_of_its_own() {
+        let home = std::env::temp_dir().join(format!("lattice-aside-{}", std::process::id()));
+        recorded_in(
+            &home,
+            7,
+            json!({ "sessionId": "aside", "entrypoint": "sdk-cli" }),
+        );
+        recorded_in(
+            &home,
+            8,
+            json!({ "sessionId": "gate", "entrypoint": "cli" }),
+        );
+        let listed = |id: &str, pid| {
+            let mut session = Session::new(id, 1);
+            (session.limited, session.claude_pid) = (true, Some(pid));
+            session
+        };
+        assert_eq!(
+            told_by_beacon(vec![listed("aside", 7), listed("gate", 8)], &home),
+            [("aside".to_owned(), true), ("gate".to_owned(), false)]
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_program_that_is_gone_leaves_no_session_when_another_takes_its_number() {
+        let home = std::env::temp_dir().join(format!("lattice-ghost-{}", std::process::id()));
+        let own = std::process::id();
+        let listed = |started: Option<String>| {
+            recorded_in(
+                &home,
+                own,
+                json!({ "sessionId": "gate", "procStart": started }),
+            );
+            let live = without_beacon(&home, None);
+            (live.sessions.len(), session_of(&home, own))
+        };
+        let gate = Some("gate".to_owned());
+        let started = system::created(own).map(|created| created.to_string());
+        assert_eq!(listed(started), (1, gate.clone()));
+        assert_eq!(listed(None), (1, gate));
+        assert_eq!(listed(Some("1".to_owned())), (0, None));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

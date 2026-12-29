@@ -1,6 +1,6 @@
 use super::asker::About;
 use super::kinds::file_icon;
-use super::parts::{HubExt, Pressed, after_in, one_line};
+use super::parts::{HubExt, Pressed, after_in, one_line, spawn_then};
 use super::viewer::{Shape, language_of as language};
 use super::{Hub, Open, ago, empty, heading, icon, row, segments, tool};
 use crate::files;
@@ -368,22 +368,23 @@ impl HistoryTab {
         let Some(text) = self.text.clone() else {
             return;
         };
+        let (item, root) = (self.chosen().cloned(), self.timeline.root.clone());
         let path = self.path.clone();
-        if !path.exists() {
-            let bytes = self
-                .chosen()
-                .and_then(|item| item.bytes(self.timeline.root.as_deref()));
-            let Some(bytes) = bytes else {
-                return;
-            };
-            if let Err(error) = files::write(&path, &bytes) {
-                self.hub
-                    .fail(format!("Couldn't restore version: {error}"), cx);
-                return;
+        let restoring = async move {
+            if !path.exists() {
+                let bytes = item
+                    .and_then(|item| item.bytes(root.as_deref()))
+                    .ok_or("File unavailable in this version")?;
+                files::swap(&path, None, &bytes)
+                    .map_err(|error| format!("Couldn't restore version: {error}"))?;
             }
-        }
-        let open = Open::Restore { path, text };
-        self.hub.open(open, cx);
+            Ok::<_, String>(path)
+        };
+        spawn_then(cx, restoring, |this, restored, cx| match restored {
+            Ok(path) => this.hub.open(Open::Restore { path, text }, cx),
+            Err(problem) => this.hub.fail(problem, cx),
+        })
+        .detach();
     }
 
     pub fn about(&self) -> About {

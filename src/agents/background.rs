@@ -1,6 +1,6 @@
 use super::options::Picks;
 use super::{Agent, accounts, launch, text};
-use crate::live::Activity;
+use crate::live::{self, Activity};
 use crate::mailbox::Mailbox;
 use crate::settings::Settings;
 use crate::standing::Doing;
@@ -87,6 +87,7 @@ impl Job {
 struct Saved {
     state: String,
     session_id: String,
+    resume_session_id: Option<String>,
     cwd: PathBuf,
     name: Option<String>,
     intent: Option<String>,
@@ -145,7 +146,10 @@ fn read_folder(folder: &Path, account: Option<&PathBuf>, distro: Option<&str>) -
             let id = entry.file_name().into_string().ok()?;
             let running = roster.workers.get(&id).is_some_and(|worker| match distro {
                 Some(distro) => wsl::is_running(distro, worker.pid, worker.proc_start.as_deref()),
-                None => is_running(worker.pid),
+                None => {
+                    is_running(worker.pid)
+                        && live::is_the_one(worker.pid, worker.proc_start.as_deref())
+                }
             });
             let bytes = fs::read(entry.path().join("state.json")).ok()?;
             job(id, &bytes, running, account.cloned(), distro)
@@ -181,7 +185,7 @@ fn job(
             .or_else(|| saved.intent.as_deref().and_then(text::title))
             .unwrap_or_else(|| id.clone()),
         id,
-        session_id: saved.session_id,
+        session_id: saved.resume_session_id.unwrap_or(saved.session_id),
         cwd: saved.cwd,
         state,
         detail: saved.detail.filter(|detail| !detail.is_empty()),
@@ -426,6 +430,37 @@ mod tests {
         assert_eq!(read("blocked", false).state.activity(), Activity::NeedsYou);
         assert_eq!(read("done", true).state.label(), "Finished");
         assert!(job("x".to_owned(), b"{}", true, None, None).is_none());
+    }
+
+    #[test]
+    fn a_job_that_was_cleared_is_known_by_the_session_it_went_on_in() {
+        let read = |more: &str| {
+            let saved =
+                format!(r#"{{"state":"working","sessionId":"before","cwd":"/work"{more}}}"#);
+            job("a".to_owned(), saved.as_bytes(), true, None, None).unwrap()
+        };
+        assert_eq!(read("").session_id, "before");
+        assert_eq!(read(r#","resumeSessionId":"after""#).session_id, "after");
+    }
+
+    #[test]
+    fn a_job_whose_worker_is_gone_does_not_run_in_another_program() {
+        let folder = std::env::temp_dir().join(format!("lattice-worker-{}", std::process::id()));
+        for path in ["daemon", "jobs/a"] {
+            fs::create_dir_all(folder.join(path)).unwrap();
+        }
+        let state = r#"{"state":"working","sessionId":"a","cwd":"/work"}"#;
+        fs::write(folder.join("jobs/a/state.json"), state).unwrap();
+        let own = std::process::id();
+        let runs = |started: &str| {
+            let roster =
+                format!(r#"{{"workers":{{"a":{{"pid":{own},"procStart":"{started}"}}}}}}"#);
+            fs::write(folder.join("daemon/roster.json"), roster).unwrap();
+            read_folder(&folder, None, None)[0].running
+        };
+        assert!(runs(&crate::system::created(own).unwrap().to_string()));
+        assert!(!runs("1"));
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

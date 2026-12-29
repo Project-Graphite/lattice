@@ -1,5 +1,5 @@
 use super::Hub;
-use crate::live::{Activity, InLattice, Live, LiveSession};
+use crate::live::{self, Activity, InLattice, Live, LiveSession};
 use crate::standing::Standing;
 use gpui_kit::*;
 use std::collections::HashSet;
@@ -104,6 +104,22 @@ impl Hub {
         }
     }
 
+    pub(super) fn leave_out_what_went_on(&self, live: &mut Live, cx: &App) {
+        live.sessions.retain(|session| {
+            let beacon = session.beacon.as_ref();
+            beacon.and_then(|beacon| beacon.pid).is_none_or(|pid| {
+                !self.links.keys().any(|id| {
+                    *id != session.id
+                        && self.session(id).is_some()
+                        && self
+                            .terminal_of(id, cx)
+                            .is_some_and(|terminal| terminal.read(cx).pid() == Some(pid))
+                        && live::session_of(&self.paths.home, pid).as_ref() == Some(id)
+                })
+            })
+        });
+    }
+
     pub(super) fn show_links(&self, live: &mut Live) {
         for session in live.sessions.iter_mut().chain(&mut live.hidden) {
             session
@@ -167,7 +183,7 @@ impl Hub {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::live::live_session;
     use crate::ui::session::tests::Told;
@@ -176,23 +192,26 @@ mod tests {
     use gpui_kit::TestAppContext;
     use std::prelude::v1::test;
 
+    pub fn ended() -> Linked {
+        Linked {
+            activity: Activity::Finished,
+            since_ms: 0,
+            has_taken_over: false,
+            takes_words: false,
+            needs: None,
+            doing: None,
+            tasks: (0, 0),
+            still_runs: false,
+            standing: Standing::new(Activity::Finished, 1),
+        }
+    }
+
     #[gpui_kit::test]
     fn a_session_that_beacon_only_found_listed_stands_as_lattice_heard(cx: &mut TestAppContext) {
         let told = Told::new("only-listed", cx);
         let hub = told.hub.clone();
         hub.update(told.cx, |hub, cx| {
-            let ended = Linked {
-                activity: Activity::Finished,
-                since_ms: 0,
-                has_taken_over: false,
-                takes_words: false,
-                needs: None,
-                doing: None,
-                tasks: (0, 0),
-                still_runs: false,
-                standing: Standing::new(Activity::Finished, 1),
-            };
-            hub.link("gate", ended, cx);
+            hub.link("gate", ended(), cx);
             for (limited, activity) in [(true, Activity::Finished), (false, Activity::Working)] {
                 let mut session = Session::new("gate", 1);
                 (session.state, session.limited) = (SessionState::Working, limited);

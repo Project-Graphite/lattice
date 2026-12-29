@@ -37,6 +37,10 @@ pub fn edited_since(path: &Path, when: SystemTime) -> bool {
     })
 }
 
+pub fn is_there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
 pub fn told(path: &Path, error: io::Error) -> String {
     format!("{}: {error}", super::name(path))
 }
@@ -60,7 +64,7 @@ fn parts(typed: &str) -> Result<PathBuf, String> {
 pub fn create(folder: &Path, typed: &str, as_folder: bool) -> Result<PathBuf, String> {
     let as_folder = as_folder || typed.ends_with(['/', '\\']);
     let target = folder.join(parts(typed)?);
-    if target.exists() {
+    if is_there(&target) {
         return Err(taken(&target));
     }
     let made = if as_folder {
@@ -87,7 +91,7 @@ fn carry(from: &Path, to: &Path) -> io::Result<()> {
 
 pub fn delete(mut paths: Vec<PathBuf>) -> (Done, Option<String>) {
     let problem = recycle(&paths).err();
-    paths.retain(|path| fs::symlink_metadata(path).is_err());
+    paths.retain(|path| !is_there(path));
     (Done::Deleted(paths), problem)
 }
 
@@ -95,7 +99,7 @@ pub fn rename(path: &Path, typed: &str) -> Result<PathBuf, String> {
     let parent = path.parent().unwrap_or(path);
     let target = parent.join(parts(typed)?);
     if !same(path, &target) {
-        if target.exists() {
+        if is_there(&target) {
             return Err(taken(&target));
         }
         if target.starts_with(path) {
@@ -126,7 +130,7 @@ pub fn free_name(folder: &Path, source: &Path) -> PathBuf {
     let (stem, end) = name.split_at(super::stem_end(&name, source.is_dir()));
     let mut path = folder.join(&name);
     let mut at = 1;
-    while path.exists() {
+    while is_there(&path) {
         path = folder.join(match at {
             1 => format!("{stem} copy{end}"),
             _ => format!("{stem} copy {at}{end}"),
@@ -147,7 +151,7 @@ pub fn copy_into(sources: &[PathBuf], folder: &Path) -> (Done, Option<String>) {
         }
         let target = free_name(folder, source);
         let copied = copy(source, &target);
-        if fs::symlink_metadata(&target).is_ok() {
+        if is_there(&target) {
             made.push(target);
         }
         if let Err(error) = copied {
@@ -166,7 +170,7 @@ pub fn move_into(sources: &[PathBuf], folder: &Path) -> (Done, Option<String>) {
         let target = folder.join(super::name(source));
         let problem = if folder.starts_with(source) {
             Some("A folder cannot go inside itself".to_owned())
-        } else if target.exists() {
+        } else if is_there(&target) {
             Some(taken(&target))
         } else {
             relocate(source, &target)
@@ -181,12 +185,26 @@ pub fn move_into(sources: &[PathBuf], folder: &Path) -> (Done, Option<String>) {
     (Done::Moved(moved), None)
 }
 
+pub fn move_back(pairs: &[(PathBuf, PathBuf)]) -> (usize, Option<String>) {
+    for (at, (from, to)) in pairs.iter().enumerate().rev() {
+        let problem = if is_there(from) && !same(from, to) {
+            Some(taken(from))
+        } else {
+            relocate(to, from).err().map(|error| told(to, error))
+        };
+        if problem.is_some() {
+            return (at + 1, problem);
+        }
+    }
+    (0, None)
+}
+
 pub fn undo(done: &Done) -> Result<(), String> {
     match done {
         Done::Made(paths) => {
             let there = paths
                 .iter()
-                .filter(|path| path.exists())
+                .filter(|path| is_there(path))
                 .cloned()
                 .collect::<Vec<_>>();
             if there.is_empty() {
@@ -195,12 +213,7 @@ pub fn undo(done: &Done) -> Result<(), String> {
                 recycle(&there)
             }
         }
-        Done::Moved(pairs) => pairs.iter().rev().try_for_each(|(from, to)| {
-            if from.exists() && !same(from, to) {
-                return Err(taken(from));
-            }
-            relocate(to, from).map_err(|error| told(to, error))
-        }),
+        Done::Moved(pairs) => move_back(pairs).1.map_or(Ok(()), Err),
         Done::Deleted(paths) => paths.iter().try_for_each(|path| restore(path)),
     }
 }
@@ -281,6 +294,58 @@ mod tests {
         assert!(
             root.join("from").join("inner").join("a.txt").is_file() && !root.join("inner").exists()
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn what_an_undo_that_stopped_already_put_back_is_known() {
+        let root = scratch("partly");
+        let to = root.join("to");
+        fs::create_dir_all(&to).unwrap();
+        let sources = ["a.txt", "b.txt", "c.txt"].map(|name| root.join(name));
+        for source in &sources {
+            fs::write(source, "mine").unwrap();
+        }
+        let (moved, problem) = move_into(&sources, &to);
+        assert_eq!(problem, None);
+        let Done::Moved(pairs) = moved else {
+            unreachable!();
+        };
+        let aside = root.join("aside.txt");
+        fs::rename(&pairs[1].1, &aside).unwrap();
+        fs::write(&sources[1], "someone else").unwrap();
+        let (left, problem) = move_back(&pairs);
+        assert_eq!((left, problem), (2, Some(taken(&sources[1]))));
+        assert_eq!(fs::read_to_string(&sources[2]).unwrap(), "mine");
+        assert!(!sources[0].exists());
+        fs::rename(&aside, &pairs[1].1).unwrap();
+        fs::remove_file(&sources[1]).unwrap();
+        assert_eq!(move_back(&pairs[..left]), (0, None));
+        assert!(sources.iter().all(|source| source.is_file()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_nowhere_keeps_its_place() {
+        let root = scratch("nowhere");
+        let (link, other) = (root.join("a.txt"), root.join("b.txt"));
+        std::os::unix::fs::symlink("gone", &link).unwrap();
+        fs::write(&other, "other").unwrap();
+        fs::create_dir_all(root.join("in")).unwrap();
+        fs::write(root.join("in").join("a.txt"), "inner").unwrap();
+        assert!(create(&root, "a.txt", false).is_err());
+        assert!(rename(&other, "a.txt").is_err());
+        assert_eq!(free_name(&root, &link), root.join("a copy.txt"));
+        assert!(
+            move_into(&[root.join("in").join("a.txt")], &root)
+                .1
+                .is_some()
+        );
+        let moved = (link.clone(), root.join("in").join("a.txt"));
+        assert!(undo(&Done::Moved(vec![moved])).is_err());
+        assert!(restore(&link).unwrap_err().contains("already exists"));
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("gone"));
         fs::remove_dir_all(root).unwrap();
     }
 

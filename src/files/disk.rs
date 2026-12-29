@@ -1,4 +1,4 @@
-use super::ops::{relocate, taken, told};
+use super::ops::{is_there, relocate, taken, told};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -137,7 +137,7 @@ fn binned(info: &[u8]) -> Option<(u64, String)> {
 }
 
 pub fn restore(path: &Path) -> Result<(), String> {
-    if path.exists() {
+    if is_there(path) {
         return Err(taken(path));
     }
     let drive = path.ancestors().last().unwrap_or(path);

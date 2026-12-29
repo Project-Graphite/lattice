@@ -24,7 +24,7 @@ mod text;
 use super::asker::About;
 use super::composer::{Adding, Beside};
 use super::desk::Desk;
-use super::parts::{HubExt, after, after_in};
+use super::parts::{HubExt, after, after_in, spawn_then};
 use super::remarks::Remarks;
 use super::saying::Piece;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
@@ -75,12 +75,12 @@ enum Shown {
     Both,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum By {
-    Hand,
     Pause,
     Leaving,
     Decision,
+    Hand,
 }
 
 struct Outgoing {
@@ -351,6 +351,16 @@ impl FileTab {
                 let path = self.path.clone();
                 help.update(cx, |help, cx| help.moved(path, cx));
             }
+            let path = self.path.clone();
+            let reading = async move { (Rules::of(&path), path) };
+            spawn_then(cx, reading, |this, (rules, path), _| {
+                if this.path == path
+                    && let Some(code) = this.code_mut()
+                {
+                    code.rules = rules;
+                }
+            })
+            .detach();
             self.keep_draft(cx);
             self.load_history(cx);
             self.watch(window, cx);
@@ -745,7 +755,7 @@ impl FileTab {
         let Some(code) = self.code() else {
             return;
         };
-        let unsaved = code.converted || *code.editor.read(cx).text() != code.saved;
+        let unsaved = code.converted || code.writing || *code.editor.read(cx).text() != code.saved;
         if unsaved != self.unsaved {
             self.unsaved = unsaved;
             cx.emit(FileEvent::Changed);
@@ -854,35 +864,58 @@ impl FileTab {
             && (self.gone || self.conflict.is_some() || self.settings(cx).autosave == Autosave::Off)
     }
 
-    pub fn close(&mut self, cx: &mut Context<Self>) {
+    pub fn close(&mut self, cx: &mut Context<Self>) -> bool {
         let autosaved = self.unsaved && !self.loses_text(cx);
         let Some(code) = self.code_mut() else {
-            return;
+            return true;
         };
         code.drafting = None;
         if autosaved && let Err(problem) = self.write_now(cx) {
-            self.keep_draft_now(cx);
+            let is_kept = self.keep_draft_now(cx);
             let name = files::name(&self.path);
-            return self.fail(
-                format!("Couldn't save {name}, your text is kept: {problem}"),
-                cx,
-            );
+            let then = if is_kept {
+                "your text is kept"
+            } else {
+                "so it stays open"
+            };
+            self.fail(format!("Couldn't save {name}, {then}: {problem}"), cx);
+            return is_kept;
         }
         self.unsaved = false;
         self.has_kept(self.drafts.put_now(None), cx);
+        true
     }
 
-    fn write_now(&self, cx: &mut Context<Self>) -> Result<(), String> {
+    fn write_now(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(code) = self.code() else {
             return Ok(());
         };
-        let outgoing = code.outgoing(By::Leaving, cx)?;
-        let (disk, bytes) = (&code.disk, &outgoing.bytes);
-        safety::save(disk, &self.path, bytes, code.stamp, None, true, false)
+        let mut outgoing = code.outgoing(By::Leaving, cx)?;
+        let (disk, bytes) = (&code.disk, std::mem::take(&mut outgoing.bytes));
+        let stamp = safety::save(disk, &self.path, &bytes, code.stamp, None, true, false)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "the file changed on disk".to_owned())?;
-        self.keep_saved(outgoing.bytes, cx);
+        self.keep_saved(bytes, cx);
+        self.has_saved(outgoing, stamp, cx);
         Ok(())
+    }
+
+    fn has_saved(&mut self, outgoing: Outgoing, stamp: Stamp, cx: &mut Context<Self>) {
+        let Some(code) = self.code_mut() else {
+            return;
+        };
+        code.stamp = stamp;
+        code.shape = outgoing.shape;
+        code.converted = false;
+        code.saved = Rope::from(outgoing.tidied.as_str());
+        code.help.update(cx, |help, _| help.saved());
+        if outgoing.tidied != outgoing.before.as_ref()
+            && code.editor.read(cx).value() == outgoing.before
+        {
+            code.tidied = Some(outgoing.tidied);
+        }
+        self.gone = false;
+        cx.emit(FileEvent::Changed);
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
@@ -920,9 +953,7 @@ impl FileTab {
 
     fn write(&mut self, by: By, cx: &mut Context<Self>) {
         if let Some(code) = self.code_mut().filter(|code| code.writing) {
-            if by == By::Hand || by == By::Decision && code.save_again.is_none() {
-                code.save_again = Some(by);
-            }
+            code.save_again = code.save_again.max(Some(by));
             return;
         }
         let wanted = if self.gone {
@@ -936,12 +967,7 @@ impl FileTab {
         let Some(code) = self.code_mut() else {
             return;
         };
-        let Outgoing {
-            before,
-            tidied,
-            shape,
-            bytes,
-        } = match code.outgoing(by, cx) {
+        let mut outgoing = match code.outgoing(by, cx) {
             Ok(outgoing) => outgoing,
             Err(problem) => {
                 code.cannot_save = true;
@@ -954,6 +980,7 @@ impl FileTab {
         let is_over = code.holds.first().map(|until| until.is_over.clone());
         let (known, disk, path) = (code.stamp, code.disk.clone(), self.path.clone());
         let data = self.hub.read(cx).paths.data.clone();
+        let bytes = std::mem::take(&mut outgoing.bytes);
         let writing = cx.background_spawn(async move {
             let is_over = is_over.as_deref();
             let written = safety::save(&disk, &path, &bytes, known, is_over, false, by == By::Hand);
@@ -971,21 +998,12 @@ impl FileTab {
             };
             code.writing = false;
             code.cannot_save = written.is_err();
-            code.holds.clear();
+            let holds = std::mem::take(&mut code.holds);
             let again = code.save_again.take();
+            let latest = *locked(&code.disk);
             match written {
-                Ok(Some(stamp)) => {
-                    code.stamp = stamp;
-                    code.shape = shape;
-                    code.converted = false;
-                    code.saved = Rope::from(tidied.as_str());
-                    code.help.update(cx, |help, _| help.saved());
-                    if tidied != before.as_ref() && code.editor.read(cx).value() == before {
-                        code.tidied = Some(tidied);
-                    }
-                    this.gone = false;
-                    this.settle(cx);
-                    this.keep_draft(cx);
+                Ok(Some(stamp)) if latest == Some(stamp) => {
+                    this.has_saved(outgoing, stamp, cx);
                     this.hub.update(cx, |hub, cx| {
                         if by == By::Hand {
                             hub.say(format!("Saved {name}"), cx);
@@ -993,16 +1011,20 @@ impl FileTab {
                         hub.reread_settings(cx);
                     });
                     this.tell_of_changes(cx);
-                    cx.emit(FileEvent::Changed);
                 }
                 Ok(None) if by == By::Hand && again != Some(By::Hand) => {
                     this.fail(format!("Not saved: {name} changed on disk"), cx);
                 }
-                Ok(None) => {}
+                Ok(_) => {}
                 Err(error) => this.fail(format!("Not saved: {error}"), cx),
             }
+            this.settle(cx);
+            this.keep_draft(cx);
             if let Some(by) = again {
                 this.write(by, cx);
+                if let Some(code) = this.code_mut().filter(|code| code.writing) {
+                    code.holds = holds;
+                }
             }
             cx.notify();
         }));

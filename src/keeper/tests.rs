@@ -21,6 +21,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::prelude::v1::test;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -434,6 +435,31 @@ fn a_finished_terminal_still_follows_its_window() {
     let shown = locked(&second.seen);
     assert!(shown.term.columns() == 40 && shown.shows("a line of apples"));
     drop(shown);
+    home.leave();
+}
+
+#[test]
+fn a_terminal_that_is_stopped_or_closed_before_its_start_never_starts() {
+    let home = Home::new("keeper-never-starts");
+    for ends in [Line::stop, Line::end] {
+        let (go, waits) = channel();
+        let seen = Arc::new(Mutex::new(Shown::new()));
+        let told = seen.clone();
+        let line = home.keeper.open_after(
+            move || waits.recv().unwrap(),
+            "one".to_owned(),
+            Some(typing("one")),
+            move |news| locked(&told).hear(news),
+        );
+        let seen = Seen { line, seen };
+        ends(&seen.line);
+        go.send(()).unwrap();
+        seen.until("an answer", |shown| {
+            shown.is_refused || shown.screen.is_some()
+        });
+        assert!(locked(&seen.seen).is_refused);
+        assert!(home.keeper.list().unwrap().is_empty());
+    }
     home.leave();
 }
 

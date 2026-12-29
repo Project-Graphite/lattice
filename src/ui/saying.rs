@@ -232,6 +232,10 @@ pub fn rests(activity: Activity) -> bool {
     )
 }
 
+pub(super) fn landing(message: &Message) -> Duration {
+    PICTURE_LANDS * message.pictures.len() as u32 + PASTE_LANDS
+}
+
 fn put_in_prompt(
     terminal: &Entity<Terminal>,
     message: &Message,

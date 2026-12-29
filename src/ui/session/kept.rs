@@ -340,12 +340,15 @@ impl SessionTab {
     ) -> io::Result<Entity<Terminal>> {
         self.fill_note(cx);
         let hub = self.hub.read(cx);
+        let folder = self.cwd.as_ref().unwrap_or(&hub.paths.home);
+        let agent = self.agent.filter(|_| self.job(cx).is_none());
+        let answers = agent.and_then(|agent| hub.answers(agent, folder, &launch));
         let settings = hub.settings.clone();
         let Some(keeper) = hub.keeper.clone().filter(|_| self.is_kept(cx)) else {
-            return Terminal::open(launch, &settings, cx);
+            return Terminal::open_after(answers, launch, &settings, cx);
         };
         let (script, noted) = (self.script.clone(), self.noted.clone());
-        let terminal = Terminal::open_kept(&keeper, launch, script, noted, &settings, cx)?;
+        let terminal = Terminal::open_kept(&keeper, launch, script, noted, answers, &settings, cx)?;
         if let Some(id) = terminal.read(cx).kept_id().map(str::to_owned) {
             self.claim(&id, cx);
         }

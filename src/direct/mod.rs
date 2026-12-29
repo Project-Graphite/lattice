@@ -379,6 +379,31 @@ fn questions(asked: impl Iterator<Item = (String, String, bool, Vec<(String, Str
     json!({"questions": questions.collect::<Vec<_>>()})
 }
 
+fn told_apart(asked: impl Iterator<Item = (String, String)>) -> Vec<String> {
+    let mut told = Vec::<String>::new();
+    for (mut question, mut name) in asked {
+        if name.is_empty() {
+            name = (told.len() + 1).to_string();
+        }
+        while told.contains(&question) {
+            question = format!("{question} ({name})");
+        }
+        told.push(question);
+    }
+    told
+}
+
+fn picked<'a>(said: &'a str, labels: impl Iterator<Item = &'a str>) -> Option<(usize, &'a str)> {
+    labels
+        .enumerate()
+        .filter_map(|(at, label)| {
+            let rest = said.strip_prefix(label)?;
+            let rest = rest.strip_prefix(", ").or(rest.is_empty().then_some(""))?;
+            Some((at, rest))
+        })
+        .min_by_key(|(_, rest)| rest.len())
+}
+
 fn unnamed(text: String) -> Command {
     Command::Send {
         id: String::new(),

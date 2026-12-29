@@ -19,9 +19,33 @@ fn beside(target: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     Ok(temporary)
 }
 
+fn holds(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    match fs::read(path) {
+        Err(problem) if problem.kind() == ErrorKind::NotFound => Ok(false),
+        held => Ok(held? == bytes),
+    }
+}
+
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_when(path, bytes, || Ok(true)).map(drop)
+}
+
+pub fn write_over(path: &Path, from: &[u8], to: &[u8]) -> io::Result<bool> {
+    write_when(path, to, || holds(path, from))
+}
+
+fn write_when(
+    path: &Path,
+    bytes: &[u8],
+    still_fits: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let temporary = beside(&target, bytes)?;
+    let fits = still_fits();
+    if !matches!(fits, Ok(true)) {
+        fs::remove_file(&temporary).ok();
+        return fits;
+    }
     let kept = |problem: io::Error| {
         let kept = temporary.display();
         io::Error::other(format!("{problem}. The new version is in {kept}"))
@@ -36,12 +60,15 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         }
     } else {
         match replace(&target, &temporary) {
-            Err(_) if !target.exists() => return fs::rename(&temporary, &target).map_err(kept),
+            Err(_) if !target.exists() => {
+                let renamed = fs::rename(&temporary, &target);
+                return renamed.map(|()| true).map_err(kept);
+            }
             replaced => replaced,
         }
     };
     fs::remove_file(&temporary).ok();
-    written
+    written.map(|()| true)
 }
 
 fn holding(
@@ -92,7 +119,7 @@ pub fn swap_whole(path: &Path, from: &[u8], to: &[u8]) -> io::Result<bool> {
     let temporary = beside(path, to)?;
     let swap = || {
         fs::set_permissions(&temporary, fs::metadata(path)?.permissions())?;
-        if fs::read(path)? != from {
+        if !holds(path, from)? {
             return Ok(false);
         }
         fs::rename(&temporary, path).map(|()| true)
@@ -203,6 +230,27 @@ mod tests {
         assert!(discard(&file, b"pear").unwrap() && !file.exists());
         assert!(!discard(&file, b"pear").unwrap());
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_only_written_over_while_it_holds_what_is_expected() {
+        let folder = std::env::temp_dir().join(format!("lattice-over-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (file, linked) = (folder.join("a.txt"), folder.join("b.txt"));
+        assert!(!write_over(&file, b"plum", b"pear").unwrap() && !file.exists());
+        fs::write(&file, "theirs").unwrap();
+        for is_linked in [false, true] {
+            if is_linked {
+                fs::hard_link(&file, &linked).unwrap();
+            }
+            assert!(!write_over(&file, b"plum", b"pear").unwrap());
+            assert_eq!(fs::read(&file).unwrap(), b"theirs");
+            assert!(write_over(&file, b"theirs", b"pear").unwrap());
+            assert!(write_over(&file, b"pear", b"theirs").unwrap());
+        }
+        assert_eq!(fs::read(&linked).unwrap(), b"theirs");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         fs::remove_dir_all(folder).unwrap();
     }
 

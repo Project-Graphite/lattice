@@ -89,6 +89,7 @@ impl Transcript {
         !is_empty
             || !self.settled.is_empty()
             || !self.command_output.is_empty()
+            || !self.on_cards.is_empty()
             || self.from_the_start
     }
 }
@@ -619,6 +620,24 @@ mod tests {
             ..Transcript::default()
         };
         assert!(grown.has_news() && !Transcript::default().has_news());
+    }
+
+    #[test]
+    fn a_card_told_along_with_an_earlier_message_is_news() {
+        let told = "<board_comment on=\"Plums\" at=\"7\">\nToo ripe\n</board_comment>";
+        let (path, read) = written(
+            "card-news",
+            Agent::Claude,
+            &[json!({"type":"attachment","attachment":
+                {"type":"hook_additional_context","content":[told]}})],
+        );
+        fs::remove_file(path).unwrap();
+        assert!(read.entries.is_empty() && read.on_cards.len() == 1);
+        let grown = Transcript {
+            from_the_start: false,
+            ..read
+        };
+        assert!(grown.has_news());
     }
 
     #[test]

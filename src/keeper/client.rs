@@ -292,8 +292,19 @@ impl Keeper {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn open(
         &self,
+        id: String,
+        start: Option<Start>,
+        hears: impl Fn(News) + Send + Sync + 'static,
+    ) -> Line {
+        self.open_after(|| {}, id, start, hears)
+    }
+
+    pub fn open_after(
+        &self,
+        first: impl FnOnce() + Send + 'static,
         id: String,
         start: Option<Start>,
         hears: impl Fn(News) + Send + Sync + 'static,
@@ -315,7 +326,10 @@ impl Keeper {
         });
         let (writing, reading) = (shared.clone(), shared.clone());
         std::thread::spawn(move || writing.write());
-        std::thread::spawn(move || reading.follow(start));
+        std::thread::spawn(move || {
+            first();
+            reading.follow(start);
+        });
         Line(shared)
     }
 }
@@ -581,9 +595,14 @@ impl Shared {
             return Ok(Lost::Connection);
         }
         if let Some(mut start) = start.take() {
-            if let Some(size) = locked(&self.asks).size {
+            let asks = locked(&self.asks);
+            if asks.queue.iter().any(|(kind, _)| *kind == ask::END) {
+                return Ok(Lost::Start);
+            }
+            if let Some(size) = asks.size {
                 start.size = size;
             }
+            drop(asks);
             let Ok(body) = put(&start) else {
                 return Ok(Lost::Start);
             };

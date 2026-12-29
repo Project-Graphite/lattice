@@ -1097,6 +1097,7 @@ pub struct Workspace {
     area: Rect,
     aim: Option<layout::Aim>,
     closed: Vec<Open>,
+    closing_group: Option<u64>,
     bottom: Pane,
     docks: Docks,
     carrying: Option<docking::Carrying>,
@@ -1374,12 +1375,12 @@ impl Workspace {
             ),
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 SearchEvent::Replace(target) => {
-                    let unsaved = this
-                        .tabs
-                        .iter()
-                        .filter_map(|tab| tab.view.file(cx))
-                        .filter(|file| file.unsaved)
-                        .map(|file| file.path.clone())
+                    let others = this.hub.read(cx).screens.beside(this.window);
+                    let unsaved = others
+                        .filter_map(|other| other.workspace.upgrade())
+                        .flat_map(|other| other.read(cx).unsaved_files(cx).collect::<Vec<_>>())
+                        .chain(this.unsaved_files(cx))
+                        .map(|file| file.read(cx).path.clone())
                         .collect();
                     this.search
                         .update(cx, |search, cx| search.replace(*target, unsaved, cx));
@@ -1466,6 +1467,7 @@ impl Workspace {
             area: Rect::default(),
             aim: None,
             closed: Vec::new(),
+            closing_group: None,
             bottom: Pane::new(BOTTOM),
             docks: Docks::default(),
             carrying: None,
@@ -2707,7 +2709,7 @@ impl Workspace {
         let mut others = self.unpinned_beside(kept);
         others.retain(|&id| id != kept);
         self.activate(Some(kept), window, cx);
-        self.close_several(others, window, cx);
+        self.close_several(others, None, window, cx);
     }
 
     fn close_right(&mut self, of: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -2717,22 +2719,30 @@ impl Workspace {
         if self.active().is_some_and(|id| right.contains(&id)) {
             self.activate(Some(of), window, cx);
         }
-        self.close_several(right, window, cx);
+        self.close_several(right, None, window, cx);
     }
 
     fn close_all(&mut self, beside: u64, window: &mut Window, cx: &mut Context<Self>) {
         let mut all = self.unpinned_beside(beside);
         all.sort_by_key(|&id| Some(id) == self.active());
-        self.close_several(all, window, cx);
+        self.close_several(all, None, window, cx);
     }
 
-    fn close_several(&mut self, tabs: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_several(
+        &mut self,
+        tabs: Vec<u64>,
+        whole: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (risky, safe): (Vec<u64>, Vec<u64>) = tabs
             .into_iter()
             .partition(|&id| self.at_risk(id, cx).is_some());
+        self.closing_group = whole;
         for id in safe {
             self.drop_tab(id, window, cx);
         }
+        self.closing_group = None;
         if !risky.is_empty() {
             let reason = format!(
                 "{} of these tabs still run or have unsaved changes. Closing stops and loses them.",
@@ -2742,9 +2752,11 @@ impl Workspace {
                 ("Close them too?", "Close them"),
                 reason,
                 move |this, window, cx| {
+                    this.closing_group = whole;
                     for &id in &risky {
                         this.drop_tab(id, window, cx);
                     }
+                    this.closing_group = None;
                 },
                 window,
                 cx,
@@ -2807,8 +2819,10 @@ impl Workspace {
     }
 
     fn discard(&mut self, id: u64, pane: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let View::File(view) = &self.entry(id).view {
-            view.clone().update(cx, |view, cx| view.close(cx));
+        if let View::File(view) = &self.entry(id).view
+            && !view.clone().update(cx, |view, cx| view.close(cx))
+        {
+            return false;
         }
         let group = self.pane(pane).group_of(id).cloned();
         self.tab_gone = self
