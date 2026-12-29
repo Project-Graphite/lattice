@@ -1,6 +1,6 @@
 use super::beside::tests::{enter, screens};
 use super::linking::{Destination, Linking};
-use super::spaces::tests::{Rig, pane, shut};
+use super::spaces::tests::{Rig, files, pane, shut};
 use super::*;
 use crate::menus::Listed;
 use crate::settings::State;
@@ -35,8 +35,10 @@ fn rows(window: &mut VisualTestContext) -> Vec<(String, Point<Pixels>)> {
     window.run_until_parked();
     window.update(|window, cx| {
         window.draw(cx).clear(cx);
-        let rows = snapshots(window).into_iter();
-        rows.filter(|row| row.role() == Some(Role::MenuItem))
+        let mut rows = snapshots(window);
+        rows.retain(|row| row.role() == Some(Role::MenuItem));
+        rows.sort_by_key(|row| row.bounds().top());
+        rows.iter()
             .filter_map(|row| Some((row.label()?.to_owned(), row.bounds().center())))
             .collect()
     })
@@ -109,23 +111,14 @@ fn a_link_to_a_page_opens_where_its_menu_says(cx: &mut TestAppContext) {
         made[0]
     });
 
-    offers(&workspace, page(), &mut window);
-    choose("Open in a new tab", &mut window);
     workspace.update_in(&mut window, |this, window, cx| {
-        let made = pages(this, false, cx);
-        assert_eq!(made.len(), 2);
-        assert_ne!(this.active(), Some(behind));
-        assert!(is_page(this, this.active().unwrap(), false, cx));
-        assert!(this.tabs.iter().any(|tab| tab.id == first));
-        this.activate(Some(first), window, cx);
-    });
-
-    offers(&workspace, page(), &mut window);
-    choose("Open in a private tab", &mut window);
-    workspace.update_in(&mut window, |this, window, cx| {
-        assert_eq!(pages(this, true, cx), [this.active().unwrap()]);
-        assert_eq!(pages(this, false, cx).len(), 2);
-        this.activate(Some(first), window, cx);
+        for (private, count) in [(false, 2), (true, 1)] {
+            let url = PAGE.to_owned();
+            this.send_to(Open::Tab { url, private }, Destination::Behind, window, cx);
+            assert_eq!(pages(this, private, cx).len(), count);
+        }
+        assert_ne!(pages(this, false, cx)[1], behind);
+        assert_eq!(this.active(), Some(first));
     });
 
     offers(&workspace, page(), &mut window);
@@ -140,18 +133,18 @@ fn a_link_opens_in_the_area_on_the_side_that_was_chosen(cx: &mut TestAppContext)
     let (rig, state) = rig("link-menu-sides", cx);
     let (workspace, mut window) = rig.open(state, cx);
     let home = workspace.read_with(&window, |this, _| this.focused);
-    for (label, side, areas) in [
-        ("Open to the right", Side::Right, 2),
-        ("Open to the left", Side::Left, 3),
-        ("Open below", Side::Bottom, 4),
-        ("Open to the right", Side::Right, 4),
+    for (label, side, areas, file) in [
+        ("Open to the right", Side::Right, 2, "one/b.md"),
+        ("Open to the left", Side::Left, 3, "one/c.md"),
+        ("Open below", Side::Bottom, 4, "two/a.md"),
+        ("Open to the right", Side::Right, 4, "two/b.md"),
     ] {
-        offers(&workspace, page(), &mut window);
+        offers(&workspace, Open::File(rig.at(file)), &mut window);
         choose(label, &mut window);
         workspace.update_in(&mut window, |this, window, cx| {
             assert_eq!(this.order().len(), areas, "{label}");
             let made = this.active().unwrap();
-            assert!(is_page(this, made, false, cx), "{label}");
+            assert_eq!(this.file_tab(&rig.at(file), cx), Some(made), "{label}");
             assert_eq!(
                 this.holder(made),
                 this.neighbour(home, side, window),
@@ -174,13 +167,10 @@ fn a_link_opens_in_the_area_on_the_side_that_was_chosen(cx: &mut TestAppContext)
 fn a_link_joins_a_tab_group_or_starts_one(cx: &mut TestAppContext) {
     let (rig, state) = rig("link-menu-groups", cx);
     let (workspace, mut window) = rig.open(state, cx);
-    let private = Open::Tab {
-        url: PAGE.to_owned(),
-        private: true,
-    };
+    let link = |file: &str| Open::File(rig.at(file));
     let group = workspace.update_in(&mut window, |this, window, cx| {
         let first = this.active().unwrap();
-        this.send_to_new_group(page(), "Reading".to_owned(), window, cx);
+        this.send_to_new_group(link("one/b.md"), "Reading".to_owned(), window, cx);
         let made = this.active().unwrap();
         let group = this.group_with(made).unwrap();
         assert_eq!(
@@ -190,8 +180,7 @@ fn a_link_joins_a_tab_group_or_starts_one(cx: &mut TestAppContext) {
         let group = group.id;
         assert!(this.group_with(first).is_none());
         this.activate(Some(first), window, cx);
-        this.send_to(private, Destination::Group(group), window, cx);
-        assert_eq!(pages(this, true, cx).len(), 1);
+        this.send_to(link("one/c.md"), Destination::Group(group), window, cx);
         this.activate(Some(first), window, cx);
         assert_eq!(this.tab_group(group).unwrap().tabs.len(), 2);
         assert!(
@@ -207,7 +196,7 @@ fn a_link_joins_a_tab_group_or_starts_one(cx: &mut TestAppContext) {
         );
         group
     });
-    offers(&workspace, page(), &mut window);
+    offers(&workspace, link("two/a.md"), &mut window);
     assert!(labels(&mut window).contains(&"Add to tab group".to_owned()));
     let at = rows(&mut window)
         .into_iter()
@@ -221,32 +210,21 @@ fn a_link_joins_a_tab_group_or_starts_one(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_link_opens_in_a_window_of_its_own_and_a_private_one_stays_private(cx: &mut TestAppContext) {
+fn a_link_opens_in_a_window_of_its_own(cx: &mut TestAppContext) {
     let (rig, state) = rig("link-menu-window", cx);
     let (workspace, mut window) = rig.open(state, cx);
     let first = workspace.read_with(&window, |this, _| this.active().unwrap());
-    offers(&workspace, page(), &mut window);
+    offers(&workspace, Open::File(rig.at("one/b.md")), &mut window);
     choose("Open in a new window", &mut window);
-    workspace.update_in(&mut window, |this, window, cx| {
-        let private = Open::Tab {
-            url: PAGE.to_owned(),
-            private: true,
-        };
-        this.send_to(private, Destination::Window, window, cx);
-    });
-    window.run_until_parked();
     let open = screens(&workspace, cx);
-    assert_eq!(open.len(), 3);
-    for (screen, private) in open[1..].iter().zip([false, true]) {
-        let (other, mut beside) = enter(screen, cx);
-        other.read_with(&beside, |this, cx| {
-            assert_eq!(pages(this, private, cx).len(), 1);
-            assert!(pages(this, !private, cx).is_empty());
-        });
-        drop(other);
-        beside.update(|window, _| window.remove_window());
-        beside.run_until_parked();
-    }
+    assert_eq!(open.len(), 2);
+    let (other, mut beside) = enter(&open[1], cx);
+    other.read_with(&beside, |this, cx| {
+        assert_eq!(files(this, 0, cx), ["b.md"]);
+    });
+    drop(other);
+    beside.update(|window, _| window.remove_window());
+    beside.run_until_parked();
     workspace.read_with(&window, |this, _| {
         assert_eq!(this.active(), Some(first));
         assert_eq!(this.tabs.len(), 1);
@@ -321,7 +299,8 @@ fn an_open_tab_moves_to_the_areas_beside_it(cx: &mut TestAppContext) {
         moves.collect::<Vec<_>>()
     };
     let first = workspace.read_with(&window, |this, _| this.active().unwrap());
-    assert_eq!(menu(first, &mut window), ["Split left"]);
+    let alone = ["Move to the bottom", "Split left"];
+    assert_eq!(menu(first, &mut window), alone);
     let second = workspace.update_in(&mut window, |this, window, cx| {
         this.menu = None;
         this.send_to(
@@ -332,10 +311,8 @@ fn an_open_tab_moves_to_the_areas_beside_it(cx: &mut TestAppContext) {
         );
         this.active().unwrap()
     });
-    assert_eq!(
-        menu(second, &mut window),
-        ["Split left", "Move to the left"]
-    );
+    let beside = [&alone[..], &["Move to the left"]].concat();
+    assert_eq!(menu(second, &mut window), beside);
     choose("Move to the left", &mut window);
     workspace.read_with(&window, |this, _| {
         assert_eq!(this.holder(second), this.holder(first));

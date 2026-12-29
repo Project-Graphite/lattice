@@ -879,6 +879,7 @@ impl SessionTab {
                     TextView::markdown(("unfolded", index), shown.text.to_owned())
                         .image_source(|link| linked(link, None))
                         .selectable(true)
+                        .on_link_click(on_link(self.hub.clone(), self.cwd.clone()))
                         .text_color(ink.muted),
                 );
             this.child(self.unfolding.show(index, words, window, cx))

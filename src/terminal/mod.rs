@@ -1286,6 +1286,26 @@ pub mod tests {
         }
     }
 
+    fn right_click(
+        terminal: &Entity<Terminal>,
+        position: Point<Pixels>,
+        shift: bool,
+        cx: &mut VisualTestContext,
+    ) {
+        let event = MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::none()
+            },
+            ..MouseDownEvent::default()
+        };
+        cx.update(|window, cx| {
+            terminal.update(cx, |terminal, cx| terminal.mouse_down(&event, window, cx));
+        });
+    }
+
     pub fn waiting(folder: &Path) -> Launch {
         let args: &[&str] = if cfg!(windows) {
             &["/k", "cd.>started"]
@@ -1574,17 +1594,9 @@ pub mod tests {
         };
         let cx = cx.add_empty_window();
         let press = |words: &str, cx: &mut VisualTestContext| {
-            terminal.update_in(cx, |terminal, window, cx| {
-                let position = place(words, terminal);
-                let event = MouseDownEvent {
-                    button: MouseButton::Right,
-                    position,
-                    click_count: 1,
-                    ..MouseDownEvent::default()
-                };
-                terminal.mouse_down(&event, window, cx);
-                position
-            })
+            let position = terminal.read_with(cx, |terminal, _| place(words, terminal));
+            right_click(&terminal, position, false, cx);
+            position
         };
         let until = |count: usize, cx: &mut VisualTestContext| {
             let started = Instant::now();
@@ -1602,7 +1614,10 @@ pub mod tests {
         let file = press("gate.md", cx);
         let (at, named) = until(2, cx);
         assert_eq!(at, file);
-        assert_eq!(Path::new(&named), folder.join("gate.md"));
+        assert_eq!(
+            Path::new(&named).canonicalize().unwrap(),
+            folder.join("gate.md").canonicalize().unwrap()
+        );
 
         cx.update(|_, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string("pasted words".to_owned()));
@@ -1611,25 +1626,24 @@ pub mod tests {
         wait_for(&terminal, cx, |terminal| {
             terminal.screen_text().contains("pasted words")
         });
-        terminal.update_in(cx, |terminal, window, cx| {
+        terminal.read_with(cx, |terminal, _| {
             terminal.term.lock().selection = Some(Selection::new(
                 SelectionType::Lines,
                 GridPoint::new(Line(0), Column(0)),
                 Side::Left,
             ));
-            let position = place("https://a.test/gate", terminal);
-            let event = MouseDownEvent {
-                button: MouseButton::Right,
-                position,
-                ..MouseDownEvent::default()
-            };
-            terminal.mouse_down(&event, window, cx);
         });
+        press("https://a.test/gate", cx);
         cx.run_until_parked();
         assert_eq!(offered.borrow().len(), 2);
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|held| held.text()));
-        assert_ne!(copied.as_deref(), Some("pasted words"));
+        assert_eq!(copied.unwrap().trim_end(), "https://a.test/gate");
         terminal.update(cx, |terminal, cx| terminal.stop(cx));
+        let started = Instant::now();
+        while std::fs::remove_dir_all(&folder).is_err() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[gpui_kit::test]
@@ -1646,22 +1660,11 @@ pub mod tests {
         });
         let cx = cx.add_empty_window();
         for (mode, shift, wanted) in [("h", false, 0), ("h", true, 1), ("l", false, 2)] {
-            terminal.update_in(cx, |terminal, window, cx| {
-                terminal.feed(
-                    format!("\x1b[?1000{mode}\x1b[Hhttps://a.test/gate").as_bytes(),
-                    cx,
-                );
-                let event = MouseDownEvent {
-                    button: MouseButton::Right,
-                    position: point(px(20.), px(8.)),
-                    modifiers: Modifiers {
-                        shift,
-                        ..Modifiers::none()
-                    },
-                    ..MouseDownEvent::default()
-                };
-                terminal.mouse_down(&event, window, cx);
+            terminal.update(cx, |terminal, cx| {
+                let shown = format!("\x1b[?1000{mode}\x1b[Hhttps://a.test/gate");
+                terminal.feed(shown.as_bytes(), cx);
             });
+            right_click(&terminal, point(px(20.), px(8.)), shift, cx);
             cx.run_until_parked();
             assert_eq!(offered.get(), wanted, "{mode} {shift}");
         }
