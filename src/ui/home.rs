@@ -708,18 +708,15 @@ impl Render for Home {
                                     .min_w(px(300.))
                                     .when(recent, |this| this.child(self.recent(idle, most, cx))),
                             )
-                            .when(!is_tall || has_limits, |this| {
-                                this.child(v_flex().w(px(340.)).max_w_full().gap_8().when(
-                                    has_limits,
-                                    |this| {
-                                        this.child(
-                                            v_flex()
-                                                .gap_4()
-                                                .child(heading("Plan limits", cx))
-                                                .children(limits),
-                                        )
-                                    },
-                                ))
+                            .when(has_limits, |this| {
+                                this.child(
+                                    v_flex()
+                                        .w(px(340.))
+                                        .max_w_full()
+                                        .gap_4()
+                                        .child(heading("Plan limits", cx))
+                                        .children(limits),
+                                )
                             }),
                     )),
             )

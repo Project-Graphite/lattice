@@ -1,7 +1,7 @@
 mod added;
 
 use super::controls::{
-    Card, Room, cards, page, page_list, sections, stacked, ticks, toggle, tracks,
+    Card, Room, cards, page, page_list, sections, stacked, switch, ticks, toggle, tracks,
 };
 use super::customised::{Item, ModPart, mod_icon};
 use super::motion::fade;
@@ -39,7 +39,6 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -448,13 +447,12 @@ impl Customise {
             tinted(12., ink.faint, needs)
         });
         let remedy = self.remedy(feature, cx).map(IntoElement::into_any_element);
-        let switch = Switch::new(feature.id)
-            .small()
-            .checked(on)
-            .on_click(cx.listener(move |this, &on, _, cx| {
+        let switch = switch(feature.id, feature.name, on, cx).on_click(cx.listener(
+            move |this, &on, _, cx| {
                 this.hub
                     .update(cx, |hub, cx| hub.switch_feature(feature.id, on, cx));
-            }));
+            },
+        ));
         line(
             self.room.get().columns,
             Line {
@@ -1284,9 +1282,7 @@ impl Customise {
                 this.turn(&turned, cx);
             };
         let act = if on || is_open || manifest.is_none() {
-            Switch::new(("mod-on", at))
-                .small()
-                .checked(on)
+            switch(("mod-on", at), found.name().to_owned(), on, cx)
                 .disabled(manifest.is_none())
                 .on_click(cx.listener(move |this, &on, _, cx| {
                     this.hub.change_custom(

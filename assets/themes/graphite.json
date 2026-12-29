@@ -12,7 +12,7 @@
     "text": "#E8E8EA",
     "muted": "#8C8C96",
     "faint": "#8C8C96",
-    "line_number": "#5F5F69",
+    "line_number": "#62626C",
     "accent": "$text",
     "accent_hover": "#FFFFFF",
     "accent_pressed": "$muted",

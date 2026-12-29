@@ -979,6 +979,16 @@ impl Render for RequestCard {
         let why = why.map(|why| self.quiet(self.readable(&why), cx).flex_shrink_0());
         let body = div().flex_shrink_0().child(self.body(cx));
         arriving(card, self.came, window, cx)
+            .when(is_choosing, |this| {
+                this.capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.choosing = false;
+                        window.focus(&this.feedback.focus_handle(cx), cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+            })
             .min_h_0()
             .gap_3()
             .p_4()
@@ -1049,7 +1059,8 @@ impl Render for RequestCard {
                                     v_flex()
                                         .id("asked")
                                         .min_h(px(40.))
-                                        .pr_3()
+                                        .mr(px(-12.))
+                                        .pr(px(12.))
                                         .scrolls()
                                         .gap_3()
                                         .children(why)
@@ -1172,8 +1183,11 @@ impl RequestCard {
                                     .with_size(self.size())
                                     .label("Always allow…")
                                     .disabled(self.sending)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.choosing = true;
+                                        if this.has_rule {
+                                            window.focus(&this.rule.focus_handle(cx), cx);
+                                        }
                                         cx.notify();
                                     })),
                             )

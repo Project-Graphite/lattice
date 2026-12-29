@@ -1541,7 +1541,11 @@ impl RenderOnce for Setting {
                     .min_w(px(200.))
                     .gap_0p5()
                     .child(self.name)
-                    .children(self.about.map(|about| parts::quiet(12., about, cx))),
+                    .children(
+                        self.about
+                            .filter(|about| !about.is_empty())
+                            .map(|about| parts::quiet(12., about, cx)),
+                    ),
             )
             .child(if self.is_below {
                 self.controls.w_full()

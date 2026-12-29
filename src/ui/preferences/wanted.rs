@@ -129,7 +129,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         "Conversation text",
         &[
             "Message text size: font text bigger smaller reading",
-            "Line spacing: line height spacing apart reading",
+            "Message line spacing: line height spacing apart reading",
         ],
     ),
     (

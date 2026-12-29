@@ -52,17 +52,11 @@ impl FileTab {
             .code()
             .and_then(|code| code.help.update(cx, |help, cx| help.chain(cx)));
         let mark = || icon(IconName::ChevronRight, 11.).text_color(ink.muted);
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .text_color(ink.muted)
-            .children(
-                names
-                    .into_iter()
-                    .zip(places)
-                    .enumerate()
-                    .flat_map(|(at, (name, place))| {
+        let path =
+            h_flex()
+                .flex_shrink_0()
+                .children(names.into_iter().zip(places).enumerate().flat_map(
+                    |(at, (name, place))| {
                         let listed = if at == last {
                             place.parent().map(Path::to_owned).unwrap_or(place)
                         } else {
@@ -104,9 +98,17 @@ impl FileTab {
                             .map(|mark| div().ml_1().child(mark).into_any_element());
                         let mark = (at < last).then(|| mark().into_any_element());
                         picture.into_iter().chain([part]).chain(mark)
-                    }),
-            )
-            .children(chain.map(|chain| h_flex().flex_shrink_0().child(mark()).child(chain)))
+                    },
+                ))
+                .children(chain.map(|chain| h_flex().flex_shrink_0().child(mark()).child(chain)));
+        h_flex()
+            .flex_row_reverse()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_color(ink.muted)
+            .child(div().flex_1())
+            .child(path)
     }
 
     pub(super) fn edit_snippets(&mut self, cx: &mut Context<Self>) {

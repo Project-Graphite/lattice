@@ -1346,7 +1346,14 @@ impl Language {
         let ink = ink(cx);
         let pool = self.pool.read(cx);
         let mut notes = Vec::new();
-        let button = |id: ElementId, text: String| Button::new(id).xsmall().ghost().label(text);
+        let button = |id: ElementId, text: String| {
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .flex_shrink(1.)
+                .min_w_0()
+                .label(text)
+        };
         if let Some(problem) = self.unformatted.clone() {
             notes.push(
                 h_flex()

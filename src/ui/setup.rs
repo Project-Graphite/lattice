@@ -1,7 +1,7 @@
 mod connection;
 
 use super::connect::Connect;
-use super::controls::{Card, cards, tracks};
+use super::controls::{Card, cards, switch, tracks};
 use super::motion::turned;
 use super::parts::{HubExt, button, confirm, grows, menu_item, picks, quiet, spawn_then};
 use super::parts::{Pressed, small_button, tip};
@@ -24,7 +24,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -843,7 +842,7 @@ impl SetupPage {
         };
         if let Some(on) = on.filter(|_| is_switched || live.is_some()) {
             let switched = row.clone();
-            let switch = picks(cx, move |this, on, cx| match is_switched {
+            let turn = picks(cx, move |this, on, cx| match is_switched {
                 true => this.act(switched.clone(), Act::Switch(on), cx),
                 false => {
                     let verb = if on { "enable" } else { "disable" };
@@ -851,11 +850,9 @@ impl SetupPage {
                 }
             });
             controls.push(
-                Switch::new(named("switch"))
-                    .small()
-                    .checked(on)
+                switch(named("switch"), row.name.clone(), on, cx)
                     .disabled(is_busy)
-                    .on_click(move |on, _, cx| switch(*on, cx))
+                    .on_click(move |on, _, cx| turn(*on, cx))
                     .into_any_element(),
             );
         }

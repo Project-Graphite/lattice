@@ -136,6 +136,7 @@ pub struct Ink {
     pub overlay: Hsla,
     pub outline: Hsla,
     pub outline_strong: Hsla,
+    pub line_number: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
     pub faint: Hsla,
@@ -316,7 +317,7 @@ impl Colours {
             ("text", mix(far, background, 0.08)),
             ("muted", readable(mix(far, background, 0.42), &behind, 4.5)),
             ("faint", readable(mix(far, background, 0.48), &behind, 4.5)),
-            ("line_number", readable(strong, &[background], 3.)),
+            ("line_number", readable(strong, &[background, surface], 3.)),
             ("accent", accent),
             ("accent_hover", mix(accent, far_from(on_accent), 0.15)),
             ("accent_pressed", mix(accent, far_from(on_accent), 0.3)),
@@ -355,6 +356,7 @@ impl Colours {
             overlay: self.colour("$overlay"),
             outline: self.colour("$outline"),
             outline_strong: self.colour("$outline_strong"),
+            line_number: self.colour("$line_number"),
             text: self.colour("$text"),
             muted: self.colour("$muted"),
             faint: self.colour("$faint"),
@@ -799,6 +801,7 @@ mod tests {
                     ("on_accent", "accent_hover", 4.5),
                     ("mark", "surface", 3.),
                     ("line_number", "background", 3.),
+                    ("line_number", "surface", 3.),
                 ] {
                     let contrast = contrast(&of(words), &of(behind));
                     assert!(
@@ -1074,6 +1077,7 @@ mod tests {
             ("text", "background", 8.5),
             ("text", "overlay", 5.5),
             ("line_number", "background", 3.),
+            ("line_number", "surface", 3.),
             ("accent", "background", 3.),
             ("mark", "background", 3.),
             ("mark", "surface", 3.),

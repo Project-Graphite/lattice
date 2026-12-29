@@ -26,7 +26,7 @@ use crate::files;
 use crate::live::{Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
 use crate::settings::Settings;
-use crate::standing::Mark;
+use crate::standing::{Doing, Mark};
 use crate::terminal::{
     self, Launch, NextCommand, PreviousCommand, TabNote, Terminal, TerminalEvent, tagged,
 };
@@ -1549,7 +1549,10 @@ impl SessionTab {
         let below = self.reading && self.takes_messages(cx);
         let is_told_below = self.reading && self.situation(cx).is_some();
         let goes_on = self.stands(cx).is_some_and(Activity::goes_on);
-        let progress = self.progress(cx).filter(|_| !self.reading && !goes_on);
+        let asks = matches!(self.standing(cx).doing, Doing::Permission(_));
+        let progress = self
+            .progress(cx)
+            .filter(|_| !self.reading && !goes_on && !asks);
         let tasks = self.tasks(cx).filter(|_| !is_told_below);
         let facts = [
             self.cwd.as_deref().map(|cwd| hub.short(cwd)),

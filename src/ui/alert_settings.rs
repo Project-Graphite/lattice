@@ -1,4 +1,4 @@
-use super::controls::ticks;
+use super::controls::{switch, ticks};
 use super::parts::{HubExt, Pressed, button, chevron, tip};
 use super::preferences::{SettingsExt, wanted};
 use super::windows::screen_name;
@@ -14,8 +14,7 @@ use crate::shortcut;
 use crate::theme::{corner, ink};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Selectable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 #[cfg(windows)]
@@ -402,9 +401,7 @@ impl AlertSettings {
                     }),
                 )),
             setting("Over full-screen games and videos").child(
-                Switch::new("over-games")
-                    .small()
-                    .checked(settings.games)
+                switch("over-games", "Over full-screen games and videos", settings.games, cx)
                     .on_click(cx.listener(|this, on: &bool, _, cx| {
                         this.share(|settings| settings.games = *on, cx);
                     })),
@@ -508,10 +505,8 @@ impl AlertSettings {
                         "Keep Lattice in the tray and start it automatically at sign-in for alerts",
                     )
                     .child(
-                        Switch::new("when-closed")
-                            .small()
-                            .checked(when_closed)
-                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        switch("when-closed", "When Lattice is closed", when_closed, cx).on_click(
+                            cx.listener(|this, on: &bool, _, cx| {
                                 let on = *on;
                                 this.hub.update(cx, |hub, cx| {
                                     hub.change_settings(|now| now.keep_running = on, cx);
@@ -523,7 +518,8 @@ impl AlertSettings {
                                         _ => {}
                                     }
                                 });
-                            })),
+                            }),
+                        ),
                     ),
             )
             .children(self.cards(cx));

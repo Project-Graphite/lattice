@@ -142,7 +142,7 @@ impl Preferences {
                 cx,
             ))
             .child(self.hub.sizes(
-                "Line spacing",
+                "Message line spacing",
                 format!("{:.1}", settings.conversation_line_spacing),
                 Settings::conversation_lines_by,
                 cx,

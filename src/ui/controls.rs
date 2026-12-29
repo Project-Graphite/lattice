@@ -5,7 +5,8 @@ use super::preferences::wanted;
 use crate::theme::{Ink, corner, ink};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Toggle, ToggleVariants};
-use gpui_kit::component::{StyledExt, h_flex, v_flex};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
@@ -31,6 +32,26 @@ pub fn toggle(
         .border_color(ink.outline_strong)
         .icon(icon(if on { IconName::Check } else { IconName::Plus }, 12.))
         .on_click(move |on, _, cx| set(*on, cx))
+}
+
+pub fn switch(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    on: bool,
+    cx: &App,
+) -> Switch {
+    Switch::new(id)
+        .small()
+        .accessibility_label(name)
+        .checked(on)
+        .flex_shrink_0()
+        .border_1()
+        .border_color(if on {
+            transparent_black()
+        } else {
+            ink(cx).line_number
+        })
+        .rounded(corner(9.))
 }
 
 pub fn tick(
