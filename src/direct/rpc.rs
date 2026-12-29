@@ -50,6 +50,9 @@ impl Out {
 pub trait Protocol: Send + 'static {
     const MARKED: bool;
     fn begin(&mut self, out: &mut Out);
+    fn is_idle(&self) -> bool {
+        false
+    }
     fn hear(&mut self, message: Value, out: &mut Out);
     fn obey(&mut self, command: Command, out: &mut Out);
 }
@@ -76,7 +79,7 @@ fn talk<P: Protocol>(
     heard: &Receiver<Heard>,
     told: &Mailbox<Event>,
 ) -> Result<Option<String>, &'static str> {
-    let (mut out, started) = (Out::default(), Instant::now());
+    let (mut out, mut started) = (Out::default(), Instant::now());
     let mut is_ready = false;
     protocol.begin(&mut out);
     loop {
@@ -90,8 +93,10 @@ fn talk<P: Protocol>(
         if write::<P>(&mut input, std::mem::take(&mut out.lines)).is_err() {
             return Err("It ended unexpectedly");
         }
-        let next = if is_ready {
-            heard.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        let next = if is_ready || protocol.is_idle() {
+            let next = heard.recv().map_err(|_| RecvTimeoutError::Disconnected);
+            started = Instant::now();
+            next
         } else {
             heard.recv_timeout(ANSWERS_WITHIN.saturating_sub(started.elapsed()))
         };

@@ -301,6 +301,10 @@ pub struct Offer {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    Join {
+        servers: Vec<Value>,
+        known: Status,
+    },
     Send {
         id: String,
         text: String,

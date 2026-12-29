@@ -50,6 +50,8 @@ const DOWN: &[u8] = b"\x1b[B";
 const POINTS_EVERY: Duration = Duration::from_millis(50);
 const POINTS_WITHIN: usize = 40;
 const GOES_ON_WITHIN: Duration = Duration::from_secs(4);
+const TAKING: &str = "taking";
+const STAYS_AHEAD: Duration = Duration::from_secs(60);
 
 pub struct Link {
     connection: Connection,
@@ -75,6 +77,12 @@ struct Moment {
     about: Option<String>,
 }
 
+struct Ahead {
+    connection: Option<Connection>,
+    serves: (Option<String>, Option<PathBuf>, bool),
+    _ends: Task<()>,
+}
+
 #[derive(Clone, Copy)]
 pub struct Over {
     at: Instant,
@@ -93,6 +101,7 @@ pub enum Notice {
 pub struct Direct {
     pub link: Option<Link>,
     pub desk: Option<Desk>,
+    ahead: Option<Ahead>,
     pub status: Status,
     pub offers: Offers,
     pub began: Option<u64>,
@@ -178,6 +187,14 @@ impl Direct {
 
     pub fn is_moving(&self) -> bool {
         self.taking.is_some() || self.link.as_ref().is_some_and(|link| link.is_leaving)
+    }
+
+    pub fn moves(&self, agent: Option<Agent>) -> Doing {
+        match agent.filter(|_| self.had_terminal) {
+            _ if self.taking.is_none() => Doing::OpeningTerminal,
+            Some(agent) => Doing::MovingHere(agent.name()),
+            None => Doing::Starting,
+        }
     }
 
     pub fn move_on(&mut self) {
@@ -1006,6 +1023,7 @@ impl SessionTab {
             self.direct.picked = vec![(now_ms(), picked.clone())];
             self.tell_agent(Command::Set(picked));
         }
+        self.conversation.hear(Event::Refused(TAKING.to_owned()));
         let message = self.direct.taking.take();
         if let Some(message) = message.filter(|message| !message.is_empty()) {
             self.deliver(message, cx);
@@ -1364,6 +1382,7 @@ impl SessionTab {
     }
 
     pub(super) fn give_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.conversation.hear(Event::Refused(TAKING.to_owned()));
         let mut unsent = self.conversation.unsent();
         unsent.retain(|text| self.prompt.as_ref() != Some(text));
         self.arrange();
@@ -1420,12 +1439,13 @@ impl SessionTab {
     }
 
     pub(super) fn show_said(&mut self, message: &Message) {
-        if self.direct.link.is_none() {
+        if self.direct.link.is_none() && self.agent == Some(Agent::Claude) {
             return;
         }
         self.direct.forget_asked();
         match self.direct.began {
             Some(_) => self.direct.asked.clear(),
+            None if self.direct.link.is_none() => {}
             None => self.direct.asked.push((Instant::now(), message.clone())),
         }
         let text = message.shown();
@@ -1463,12 +1483,7 @@ impl SessionTab {
         self.direct.sent += 1;
         self.direct.began.get_or_insert_with(now_ms);
         let id = format!("said-{}", self.direct.sent);
-        let shown = message.shown();
-        if !shown.is_empty() && !message.is_command() {
-            self.conversation.say(id.clone(), shown);
-            self.arrange();
-        }
-        self.list.set_follow_mode(FollowMode::Tail);
+        self.show_on_its_way(id.clone(), &message);
         let is_inside =
             self.agent == Some(Agent::Codex) && self.cwd.as_deref().and_then(wsl::split).is_some();
         let pictures = message.pictures.iter();
@@ -1483,6 +1498,15 @@ impl SessionTab {
         });
         self.direct.outgoing.push((id, message));
         cx.notify();
+    }
+
+    fn show_on_its_way(&mut self, key: String, message: &Message) {
+        let shown = message.shown();
+        if !shown.is_empty() && !message.is_command() {
+            self.conversation.say(key, shown);
+            self.arrange();
+        }
+        self.list.set_follow_mode(FollowMode::Tail);
     }
 
     pub(super) fn receive(
@@ -1540,6 +1564,49 @@ impl SessionTab {
         Ok((launch, known))
     }
 
+    fn served(&self, cx: &App) -> (Option<String>, Option<PathBuf>, bool) {
+        let is_unchecked = self.mode(cx).as_deref() == Some("skip");
+        (self.id.clone(), self.cwd.clone(), is_unchecked)
+    }
+
+    pub(super) fn get_ahead(&mut self, cx: &mut Context<Self>) {
+        if self.agent != Some(Agent::Antigravity) || self.has_taken_over() {
+            return;
+        }
+        let is_writing = self.reading && self.shown && !self.composer.read(cx).is_empty(cx);
+        if !is_writing || !self.can_take_over(cx) {
+            self.direct.ahead = None;
+            return;
+        }
+        let serves = self.served(cx);
+        let ahead = self.direct.ahead.take();
+        let connection = match ahead.filter(|ahead| ahead.serves == serves) {
+            Some(ahead) => ahead.connection,
+            None => self.serve(cx).ok().and_then(|(launch, known)| {
+                let id = self.id.clone().unwrap_or_default();
+                let place = self.cwd.clone().unwrap_or_default();
+                let antigravity = Antigravity::new(id, wsl::shown(&place), known);
+                rpc::connect(launch, antigravity.ahead()).ok()
+            }),
+        };
+        let ends = cx.background_executor().timer(STAYS_AHEAD);
+        self.direct.ahead = Some(Ahead {
+            connection,
+            serves,
+            _ends: after(ends, cx, |this, (), _| this.direct.ahead = None),
+        });
+    }
+
+    fn take_ahead(&mut self, cx: &App) -> Option<Connection> {
+        let ahead = self.direct.ahead.take()?;
+        let connection = ahead
+            .connection
+            .filter(|_| ahead.serves == self.served(cx))?;
+        let mut told = connection.told.empty().into_iter();
+        let has_ended = told.any(|event| matches!(event, Event::Gone(_)));
+        (!has_ended).then_some(connection)
+    }
+
     fn join(
         &mut self,
         mut launch: Launch,
@@ -1564,8 +1631,17 @@ impl SessionTab {
             }
             _ => {
                 let servers = offer.iter().map(Offer::for_acp).collect();
-                let antigravity = Antigravity::new(id, wsl::shown(&place), known).with(servers);
-                (Agent::Antigravity, rpc::connect(launch, antigravity))
+                let connected = match self.take_ahead(cx) {
+                    Some(connection) => {
+                        connection.tell(Command::Join { servers, known });
+                        Ok(connection)
+                    }
+                    None => {
+                        let antigravity = Antigravity::new(id, wsl::shown(&place), known);
+                        rpc::connect(launch, antigravity.with(servers))
+                    }
+                };
+                (Agent::Antigravity, connected)
             }
         };
         let connection =
@@ -1600,6 +1676,9 @@ impl SessionTab {
         let terminal = terminal.filter(|_| runs);
         let pid = terminal.and_then(|terminal| terminal.read(cx).pid());
         self.direct.ending = pid.or(self.direct.ending);
+        self.direct.failed = None;
+        self.show_on_its_way(TAKING.to_owned(), &message);
+        self.direct.taking = Some(message);
         if let Some(id) = &self.id {
             let linked = Linked {
                 activity: Activity::Working,
@@ -1610,15 +1689,10 @@ impl SessionTab {
                 doing: None,
                 tasks: (0, 0),
                 still_runs: false,
-                standing: Standing::new(
-                    Doing::MovingHere(self.agent.map_or("the session", Agent::name)),
-                    now_ms(),
-                ),
+                standing: Standing::new(self.direct.moves(self.agent), now_ms()),
             };
             self.hub.update(cx, |hub, cx| hub.link(id, linked, cx));
         }
-        self.direct.failed = None;
-        self.direct.taking = Some(message);
         self.wait_to_move(cx);
         cx.emit(SessionEvent::Changed);
         cx.notify();
@@ -1737,6 +1811,8 @@ impl SessionTab {
     pub(super) fn stop_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.unqueue(window, cx);
         if let Some(message) = self.direct.taking.as_mut().map(std::mem::take) {
+            self.conversation.hear(Event::Refused(TAKING.to_owned()));
+            self.arrange();
             return self.put_in_box(vec![message], window, cx);
         }
         if self.is_linked() {
@@ -3204,6 +3280,161 @@ pub(super) mod tests {
         std::fs::remove_file(&picture).unwrap();
         drop(wire);
         told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_message_is_in_the_conversation_while_its_session_moves(cx: &mut TestAppContext) {
+        let mut told = Told::new("on-its-way", cx);
+        told.hub.clone().update(told.cx, |hub, _| {
+            let folder = hub.paths.home.join(".codex").join("bin");
+            std::fs::create_dir_all(&folder).unwrap();
+            let name = format!("codex{}", std::env::consts::EXE_SUFFIX);
+            std::fs::write(folder.join(name), "").unwrap();
+            hub.index.sessions[0].agent = Agent::Codex;
+        });
+        let wire = Wire::new(&mut told, None);
+        let shown = |tab: &SessionTab| {
+            let said = tab.conversation.said().into_iter();
+            said.filter(|said| said == "Oil the hinge").count()
+        };
+        let send = |told: &mut Told| {
+            told.cx.update(|window, cx| {
+                wire.tab.update(cx, |tab, cx| {
+                    let message = Message::new("Oil the hinge".to_owned(), Vec::new());
+                    tab.take_over(message, window, cx);
+                    tab.direct._taking = None;
+                    assert_eq!(tab.direct.failed, None);
+                    assert_eq!(shown(tab), 1);
+                    assert_eq!(tab.standing(cx).doing, Doing::Starting);
+                    tab.direct.had_terminal = true;
+                    assert_eq!(tab.standing(cx).doing, Doing::MovingHere("Codex"));
+                    tab.direct.had_terminal = false;
+                });
+            });
+        };
+        send(&mut told);
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| {
+                tab.stop_turn(window, cx);
+                assert_eq!(shown(tab), 0);
+                tab.composer
+                    .update(cx, |composer, cx| composer.clear(window, cx));
+                tab.direct.taking = None;
+            });
+        });
+        send(&mut told);
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| {
+                tab.give_back(window, cx);
+                assert_eq!(shown(tab), 0);
+            });
+        });
+        assert_eq!(wire.press(&mut told, "ctrl-a"), "Oil the hinge");
+        send(&mut told);
+        wire.say(&mut told, [Event::Ready, Event::Began]);
+        assert_eq!(wire.sent(), ["Oil the hinge"]);
+        assert_eq!(wire.tab.read_with(told.cx, |tab, _| shown(tab)), 1);
+        wire.say(&mut told, [Event::Refused("said-1".to_owned())]);
+        assert_eq!(wire.tab.read_with(told.cx, |tab, _| shown(tab)), 0);
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn what_you_type_into_a_terminal_without_a_link_is_shown_too(cx: &mut TestAppContext) {
+        let mut told = Told::new("no-link", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.tab.update(told.cx, |tab, _| {
+            tab.direct.link = None;
+            for text in ["Oil the hinge", "/clear"] {
+                tab.show_said(&Message::new(text.to_owned(), Vec::new()));
+            }
+            let said = tab.conversation.said();
+            assert_eq!(said.last().unwrap(), "Oil the hinge");
+            assert!(tab.direct.asked.is_empty());
+            tab.settle_turn();
+            assert_eq!(tab.conversation.said(), said);
+            tab.direct.said_at = Instant::now().checked_sub(TAKEN_WITHIN);
+            tab.settle_turn();
+            assert_eq!(tab.conversation.said().len() + 1, said.len());
+        });
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn antigravity_is_started_while_you_write_and_only_for_its_session(cx: &mut TestAppContext) {
+        let mut told = Told::new("ahead", cx);
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.index.sessions[0].agent = Agent::Antigravity;
+        });
+        let wire = Wire::new(&mut told, None);
+        let (mailbox, commands) = (Mailbox::new(), Arc::<Mutex<Vec<_>>>::default());
+        let start = |tab: &mut SessionTab, cx: &mut Context<SessionTab>| {
+            let heard = commands.clone();
+            let connection = Connection::new(mailbox.clone(), move |command| {
+                locked(&heard).push(command);
+            });
+            tab.direct.link = None;
+            tab.direct.ahead = Some(Ahead {
+                connection: Some(connection),
+                serves: tab.served(cx),
+                _ends: Task::ready(()),
+            });
+        };
+        let write = |told: &mut Told, text: &str| {
+            told.cx.update(|window, cx| {
+                wire.tab.update(cx, |tab, cx| {
+                    tab.composer
+                        .update(cx, |composer, cx| composer.write(text, window, cx));
+                    tab.get_ahead(cx);
+                });
+            });
+        };
+        let last = || locked(&commands).last().cloned();
+        wire.tab.update(told.cx, |tab, cx| {
+            tab.agent = Some(Agent::Antigravity);
+            start(tab, cx);
+        });
+        write(&mut told, "Oil");
+        write(&mut told, "Oil the hinge");
+        assert_eq!(last(), None);
+        told.cx.executor().advance_clock(STAYS_AHEAD);
+        told.cx.run_until_parked();
+        assert_eq!(last(), Some(Command::End));
+
+        wire.tab.update(told.cx, |tab, cx| start(tab, cx));
+        write(&mut told, "Oil the hinge");
+        locked(&commands).clear();
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| {
+                tab.join(echoing(), mode("plan"), window, cx).unwrap();
+                assert!(tab.direct.ahead.is_none());
+            });
+        });
+        assert!(matches!(last(), Some(Command::Join { known, .. }) if known == mode("plan")));
+
+        wire.tab.update(told.cx, |tab, cx| {
+            start(tab, cx);
+            tab.direct.status = mode("skip");
+            assert!(tab.take_ahead(cx).is_none());
+            start(tab, cx);
+            mailbox.send(Event::Gone(None));
+            assert!(tab.take_ahead(cx).is_none());
+            start(tab, cx);
+        });
+        locked(&commands).clear();
+        write(&mut told, "");
+        assert_eq!(last(), Some(Command::End));
+        drop(wire);
+        told.end();
+    }
+
+    fn mode(key: &str) -> Status {
+        Status {
+            mode: Some(key.to_owned()),
+            ..Status::default()
+        }
     }
 
     #[gpui_kit::test]

@@ -22,9 +22,11 @@ themselves stay in the agents' own files.
 Conversation view also connects directly to the agent. For Claude Code, Lattice loads a small session plugin that streams
 output as it is written and sends your responses back over a local connection restricted to your user account.
 
-Codex and Antigravity connect through `codex app-server` and `agy acp` in conversation view. All three run the agent
-binaries already installed on your PC using your existing sign-ins. Turn off **Live conversations** under
-**Settings > Agents** to disconnect conversation view from the agents, which also takes away the tools below.
+Codex and Antigravity connect through `codex app-server` and `agy acp` in conversation view. Antigravity takes a moment to
+start, so Lattice starts `agy acp` when you begin to write the message that moves a session here. It opens the session only
+once you send, and ends a minute after your last key if you don't. All three run the agent binaries already installed on
+your PC using your existing sign-ins. Turn off **Live conversations** under **Settings > Agents** to disconnect
+conversation view from the agents, which also takes away the tools below.
 
 ## What agents can do in Lattice
 

@@ -821,6 +821,7 @@ impl Codex {
             | Command::StopTask(_)
             | Command::Retry { .. }
             | Command::Seen { .. }
+            | Command::Join { .. }
             | Command::Look
             | Command::Comment { .. }
             | Command::Front(_)
@@ -1619,6 +1620,7 @@ impl Protocol for Codex {
                 out.tell(Event::Sandbox(Some(Sandbox::SettingUp)));
             }
             Command::Seen { .. }
+            | Command::Join { .. }
             | Command::Look
             | Command::Comment { .. }
             | Command::Front(_)

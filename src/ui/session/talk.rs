@@ -87,6 +87,7 @@ impl SessionTab {
                     } else if this.problem.is_none() && !this.can_take_over(cx) {
                         this.wake(cx);
                     }
+                    this.get_ahead(cx);
                     this.keep_draft(cx);
                     cx.emit(SessionEvent::Changed);
                 }
@@ -891,10 +892,7 @@ impl SessionTab {
             return now(Doing::Asleep);
         }
         if direct.is_moving() {
-            return now(match direct.link {
-                Some(_) => Doing::OpeningTerminal,
-                None => Doing::MovingHere(self.agent.map_or("the session", Agent::name)),
-            });
+            return now(direct.moves(self.agent));
         }
         let live = self.live(cx);
         let live = live.map(|live| self.hub.read(cx).standing_of(live, cx));
