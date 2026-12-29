@@ -1,7 +1,7 @@
-#[cfg(windows)]
-use super::SessionEvent;
-use super::SessionTab;
+use super::{SessionEvent, SessionTab};
 use crate::agents::Agent;
+#[cfg(windows)]
+use crate::agents::launch;
 use crate::direct::{Until, bridge};
 use crate::keeper::Keeper;
 use crate::settings::SavedTab;
@@ -71,7 +71,7 @@ impl SessionTab {
         self.problem = None;
         self.returns_to(back, cx);
         self.launch(window, cx);
-        cx.emit(super::SessionEvent::Changed);
+        cx.emit(SessionEvent::Changed);
     }
 
     fn claim(&self, id: &str, cx: &mut Context<Self>) {
@@ -80,6 +80,20 @@ impl SessionTab {
 
     pub(super) fn is_kept(&self, cx: &App) -> bool {
         (self.program.is_none() || self.script.is_some()) && self.job(cx).is_none()
+    }
+
+    pub(super) fn is_coming_back(&self, cx: &App) -> bool {
+        let terminal = self.terminal.as_ref();
+        self.returns.is_some() || terminal.is_some_and(|terminal| terminal.read(cx).is_returning())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn know_script(&mut self, terminal: &Entity<Terminal>, cx: &App) {
+        if let Some(script) = terminal.read(cx).script() {
+            let shell = launch::shell(None, &self.hub.read(cx).settings);
+            self.program = Some((script.name.clone(), script.launch(&shell)));
+            self.script = Some(script.clone());
+        }
     }
 
     pub(super) fn come_back(&mut self, cx: &mut Context<Self>) -> Option<Entity<Terminal>> {
@@ -220,20 +234,21 @@ impl SessionTab {
         let Some(id) = self.id.clone().filter(|_| self.needs_proof(cx)) else {
             return then(self, true, window, cx);
         };
-        if self._proving.is_some() {
+        if self.is_proving {
             return then(self, false, window, cx);
         }
         let asked = self.hub.read(cx).may_still_run(&id, cx);
+        self.is_proving = true;
+        cx.notify();
         self._proving = Some(after_in(asked, window, cx, move |this, why, window, cx| {
-            this._proving = None;
+            this.is_proving = false;
             let Some(why) = why else {
                 this.proven(window, cx, |this, window, cx| then(this, true, window, cx));
                 return cx.notify();
             };
+            this.direct.failed = Some(why.told().to_owned());
             if why == Cannot::NoAnswer {
                 this.hold_back(cx);
-            } else {
-                this.direct.failed = Some(why.told().to_owned());
             }
             let words = this.hub.update(cx, |hub, cx| {
                 if hub.was_cut_short(&id) {
@@ -245,7 +260,7 @@ impl SessionTab {
             this.put_in_box(words.into_iter().collect(), window, cx);
             this.reading = true;
             then(this, false, window, cx);
-            cx.emit(super::SessionEvent::Changed);
+            cx.emit(SessionEvent::Changed);
             cx.notify();
         }));
     }
@@ -295,12 +310,18 @@ impl SessionTab {
                 cx.background_executor().timer(LOOKS_AGAIN).await;
             }
             this.update(cx, |this, cx| {
-                this._held_back = None;
+                this.release();
                 cx.notify();
             })
             .ok();
         }));
         cx.notify();
+    }
+
+    fn release(&mut self) {
+        self._held_back = None;
+        let failed = &mut self.direct.failed;
+        failed.take_if(|told| told == Cannot::NoAnswer.told());
     }
 
     pub fn is_held_back(&self) -> bool {
@@ -334,7 +355,7 @@ impl SessionTab {
             .or_else(|| self.returns.as_ref().map(|back| back.id.clone()));
         match &self.script {
             Some(script) => Some(SavedTab::Script {
-                script: Box::new(script.clone()),
+                script: Box::new(script.without_values()),
                 kept: kept?,
             }),
             None if self.program.is_some() => None,
@@ -381,14 +402,21 @@ impl SessionTab {
         }
     }
 
-    pub(super) fn silence(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn trouble(&self, cx: &mut Context<Self>) -> Option<Div> {
         let terminal = self.terminal.clone();
-        let is_silent = terminal
-            .as_ref()
-            .is_some_and(|terminal| terminal.read(cx).is_silent());
-        if !is_silent && !self.is_held_back() {
+        let known = terminal.as_ref().map(|terminal| terminal.read(cx));
+        let is_silent = known.map_or(self.is_held_back(), Terminal::is_silent);
+        let (told, label, again): (_, _, fn(&Terminal)) = if is_silent {
+            ("No response", "Try again", Terminal::ask_again)
+        } else if known.is_some_and(Terminal::is_withheld) {
+            (
+                "Lattice closed twice while loading this terminal",
+                "Load anyway",
+                Terminal::load,
+            )
+        } else {
             return None;
-        }
+        };
         let ink = ink(cx);
         Some(
             h_flex()
@@ -399,37 +427,33 @@ impl SessionTab {
                 .bg(ink.raised)
                 .text_size(px(12.5))
                 .child(crate::ui::icon(IconName::TriangleAlert, 13.).text_color(ink.danger))
-                .child(
-                    div()
-                        .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("No response"),
-                )
+                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(told))
                 .child(
                     Button::new("try-again")
                         .small()
-                        .label("Try again")
+                        .label(label)
                         .on_click(cx.listener(move |this, _, window, cx| match &terminal {
-                            Some(terminal) => terminal.read(cx).ask_again(),
-                            None => this.once_proven(window, cx, |this, _, _| {
-                                this._held_back = None;
-                            }),
+                            Some(terminal) => again(terminal.read(cx)),
+                            None => this.once_proven(window, cx, |this, _, _| this.release()),
                         })),
                 )
                 .child(
                     Button::new("stop-session")
                         .small()
                         .label("Stop session")
-                        .on_click(cx.listener(|this, _, _, cx| this.stop_silent(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.stop_troubled(cx))),
                 ),
         )
     }
 
-    fn stop_silent(&mut self, cx: &mut Context<Self>) {
+    fn stop_troubled(&mut self, cx: &mut Context<Self>) {
         let Some(terminal) = &self.terminal else {
             let this = cx.weak_entity();
             return cx.defer(move |cx| Self::in_its_window(&this, cx, Self::stop_held_back));
         };
+        if !terminal.read(cx).is_silent() {
+            return cx.emit(SessionEvent::Finished);
+        }
         terminal.update(cx, |terminal, _| terminal.ask_to_stop());
         let waited = cx.background_executor().timer(STOPS_WITHIN);
         after(waited, cx, |this, (), cx| {
@@ -484,13 +508,107 @@ impl SessionTab {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
+    use super::super::tests::Told;
     use super::*;
+    use crate::keeper::tests::Home;
+    use crate::scripts::Script;
     use crate::settings::State;
-    use crate::ui::session::tests::Told;
+    use crate::ui::Open;
     use gpui_kit::TestAppContext;
+    use serde_json::json;
     use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn a_script_is_saved_without_its_values_and_gets_them_back(cx: &mut TestAppContext) {
+        let mut told = Told::new("script-values", cx);
+        let home = Home::new("script-values-keeper");
+        let hub = told.hub.clone();
+        hub.update(told.cx, |hub, _| hub.keeper = Some(home.keeper.clone()));
+        let script = serde_json::from_value::<Script>(json!({
+            "name": "serve", "line": "serve", "does": "", "folder": home.data,
+            "how": { "Program": ["cmd", ["/q", "/k", "echo the key is %ORCHARD_KEY%"]] },
+            "env": [["ORCHARD_KEY", "quince"]],
+        }))
+        .unwrap();
+        let says = |tab: &Entity<SessionTab>, words: &str, cx: &App| {
+            let terminal = tab.read(cx).terminal.as_ref();
+            terminal.is_some_and(|terminal| terminal.read(cx).last_lines(99).contains(words))
+        };
+        let first = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::script(hub.clone(), script.clone(), window, cx))
+        });
+        told.cx
+            .update(|window, cx| first.update(cx, |tab, cx| tab.begin(None, window, cx)));
+        told.until(|cx| cx.update(|_, cx| says(&first, "the key is quince", cx)));
+        let saved = first.read_with(told.cx, |tab, cx| tab.saved_terminal(cx).unwrap());
+        assert!(!serde_json::to_string(&saved).unwrap().contains("quince"));
+        first.update(told.cx, |tab, cx| {
+            let terminal = tab.terminal.clone().unwrap();
+            terminal.update(cx, |terminal, _| terminal.leave_behind());
+        });
+        drop(first);
+        let Open::Back(back) = Open::from(saved) else {
+            panic!("no terminal to come back to");
+        };
+        let tab = told
+            .cx
+            .update(|window, cx| cx.new(|cx| SessionTab::back(hub.clone(), *back, window, cx)));
+        let runs = |cx: &App| tab.read(cx).runs(&script, cx);
+        assert!(told.cx.update(|_, cx| runs(cx)));
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.begin(None, window, cx)));
+        assert!(told.cx.update(|_, cx| runs(cx)));
+        told.until(|cx| tab.read_with(cx, |tab, cx| !tab.is_coming_back(cx)));
+        assert!(told.cx.update(|_, cx| runs(cx)));
+        tab.update(told.cx, |tab, cx| tab.stop(cx));
+        told.until(|cx| tab.read_with(cx, |tab, cx| !tab.is_running(cx)));
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.again(window, cx)));
+        told.until(|cx| cx.update(|_, cx| says(&tab, "the key is quince", cx)));
+        tab.update(told.cx, |tab, cx| tab.stop(cx));
+        told.until(|cx| tab.read_with(cx, |tab, cx| !tab.is_running(cx)));
+        hub.update(told.cx, |hub, _| hub.keeper = None);
+        drop((tab, hub));
+        told.end();
+        home.leave();
+    }
+
+    #[gpui_kit::test]
+    fn a_session_that_may_still_run_is_not_started_again(cx: &mut TestAppContext) {
+        let mut told = Told::new("may-still-run", cx);
+        let home = Home::new("may-still-run-keeper");
+        let held = home.hang();
+        let hub = told.hub.clone();
+        hub.update(told.cx, |hub, _| {
+            hub.keeper = Some(home.keeper.clone());
+            hub.first_words.insert("gate".to_owned(), " oil".to_owned());
+        });
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.resume(window, cx)));
+        assert!(tab.read_with(told.cx, |tab, _| tab.is_proving));
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.direct.failed.is_some()));
+        tab.read_with(told.cx, |tab, cx| {
+            assert!(!tab.is_proving);
+            assert_eq!(tab.direct.failed.as_deref(), Some(Cannot::NoAnswer.told()));
+            assert!(tab.terminal.is_none() && tab.problem.is_none());
+            assert_eq!(tab.composer.read(cx).text(cx), "oil");
+        });
+        drop(held);
+        hub.update(told.cx, |hub, _| hub.index.sessions.clear());
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.resume(window, cx)));
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.problem.is_some()));
+        hub.update(told.cx, |hub, _| hub.keeper = None);
+        drop((tab, hub));
+        told.end();
+        home.leave();
+    }
 
     #[gpui_kit::test]
     fn a_session_comes_back_with_its_unsent_message(cx: &mut TestAppContext) {

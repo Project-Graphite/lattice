@@ -16,7 +16,11 @@ builds the Windows installer in `dist`. Pushing a tag matching the version in `C
 names in `assets/file-icons`; nothing is fetched while Lattice is built or runs.
 
 Set `LATTICE_DATA` to isolate a test run from your settings and tabs, and set `BEACON_HOME` to give
-it its own Beacon engine.
+it its own Beacon engine. The keeper of such a run ends 30 seconds after its Lattice, with its terminals, and never opens
+Lattice again.
+
+On Windows, `lattice.exe --keepers` returns the number of sessions that are still running as its exit code, and
+`lattice.exe --stop-keepers` stops them. The uninstaller uses both.
 
 | Path | What it is |
 |---|---|

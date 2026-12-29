@@ -1151,9 +1151,9 @@ impl Workspace {
             this.open_waiting(cx);
         }
         this.hub.update(cx, |hub, cx| hub.follow_handed(cx));
-        match backs {
-            Some(backs) => this.bring_back(backs, window, cx),
-            None => this.look_behind(window, cx),
+        this.bring_back(backs, window, cx);
+        if this.hub.read(cx).awaits_keeper {
+            this.look_behind(window, cx);
         }
         this
     }

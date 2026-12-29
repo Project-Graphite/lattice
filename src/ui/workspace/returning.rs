@@ -6,8 +6,8 @@ use crate::terminal::{Back, left_behind};
 use crate::ui::session::SessionTab;
 use crate::ui::{Hub, Open};
 use gpui_kit::*;
-use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 const ANSWERS_WITHIN: Duration = Duration::from_secs(1);
 
@@ -30,18 +30,21 @@ fn awaits(hub: &Hub, id: &str) -> bool {
 
 impl Hub {
     pub fn know_behind(&mut self, told: Option<Receiver<Vec<Back>>>) {
-        let backs = match told.map(|told| told.recv_timeout(ANSWERS_WITHIN)) {
-            Some(Err(_)) => {
-                self.awaits_keeper = true;
-                return;
+        let (asked, mut backs) = (Instant::now(), Vec::new());
+        self.awaits_keeper = told.is_some_and(|told| {
+            loop {
+                match told.recv_timeout(ANSWERS_WITHIN.saturating_sub(asked.elapsed())) {
+                    Ok(more) => backs.extend(more),
+                    Err(problem) => break problem == RecvTimeoutError::Timeout,
+                }
             }
-            Some(Ok(backs)) => backs,
-            None => Vec::new(),
-        };
-        let tabs = backs.iter().map(|back| &back.tab);
-        let reached = tabs.flat_map(|tab| [&tab.bridge, &tab.tools]).flatten();
-        let noted = reached.map(|reached| reached.address.as_str());
-        bridge::sweep(&self.paths.data, &noted.collect::<Vec<_>>());
+        });
+        if !self.awaits_keeper {
+            let tabs = backs.iter().map(|back| &back.tab);
+            let reached = tabs.flat_map(|tab| [&tab.bridge, &tab.tools]).flatten();
+            let noted = reached.map(|reached| reached.address.as_str());
+            bridge::sweep(&self.paths.data, &noted.collect::<Vec<_>>());
+        }
         self.behind = backs
             .into_iter()
             .map(|back| (back.id.clone(), back))
@@ -65,22 +68,15 @@ impl Workspace {
         }
     }
 
-    pub(super) fn meet_behind(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Vec<Back>> {
+    pub(super) fn meet_behind(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Back> {
         let hub = self.hub.read(cx);
-        if hub.keeper.is_none() || hub.awaits_keeper {
-            return (!hub.awaits_keeper).then(Vec::new);
-        }
         let backs = hub.behind.values().cloned().collect::<Vec<_>>();
         let numbers = backs.iter().filter_map(|back| back.tab.number);
         number_above(numbers.max().unwrap_or_default());
         for back in backs.iter().filter(|back| back.tab.session.is_some()) {
             self.return_session(back.clone(), window, cx);
         }
-        Some(backs)
+        backs
     }
 
     fn return_session(&self, back: Back, window: &mut Window, cx: &mut Context<Self>) {
@@ -108,12 +104,21 @@ impl Workspace {
         let Some(keeper) = self.hub.read(cx).keeper.clone() else {
             return;
         };
-        let looked = cx.background_spawn(async move { left_behind(&keeper) });
-        cx.spawn_in(window, async move |this, cx| {
-            let backs = looked.await;
-            this.update_in(cx, |this, window, cx| {
+        let met = left_behind(&keeper).into_iter().map(|look| {
+            let looked = cx.background_spawn(async move { look() });
+            cx.spawn_in(window, async move |this, cx| {
+                let backs = looked.await;
+                this.update_in(cx, |this, window, cx| this.bring_back(backs, window, cx))
+                    .ok();
+            })
+        });
+        let met = met.collect::<Vec<_>>();
+        cx.spawn(async move |this, cx| {
+            for met in met {
+                met.await;
+            }
+            this.update(cx, |this, cx| {
                 this.hub.update(cx, |hub, _| hub.awaits_keeper = false);
-                this.bring_back(backs, window, cx);
             })
             .ok();
         })
@@ -163,6 +168,7 @@ mod tests {
     use crate::ui::workspace::View;
     use gpui_kit::TestAppContext;
     use std::prelude::v1::test;
+    use std::sync::mpsc::channel;
 
     const WATCH: &str = r#"{"name":"watch","line":"npm run watch","does":"","folder":"C:/a","how":"Command","env":[]}"#;
 
@@ -286,6 +292,31 @@ mod tests {
         drop((tabs, hub, workspace));
         shut(&mut window);
         home.leave();
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn a_keeper_that_hangs_hides_no_session_of_another(cx: &mut TestAppContext) {
+        let rig = Rig::new("half-known", cx);
+        let (workspace, mut window) = rig.open(State::default(), cx);
+        let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+        let (told, behind) = channel();
+        let left = rig.at("left.sock");
+        std::fs::write(&left, "").unwrap();
+        let back = Back {
+            id: "a".to_owned(),
+            ..Back::default()
+        };
+        told.send(vec![back]).unwrap();
+        hub.update(&mut window, |hub, _| {
+            hub.paths.data = rig.at("");
+            hub.know_behind(Some(behind));
+            assert!(hub.awaits_keeper && hub.behind.contains_key("a") && left.exists());
+            hub.know_behind(None);
+            assert!(hub.behind.is_empty() && !left.exists());
+        });
+        drop((hub, workspace));
+        shut(&mut window);
         rig.remove();
     }
 

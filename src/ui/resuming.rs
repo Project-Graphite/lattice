@@ -6,13 +6,14 @@ use crate::agents::transcript::{self, Entry, STOPPED};
 use crate::agents::{Agent, accounts, launch};
 use crate::files;
 use crate::installing::{self, SignIn};
-use crate::keeper::Program;
+use crate::keeper::{Keeper, Program};
 use crate::live::Activity;
 use crate::settings::Interrupted;
 use crate::terminal::holds;
 use crate::wsl;
 use gpui_kit::*;
 use std::collections::{BTreeMap, VecDeque};
+use std::io;
 use std::time::Duration;
 
 pub const MESSAGE: &str = "Lattice restarted and interrupted your last turn. Commands and helper agents that were running have stopped. First check what is already done: the files, and the results of your last commands. If a step may have succeeded, verify it before trying again. Then continue where you stopped, within my earlier instructions. Ask me before repeating anything you can't verify.";
@@ -144,14 +145,20 @@ impl Hub {
         self.keeper.is_some() || self.state.running.contains_key(session)
     }
 
-    pub fn may_still_run(&self, session: &str, cx: &App) -> Task<Option<Cannot>> {
-        let (keeper, program) = (self.keeper.clone(), self.state.running.get(session));
-        let (session, program) = (session.to_owned(), program.cloned());
+    pub fn may_still_run(&self, id: &str, cx: &App) -> Task<Option<Cannot>> {
+        let (keeper, program) = (self.keeper.clone(), self.state.running.get(id).cloned());
+        let (id, session) = (id.to_owned(), self.session(id).cloned());
+        let home = self.paths.home.clone();
         cx.background_spawn(async move {
-            match keeper.map(|keeper| holds(&keeper, &session)) {
-                Some(Ok(true)) => Some(Cannot::Elsewhere),
-                Some(Err(_)) => Some(Cannot::NoAnswer),
-                _ => program.filter(Program::lives).map(|_| Cannot::NoAnswer),
+            let runs = |keeper: &Keeper| {
+                let session = session.as_ref();
+                Ok(holds(keeper, &id)?
+                    || session.map_or(Ok(false), |session| keeper.runs(session, &home))?)
+            };
+            match keeper.as_ref().map_or(io::Result::Ok(false), runs) {
+                Ok(true) => Some(Cannot::Elsewhere),
+                Ok(false) => program.filter(Program::lives).map(|_| Cannot::NoAnswer),
+                Err(_) => Some(Cannot::NoAnswer),
             }
         })
     }
@@ -500,9 +507,10 @@ mod tests {
         told.end();
     }
 
+    #[cfg(windows)]
     #[gpui_kit::test]
     fn a_session_that_may_still_run_starts_no_second_time(cx: &mut TestAppContext) {
-        let mut told = Told::new("may-still-run", cx);
+        let mut told = Told::new("no-second-time", cx);
         let hub = told.hub.clone();
         let own = Program::of(std::process::id()).unwrap();
         hub.update(told.cx, |hub, _| {

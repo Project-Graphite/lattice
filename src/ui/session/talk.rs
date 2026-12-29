@@ -545,7 +545,7 @@ impl SessionTab {
                 () if goes_on && !self.is_asleep(cx) => Some("Sending resumes the session here"),
                 () => None,
             },
-            is_sending: self.sending || self.direct.is_moving(),
+            is_sending: self.sending || self.is_proving || self.direct.is_moving(),
             can_call: self.can_call(cx),
             on_call: self.is_on_call(),
             can_stop: here && is_working,

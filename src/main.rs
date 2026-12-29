@@ -306,6 +306,16 @@ fn main() {
             }
         });
     }
+    #[cfg(windows)]
+    if [keeper::COUNT, keeper::STOP].map(Some).contains(&first) {
+        std::process::exit(match keeper::look(first == Some(keeper::STOP)) {
+            Ok(count) => count,
+            Err(problem) => {
+                eprintln!("{problem}");
+                -1
+            }
+        });
+    }
     if first == Some("--disconnect-agents") {
         let left = beacon_core::home_dir()
             .ok_or_else(|| format!("{} did not say where your user folder is", system::NAME))

@@ -26,6 +26,9 @@ pub mod ask {
     pub const END: u8 = b'E';
     pub const PING: u8 = b'P';
     pub const GOODBYE: u8 = b'G';
+    pub const RETURN: u8 = b'R';
+    pub const LOAD: u8 = b'F';
+    pub const LOADED: u8 = b'J';
 }
 
 pub mod tell {
@@ -42,6 +45,7 @@ pub mod tell {
     pub const ENDED: u8 = b'e';
     pub const PONG: u8 = b'p';
     pub const DONE: u8 = b'd';
+    pub const WITHHELD: u8 = b'h';
 }
 
 #[derive(Serialize, Deserialize)]
@@ -149,11 +153,21 @@ pub struct Listed {
     pub pid: u32,
     pub ended: Option<Ended>,
     pub note: String,
+    #[serde(default)]
+    pub is_held: bool,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Goodbye {
     pub closes: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Return {
+    pub pid: u32,
+    pub program: Option<PathBuf>,
+    #[serde(default)]
+    pub is_needed: bool,
 }
 
 pub fn put<T: Serialize>(told: &T) -> io::Result<Vec<u8>> {

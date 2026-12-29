@@ -1,3 +1,4 @@
+use crate::agents::SessionRecord;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
@@ -30,7 +31,7 @@ impl Keeper {
         match *self {}
     }
 
-    pub fn is_there(&self) -> bool {
+    pub fn runs(&self, _: &SessionRecord, _: &Path) -> io::Result<bool> {
         match *self {}
     }
 

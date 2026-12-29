@@ -238,8 +238,8 @@ fn name(session: &IUnknown) -> Result<()> {
     let mut pid = 0;
     unsafe { session.get_process_id(&mut pid) }.ok()?;
     let lineage = system::lineage(pid);
-    let own = [Some(std::process::id()), keeper::pid()];
-    if !own.into_iter().flatten().any(|own| is_ours(&lineage, own)) {
+    let mut own = keeper::pids().into_iter().chain([std::process::id()]);
+    if !own.any(|own| is_ours(&lineage, own)) {
         return Ok(());
     }
     let icon = HSTRING::from(format!("{},0", versions::program()?.display()));

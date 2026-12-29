@@ -1,15 +1,15 @@
 use super::pipe::{Pipe, frame};
 use super::start::{HELPER, Place};
 use super::wire::{
-    Attach, Ended, Goodbye, Hello, Listed, Look, MOST_AT_ONCE, MOST_NOTED, PROTOCOL, Screen, Size,
-    Start, Welcome, ask, put, taken, tell,
+    Attach, Ended, Goodbye, Hello, Listed, Look, MOST_AT_ONCE, MOST_NOTED, PROTOCOL, Return,
+    Screen, Size, Start, Welcome, ask, put, taken, tell,
 };
 use crate::mailbox::locked;
 use crate::system;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -17,12 +17,13 @@ pub const ANSWERS_WITHIN: Duration = Duration::from_secs(3);
 const TRIES_AGAIN: Duration = Duration::from_millis(500);
 const LOOKS_AGAIN: Duration = Duration::from_millis(5);
 const GOES_WITHIN: Duration = Duration::from_secs(1);
+const STOPS_WITHIN: Duration = Duration::from_secs(10);
 const MOST_TOLD: usize = 64 << 20;
 
-static PID: AtomicU32 = AtomicU32::new(0);
+static PIDS: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
 
-pub fn pid() -> Option<u32> {
-    Some(PID.load(Ordering::Relaxed)).filter(|pid| *pid != 0)
+pub fn pids() -> BTreeSet<u32> {
+    locked(&PIDS).clone()
 }
 
 pub enum News {
@@ -33,6 +34,7 @@ pub enum News {
     Ended(Ended),
     Silent,
     Answers,
+    Withheld,
     NotStarted,
     Gone,
 }
@@ -40,19 +42,27 @@ pub enum News {
 struct Home {
     pipe: Pipe,
     welcome: Welcome,
+    is_needed: Option<bool>,
 }
 
 struct Inner {
     place: Place,
     start: fn(&Place) -> io::Result<()>,
+    only_looks: bool,
     started: Mutex<Option<Instant>>,
-    home: Mutex<Option<Home>>,
+    homes: Mutex<BTreeMap<u32, Home>>,
+    outlives: AtomicBool,
 }
 
 #[derive(Clone)]
 pub struct Keeper(Arc<Inner>);
 
-fn greet(place: &Place) -> io::Result<Home> {
+fn asked(pipe: &Pipe, kind: u8, body: &[u8], limit: Duration) -> io::Result<Vec<u8>> {
+    pipe.send(kind, body, limit)?;
+    Ok(pipe.receive(Some(limit), MOST_TOLD)?.1)
+}
+
+fn greet(place: &Place) -> io::Result<(Pipe, Welcome)> {
     let known = std::fs::read_to_string(place.file())?;
     let mut lines = known.lines();
     let (Some(name), Some(token)) = (lines.next(), lines.next()) else {
@@ -63,11 +73,9 @@ fn greet(place: &Place) -> io::Result<Home> {
         protocol: PROTOCOL,
         token: token.to_owned(),
     };
-    pipe.send(ask::HELLO, &put(&hello)?, ANSWERS_WITHIN)?;
-    let (_, told) = pipe.receive(Some(ANSWERS_WITHIN), MOST_AT_ONCE)?;
+    let told = asked(&pipe, ask::HELLO, &put(&hello)?, ANSWERS_WITHIN)?;
     let welcome = taken::<Welcome>(&told)?;
-    PID.store(welcome.pid, Ordering::Relaxed);
-    Ok(Home { pipe, welcome })
+    Ok((pipe, welcome))
 }
 
 impl Keeper {
@@ -76,19 +84,36 @@ impl Keeper {
     }
 
     pub fn started_by(data: &Path, start: fn(&Place) -> io::Result<()>) -> Self {
+        Self::with(Place::new(data), start, false)
+    }
+
+    pub fn looking(data: &Path) -> Self {
+        let never = |_: &Place| Err(io::ErrorKind::Unsupported.into());
+        Self::with(Place::new(data), never, true)
+    }
+
+    pub fn with(place: Place, start: fn(&Place) -> io::Result<()>, only_looks: bool) -> Self {
         Self(Arc::new(Inner {
-            place: Place::new(data),
+            place,
             start,
+            only_looks,
             started: Mutex::default(),
-            home: Mutex::default(),
+            homes: Mutex::default(),
+            outlives: AtomicBool::new(false),
         }))
+    }
+
+    fn places(&self) -> Vec<Place> {
+        let mut places = Place::all_held(&self.0.place.data);
+        places.retain(Place::is_ours);
+        places
     }
 
     fn reach(&self) -> io::Result<Pipe> {
         let asked = Instant::now();
         loop {
-            let problem = if self.is_there() {
-                match self.connect() {
+            let problem = if self.0.place.is_held() {
+                match self.connect(&self.0.place) {
                     Ok(pipe) => return Ok(pipe),
                     Err(problem) => problem,
                 }
@@ -107,63 +132,164 @@ impl Keeper {
         }
     }
 
-    fn connect(&self) -> io::Result<Pipe> {
-        let greeted = greet(&self.0.place)?;
-        let is_new = |home: &Home| home.welcome.pid != greeted.welcome.pid;
-        if locked(&self.0.home).as_ref().is_none_or(is_new) {
-            let home = greet(&self.0.place)?;
-            *locked(&self.0.home) = Some(home);
+    fn connect(&self, place: &Place) -> io::Result<Pipe> {
+        let (pipe, welcome) = greet(place)?;
+        if self.0.only_looks {
+            return Ok(pipe);
         }
-        Ok(greeted.pipe)
+        locked(&PIDS).insert(welcome.pid);
+        let mut homes = locked(&self.0.homes);
+        let known = homes.get(&place.level);
+        if known.is_none_or(|home| home.welcome.pid != welcome.pid) {
+            let (pipe, welcome) = greet(place)?;
+            let home = Home {
+                pipe,
+                welcome,
+                is_needed: None,
+            };
+            homes.insert(place.level, home);
+            self.choose(&mut homes);
+        }
+        Ok(pipe)
+    }
+
+    fn choose(&self, homes: &mut BTreeMap<u32, Home>) {
+        let held = self.places();
+        homes.retain(|level, _| held.iter().any(|place| place.level == *level));
+        let outlives = homes.values().all(|home| home.welcome.outlives);
+        let outlives = outlives && !homes.is_empty();
+        self.0.outlives.store(outlives, Ordering::Relaxed);
+        let own = self.0.place.level;
+        let newest = homes.last_key_value().map(|(level, _)| *level);
+        let owner = homes.contains_key(&own).then_some(own).or(newest);
+        homes.retain(|level, home| {
+            let is_needed = Some(*level) == owner;
+            if home.is_needed.replace(is_needed) == Some(is_needed) {
+                return true;
+            }
+            let told = put(&Return {
+                pid: std::process::id(),
+                program: crate::versions::program().ok(),
+                is_needed,
+            });
+            told.is_ok_and(|told| asked(&home.pipe, ask::RETURN, &told, GOES_WITHIN).is_ok())
+        });
+    }
+
+    fn choose_again(&self) {
+        self.choose(&mut locked(&self.0.homes));
     }
 
     pub fn is_there(&self) -> bool {
-        self.0.place.is_held()
+        !self.places().is_empty()
     }
 
     pub fn outlives(&self) -> bool {
-        let home = locked(&self.0.home);
-        home.as_ref().is_some_and(|home| home.welcome.outlives)
+        self.0.outlives.load(Ordering::Relaxed)
+    }
+
+    fn list_at(&self, place: &Place) -> io::Result<Vec<Listed>> {
+        let pipe = self.connect(place)?;
+        taken(&asked(&pipe, ask::LIST, &[], ANSWERS_WITHIN)?)
     }
 
     pub fn list(&self) -> io::Result<Vec<Listed>> {
-        if !self.is_there() {
-            return Ok(Vec::new());
+        let places = self.places().into_iter();
+        let listed = places.map(|place| self.list_at(&place));
+        Ok(listed.collect::<io::Result<Vec<_>>>()?.concat())
+    }
+
+    pub fn looks(&self) -> Vec<impl FnOnce() -> Vec<Listed> + Send + use<>> {
+        let looks = self.places().into_iter().map(|place| {
+            let keeper = self.clone();
+            move || loop {
+                match keeper.list_at(&place) {
+                    Ok(listed) => return listed,
+                    Err(_) if place.is_held() => std::thread::sleep(TRIES_AGAIN),
+                    Err(_) => return Vec::new(),
+                }
+            }
+        });
+        looks.collect()
+    }
+
+    pub fn holds_above(&self, level: u32) -> bool {
+        let holds = |place: &Place| {
+            let listed = self.list_at(place);
+            listed.is_ok_and(|listed| listed.iter().any(|kept| kept.is_held))
+        };
+        self.places()
+            .iter()
+            .any(|place| place.level > level && holds(place))
+    }
+
+    fn place_of(&self, id: &str) -> io::Result<Option<Place>> {
+        let places = self.places();
+        if places.len() < 2 {
+            return Ok(places.into_iter().next());
         }
-        let pipe = self.connect()?;
-        pipe.send(ask::LIST, &[], ANSWERS_WITHIN)?;
-        taken(&pipe.receive(Some(ANSWERS_WITHIN), MOST_TOLD)?.1)
+        let mut problem = None;
+        for place in places {
+            match self.list_at(&place) {
+                Ok(listed) if listed.iter().any(|kept| kept.id == id) => return Ok(Some(place)),
+                Ok(_) => {}
+                Err(silent) => problem = Some(silent),
+            }
+        }
+        problem.map_or(Ok(None), Err)
+    }
+
+    pub fn unreachable(&self) -> Vec<u32> {
+        let places = Place::all_held(&self.0.place.data).into_iter();
+        let others = places.filter(|place| !place.is_ours());
+        others.filter_map(|place| place.pid().ok()).collect()
+    }
+
+    pub fn count(&self) -> usize {
+        let places = Place::all_held(&self.0.place.data).into_iter();
+        let count = |place: Place| {
+            let listed = Some(&place).filter(|place| place.is_ours());
+            match listed.map(|place| self.list_at(place)) {
+                Some(Ok(listed)) => listed.iter().filter(|kept| kept.ended.is_none()).count(),
+                _ => place.pid().map_or(0, programs_of),
+            }
+        };
+        places.map(count).sum()
     }
 
     pub fn goodbye(&self, closes: bool) {
-        if self.is_there() && self.say_goodbye(closes).is_err() && closes {
-            self.end_it().ok();
+        for place in self.places() {
+            if self.say_goodbye(&place, closes).is_err() && closes {
+                place.end().ok();
+            }
         }
     }
 
-    fn say_goodbye(&self, closes: bool) -> io::Result<()> {
-        let home = locked(&self.0.home).take();
+    fn say_goodbye(&self, place: &Place, closes: bool) -> io::Result<()> {
+        let home = locked(&self.0.homes).remove(&place.level);
         let pipe = match home {
             Some(home) => home.pipe,
-            None => greet(&self.0.place)?.pipe,
+            None => greet(place)?.0,
         };
-        pipe.send(ask::GOODBYE, &put(&Goodbye { closes })?, GOES_WITHIN)?;
-        pipe.receive(Some(GOES_WITHIN), MOST_AT_ONCE).map(drop)
+        asked(&pipe, ask::GOODBYE, &put(&Goodbye { closes })?, GOES_WITHIN).map(drop)
     }
 
     pub fn end_it(&self) -> io::Result<()> {
-        let known = std::fs::read_to_string(self.0.place.file())?;
-        let pid = known.lines().nth(2).and_then(|pid| pid.parse().ok());
-        let pid = pid.ok_or(io::ErrorKind::InvalidData)?;
-        let is_keeper = self.is_there()
-            && pid != std::process::id()
-            && system::lineage(pid)
-                .first()
-                .is_some_and(|(_, name)| name.to_lowercase().starts_with("lattice"));
-        if !is_keeper {
-            return Err(io::ErrorKind::NotFound.into());
+        let mut silent = self.places();
+        silent.retain(|place| self.list_at(place).is_err());
+        silent.iter().try_for_each(Place::end)
+    }
+
+    pub fn stop_all(&self) -> io::Result<()> {
+        self.goodbye(true);
+        let asked = Instant::now();
+        while self.is_there() && asked.elapsed() < STOPS_WITHIN {
+            std::thread::sleep(LOOKS_AGAIN);
         }
-        system::end_now(pid)
+        for place in Place::all_held(&self.0.place.data) {
+            place.end()?;
+        }
+        Ok(())
     }
 
     pub fn open(
@@ -194,6 +320,14 @@ impl Keeper {
     }
 }
 
+fn programs_of(keeper: u32) -> usize {
+    let lineages = system::lineages(|name| {
+        !["conhost.exe", "openconsole.exe"].contains(&name.to_lowercase().as_str())
+    });
+    let is_below = |lineage: &&Vec<_>| lineage.get(1).is_some_and(|(pid, _)| *pid == keeper);
+    lineages.iter().filter(is_below).count()
+}
+
 struct Asks {
     queue: VecDeque<(u8, Vec<u8>)>,
     pipe: Option<Arc<Pipe>>,
@@ -202,6 +336,20 @@ struct Asks {
     size: Option<Size>,
     waits_since: Option<Instant>,
     is_silent: bool,
+}
+
+impl Asks {
+    fn put(&mut self, kind: u8, body: Vec<u8>) {
+        self.queue.retain(|(known, _)| *known != kind);
+        self.queue.push_back((kind, body));
+    }
+
+    fn next(&mut self) -> Option<(u8, Vec<u8>)> {
+        match self.queue.front() {
+            Some((ask::END, body)) => Some((ask::END, body.clone())),
+            _ => self.queue.pop_front(),
+        }
+    }
 }
 
 struct Shared {
@@ -227,10 +375,7 @@ impl Line {
     }
 
     fn ask(&self, kind: u8, body: Vec<u8>) {
-        let mut asks = locked(&self.0.asks);
-        asks.queue.retain(|(known, _)| *known != kind);
-        asks.queue.push_back((kind, body));
-        drop(asks);
+        locked(&self.0.asks).put(kind, body);
         self.0.changed.notify_all();
     }
 
@@ -264,13 +409,24 @@ impl Line {
         self.ask(ask::SEEN, Vec::new());
     }
 
+    pub fn load(&self) {
+        self.ask(ask::LOAD, Vec::new());
+    }
+
+    pub fn loaded(&self) {
+        self.ask(ask::LOADED, Vec::new());
+    }
+
     pub fn stop(&self) {
         self.ask(ask::END, Vec::new());
     }
 
     pub fn end(&self) {
-        locked(&self.0.asks).is_closed = true;
-        self.stop();
+        let mut asks = locked(&self.0.asks);
+        asks.is_closed = true;
+        asks.put(ask::END, Vec::new());
+        drop(asks);
+        self.0.changed.notify_all();
     }
 
     pub fn let_go(&self) {
@@ -322,20 +478,21 @@ impl Shared {
                 return;
             }
             if let Some(pipe) = asks.pipe.clone()
-                && let Some((kind, body)) = asks.queue.pop_front()
+                && let Some((kind, body)) = asks.next()
             {
                 if kind == ask::PING {
                     asks.waits_since.get_or_insert_with(Instant::now);
                 }
                 drop(asks);
                 let late = || self.fall_silent();
-                if pipe
-                    .put_slowly(&frame(kind, &body), ANSWERS_WITHIN, late)
-                    .is_err()
-                {
-                    pipe.cut();
-                }
+                let sent = pipe.put_slowly(&frame(kind, &body), ANSWERS_WITHIN, late);
                 asks = locked(&self.asks);
+                if sent.is_err() {
+                    pipe.cut();
+                    asks.pipe.take_if(|known| Arc::ptr_eq(known, &pipe));
+                } else if kind == ask::END {
+                    asks.queue.retain(|(kind, _)| *kind != ask::END);
+                }
                 continue;
             }
             let since = asks.waits_since.filter(|_| !asks.is_silent);
@@ -383,25 +540,36 @@ impl Shared {
             locked(&self.asks).is_closed = true;
             locked(&self.asks).queue.clear();
             self.changed.notify_all();
+            self.keeper.choose_again();
             return (self.hears)(news);
         }
     }
 
     fn attend(&self, start: &mut Option<Start>) -> Lost {
-        let reached = match start {
-            Some(_) => self.keeper.reach(),
-            None => self.keeper.connect(),
+        if start.is_some() {
+            return match self.keeper.reach() {
+                Ok(pipe) => self.exchange_over(pipe, start),
+                Err(_) => Lost::Start,
+            };
+        }
+        let reached = match self.keeper.place_of(&self.id) {
+            Ok(None) => return Lost::Terminal,
+            Ok(Some(place)) => self.keeper.connect(&place),
+            Err(problem) => Err(problem),
         };
-        let pipe = match reached {
-            Ok(pipe) => Arc::new(pipe),
-            Err(_) if start.is_some() => return Lost::Start,
+        match reached {
+            Ok(pipe) => self.exchange_over(pipe, start),
             Err(problem) => {
                 if problem.kind() == io::ErrorKind::TimedOut {
                     self.fall_silent();
                 }
-                return Lost::Connection;
+                Lost::Connection
             }
-        };
+        }
+    }
+
+    fn exchange_over(&self, pipe: Pipe, start: &mut Option<Start>) -> Lost {
+        let pipe = Arc::new(pipe);
         self.exchange(&pipe, start).unwrap_or_else(|_| {
             pipe.cut();
             Lost::Connection
@@ -464,6 +632,7 @@ impl Shared {
                     Some(News::Output(output))
                 }
                 tell::SHOWN => Some(News::Shown),
+                tell::WITHHELD => Some(News::Withheld),
                 tell::SIZE => Some(News::Size(taken(&body)?)),
                 tell::ENDED => Some(News::Ended(taken(&body)?)),
                 _ => None,

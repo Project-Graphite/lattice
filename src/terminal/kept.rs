@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 const NOTE_VERSION: u32 = 1;
 const MOST_NOTED: usize = 60 * 1024;
 const ARRIVES_WITHIN: Duration = Duration::from_secs(3);
+const LOADED_AFTER: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -86,6 +87,7 @@ enum Told {
         ran: Duration,
     },
     Silent(bool),
+    Withheld,
     NotStarted,
     Gone,
 }
@@ -100,13 +102,18 @@ pub(super) struct Keeping {
     is_new: bool,
     has_screen: bool,
     is_silent: bool,
+    is_withheld: bool,
     ended_away: bool,
     is_lost: bool,
+    _loaded: Option<Task<()>>,
     _told: Task<()>,
 }
 
 impl Keeping {
     pub fn write(&self, bytes: &[u8]) {
+        if self.is_withheld {
+            return;
+        }
         if !self.has_screen {
             self.early.borrow_mut().extend(bytes);
         }
@@ -115,6 +122,10 @@ impl Keeping {
 
     pub fn resize(&self, size: WindowSize) {
         self.line.resize(size.into());
+    }
+
+    pub fn is_returning(&self) -> bool {
+        !self.is_new && !self.has_screen
     }
 
     pub fn follow(&mut self, settings: &Settings, ink: &Ink) {
@@ -198,6 +209,7 @@ impl Feeding {
             }),
             News::Silent => self.told.send(Told::Silent(true)),
             News::Answers => self.told.send(Told::Silent(false)),
+            News::Withheld => self.told.send(Told::Withheld),
             News::NotStarted => self.told.send(Told::NotStarted),
             News::Gone => self.told.send(Told::Gone),
         }
@@ -214,30 +226,31 @@ fn found(program: &str) -> String {
     )
 }
 
-pub fn left_behind(keeper: &Keeper) -> Vec<Back> {
-    loop {
-        match keeper.list() {
-            Ok(listed) => {
-                let backs = listed.into_iter().map(|kept| {
-                    let note = note_of(&kept);
-                    Back {
-                        id: kept.id,
-                        launch: note.launch(),
-                        cwd: note.folder.or(note.cwd),
-                        script: note.script,
-                        tab: note.tab,
-                    }
-                });
-                return backs.collect();
-            }
-            Err(_) if keeper.is_there() => std::thread::sleep(Duration::from_secs(1)),
-            Err(_) => return Vec::new(),
+pub fn left_behind(keeper: &Keeper) -> Vec<impl FnOnce() -> Vec<Back> + Send + use<>> {
+    let looks = keeper.looks().into_iter().map(|look| {
+        move || {
+            let backs = look().into_iter().map(|kept| {
+                let note = note_of(&kept);
+                Back {
+                    id: kept.id,
+                    launch: note.launch(),
+                    cwd: note.folder.or(note.cwd),
+                    script: note.script,
+                    tab: note.tab,
+                }
+            });
+            backs.collect::<Vec<_>>()
         }
-    }
+    });
+    looks.collect()
 }
 
 fn note_of(kept: &Listed) -> Note {
     serde_json::from_str(&kept.note).unwrap_or_default()
+}
+
+pub fn is_an_agents(kept: &Listed) -> bool {
+    note_of(kept).tab.agent.is_some()
 }
 
 pub fn holds(keeper: &Keeper, session: &str) -> io::Result<bool> {
@@ -361,8 +374,10 @@ impl Terminal {
                 is_new,
                 has_screen: false,
                 is_silent: false,
+                is_withheld: false,
                 ended_away: false,
                 is_lost: false,
+                _loaded: None,
                 _told: cx.spawn(async move |this, cx| {
                     loop {
                         let all = told.receive().await;
@@ -395,21 +410,38 @@ impl Terminal {
             } => {
                 let returns = !std::mem::replace(&mut kept.has_screen, true) && !kept.is_new;
                 kept.early.take();
+                kept.is_withheld = false;
+                let shown = cx.background_executor().timer(LOADED_AFTER);
+                kept._loaded = Some(cx.spawn(async move |this, cx| {
+                    shown.await;
+                    let loaded = |this: &mut Self, _: &mut Context<Self>| {
+                        if let Some(kept) = &this.kept {
+                            kept.line.loaded();
+                        }
+                    };
+                    this.update(cx, loaded).ok();
+                }));
                 kept.ended_away = returns && code.is_some();
                 self.pid = Some(pid).filter(|pid| *pid != 0);
                 self.began = Instant::now().checked_sub(ran).unwrap_or(self.began);
                 if returns {
                     self.remember(&note);
                 }
+                if returns {
+                    cx.emit(TerminalEvent::Standing);
+                }
                 if let Some(code) = code {
                     self.ended_in_keeper(code, ran, cx);
-                } else if returns {
-                    cx.emit(TerminalEvent::Standing);
                 }
             }
             Told::Ended { code, ran } => self.ended_in_keeper(code, ran, cx),
             Told::Silent(is_silent) => {
                 kept.is_silent = is_silent;
+                cx.emit(TerminalEvent::Standing);
+            }
+            Told::Withheld => {
+                kept.is_withheld = true;
+                kept.early.take();
                 cx.emit(TerminalEvent::Standing);
             }
             Told::NotStarted => {
@@ -511,6 +543,10 @@ impl Terminal {
         kept.line.note(noted.text());
     }
 
+    pub fn script(&self) -> Option<&Script> {
+        self.kept.as_ref()?.noted.script.as_ref()
+    }
+
     pub fn kept_id(&self) -> Option<&str> {
         self.kept.as_ref().map(|kept| kept.id.as_str())
     }
@@ -525,6 +561,16 @@ impl Terminal {
 
     pub fn is_silent(&self) -> bool {
         self.kept.as_ref().is_some_and(|kept| kept.is_silent)
+    }
+
+    pub fn is_withheld(&self) -> bool {
+        self.kept.as_ref().is_some_and(|kept| kept.is_withheld)
+    }
+
+    pub fn load(&self) {
+        if let Some(kept) = &self.kept {
+            kept.line.load();
+        }
     }
 
     pub fn ask_again(&self) {
@@ -602,10 +648,15 @@ mod tests {
             .unwrap()
             .let_go();
         drop(first);
-        let back = left_behind(&home.keeper).remove(0);
+        let back = left_behind(&home.keeper).remove(0)().remove(0);
         assert_eq!(back.id, id);
         let second = cx.update(|cx| Terminal::come_back(&home.keeper, back, &settings, cx));
+        assert!(second.read_with(cx, |second, _| second.is_busy()));
         shows(&second, "early", cx);
+        home.until("its rest", |_| {
+            cx.run_until_parked();
+            !second.read_with(cx, |second, _| second.is_busy())
+        });
         second.read_with(cx, |second, _| {
             assert_eq!(second.pid, pid);
             assert!(second.by_hand && !second.ended_away());
@@ -617,6 +668,52 @@ mod tests {
         second.update(cx, |second, cx| second.stop(cx));
         home.until("the end", |home| home.keeper.list().unwrap().is_empty());
         drop(second);
+        home.leave();
+    }
+
+    #[gpui_kit::test]
+    fn a_withheld_terminal_takes_nothing_until_it_is_loaded(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let home = Home::new("terminal-withheld");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(Default::default(), cx);
+        });
+        home.begins(&typing("one"));
+        home.crashes_while_loading("one", 1);
+        home.crashes_while_loading("one", 2);
+        let settings = Settings::default();
+        let back = left_behind(&home.keeper).remove(0)().remove(0);
+        let terminal = cx.update(|cx| Terminal::come_back(&home.keeper, back, &settings, cx));
+        terminal.read_with(cx, |terminal, _| {
+            terminal.write(b"echo too^soon\r".as_slice());
+        });
+        let started = Instant::now();
+        while !terminal.read_with(cx, |terminal, _| terminal.is_withheld()) {
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        terminal.read_with(cx, |terminal, _| {
+            assert!(!terminal.is_silent() && terminal.last_lines(99).is_empty());
+            terminal.write(b"echo un^seen\r".as_slice());
+            terminal.load();
+        });
+        shows(&terminal, ">", cx);
+        home.until("its input", |_| {
+            cx.run_until_parked();
+            !terminal.read_with(cx, |terminal, _| terminal.is_withheld())
+        });
+        terminal.read_with(cx, |terminal, _| {
+            terminal.write(b"echo se^en\r".as_slice());
+        });
+        shows(&terminal, "seen", cx);
+        terminal.read_with(cx, |terminal, _| {
+            assert!(!terminal.last_lines(99).contains("unseen"));
+            assert!(!terminal.last_lines(99).contains("too^soon"));
+        });
+        terminal.update(cx, |terminal, cx| terminal.stop(cx));
+        drop(terminal);
         home.leave();
     }
 

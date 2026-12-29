@@ -18,6 +18,10 @@ impl Keeping {
         match *self {}
     }
 
+    pub fn is_returning(&self) -> bool {
+        match *self {}
+    }
+
     pub fn follow(&mut self, _: &Settings, _: &Ink) {
         match *self {}
     }
@@ -39,7 +43,7 @@ impl Keeping {
     }
 }
 
-pub fn left_behind(keeper: &Keeper) -> Vec<Back> {
+pub fn left_behind(keeper: &Keeper) -> Vec<fn() -> Vec<Back>> {
     match *keeper {}
 }
 
@@ -86,6 +90,12 @@ impl Terminal {
     pub fn is_silent(&self) -> bool {
         false
     }
+
+    pub fn is_withheld(&self) -> bool {
+        false
+    }
+
+    pub fn load(&self) {}
 
     pub fn ask_again(&self) {}
 

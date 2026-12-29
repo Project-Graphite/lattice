@@ -22,6 +22,7 @@ const PATIENCE: Duration = Duration::from_secs(1);
 const LAST_WORDS: Duration = Duration::from_millis(100);
 const LOOKS_AGAIN: Duration = Duration::from_millis(20);
 const ENDS_WITHIN: Duration = Duration::from_secs(6);
+const MOST_CRASHES: u32 = 2;
 
 pub enum Order {
     Input(Vec<u8>),
@@ -55,6 +56,8 @@ struct State {
     is_over: bool,
     is_seen: bool,
     is_dismissed: bool,
+    is_loading: bool,
+    crashes: u32,
     note: String,
 }
 
@@ -75,6 +78,18 @@ impl State {
             self.place += whole.len() as u64;
             self.push(tell::OUTPUT, &told);
         }
+    }
+
+    fn change(&mut self, size: Size) {
+        self.size = size;
+        self.screen.resize(size);
+        if let Ok(told) = wire::put(&size) {
+            self.push(tell::SIZE, &told);
+        }
+    }
+
+    fn holds(&self) -> bool {
+        self.ended.is_none() || !self.is_seen
     }
 
     fn is_full(&self) -> bool {
@@ -100,6 +115,7 @@ pub struct Kept {
 
 impl Kept {
     pub fn open(start: Start, gone: impl FnOnce(&str) + Send + 'static) -> io::Result<Arc<Self>> {
+        let poller = Arc::new(Poller::new()?);
         let pty = tty::new(
             &Options {
                 shell: Some(Shell::new(start.program, start.args)),
@@ -131,11 +147,13 @@ impl Kept {
                 is_over: false,
                 is_seen: false,
                 is_dismissed: false,
+                is_loading: false,
+                crashes: 0,
                 note: start.note,
             }),
             changed: Condvar::new(),
             orders,
-            poller: Arc::new(Poller::new()?),
+            poller,
             pid: pty.child_watcher().pid().map_or(0, |pid| pid.get()),
             began: Instant::now(),
         });
@@ -143,7 +161,7 @@ impl Kept {
         std::thread::Builder::new()
             .name("terminal".to_owned())
             .spawn(move || {
-                followed.follow(pty, &given, &questions);
+                followed.follow(pty, given, &questions);
                 let is_dismissed = {
                     let mut state = followed.state();
                     state.is_over = true;
@@ -167,6 +185,16 @@ impl Kept {
         }
     }
 
+    pub fn resize(&self, size: Size) {
+        let mut state = self.state();
+        if state.ended.is_none() {
+            return self.order(Order::Size(size));
+        }
+        state.change(size);
+        drop(state);
+        self.changed.notify_all();
+    }
+
     pub fn dismiss(&self) -> bool {
         let mut state = self.state();
         state.is_dismissed = true;
@@ -183,8 +211,23 @@ impl Kept {
     }
 
     pub fn holds(&self) -> bool {
-        let state = self.state();
-        state.ended.is_none() || !state.is_seen
+        self.state().holds()
+    }
+
+    pub fn loaded(&self) {
+        let mut state = self.state();
+        (state.is_loading, state.crashes) = (false, 0);
+    }
+
+    pub fn lattice_left(&self, has_crashed: bool) {
+        let mut state = self.state();
+        if std::mem::take(&mut state.is_loading) && has_crashed {
+            state.crashes += 1;
+        }
+    }
+
+    pub fn is_withheld(&self) -> bool {
+        self.state().crashes >= MOST_CRASHES
     }
 
     pub fn seen(&self) {
@@ -213,6 +256,7 @@ impl Kept {
             pid: self.pid,
             ended: state.ended.clone(),
             note: state.note.clone(),
+            is_held: state.holds(),
         }
     }
 
@@ -220,8 +264,8 @@ impl Kept {
         self.began.elapsed().as_millis() as u64
     }
 
-    fn follow(&self, mut pty: Pty, orders: &Receiver<Order>, questions: &Questions) {
-        let code = self.run(&mut pty, orders, questions).ok().flatten();
+    fn follow(&self, mut pty: Pty, orders: Receiver<Order>, questions: &Questions) {
+        let code = self.run(&mut pty, &orders, questions).ok().flatten();
         let ended = Ended {
             code: code.unwrap_or(1),
             ran_ms: self.ran_ms(),
@@ -230,12 +274,18 @@ impl Kept {
             end_if_it_stays(self.pid);
         }
         let _ = pty.deregister(&self.poller);
-        drop(pty);
+        let closing = std::thread::spawn(move || drop(pty));
         let started = Instant::now();
-        while code.is_none() && is_running(self.pid) && started.elapsed() < ENDS_WITHIN {
+        let closes = || !closing.is_finished() || code.is_none() && is_running(self.pid);
+        while closes() && started.elapsed() < ENDS_WITHIN {
             std::thread::sleep(LOOKS_AGAIN);
         }
         let mut state = self.state();
+        for order in orders.try_iter() {
+            if let Order::Size(size) = order {
+                state.change(size);
+            }
+        }
         if let Ok(told) = wire::put(&ended) {
             state.push(tell::ENDED, &told);
         }
@@ -281,13 +331,7 @@ impl Kept {
                 match order {
                     Order::Input(bytes) => input.push_back(bytes),
                     Order::Size(size) => {
-                        let mut state = self.state();
-                        state.size = size;
-                        state.screen.resize(size);
-                        if let Ok(told) = wire::put(&size) {
-                            state.push(tell::SIZE, &told);
-                        }
-                        drop(state);
+                        self.state().change(size);
                         pty.on_resize(size.into());
                         self.changed.notify_all();
                     }
@@ -369,9 +413,9 @@ impl Kept {
     }
 
     pub fn hand_over(&self, me: u64, pipe: &Pipe) {
-        let told = self.tell_all(me, pipe);
+        let told = self.tell_all(me, pipe).map_err(|problem| problem.kind());
         self.leave(me);
-        if told.is_err() {
+        if let Err(io::ErrorKind::TimedOut | io::ErrorKind::ConnectionAborted) = told {
             pipe.cut();
         }
     }
@@ -391,7 +435,7 @@ impl Kept {
             let mut state = self.state();
             state.let_go();
             let text = state.screen.snapshot();
-            state.reader = Some(me);
+            (state.reader, state.is_loading) = (Some(me), true);
             let ran_ms = self.ran_ms();
             let head = wire::Screen {
                 size: state.size,

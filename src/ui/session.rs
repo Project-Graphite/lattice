@@ -137,6 +137,7 @@ pub struct SessionTab {
     has_number: bool,
     noted: TabNote,
     is_proven: bool,
+    is_proving: bool,
     _proving: Option<Task<()>>,
     _proving_ahead: Option<Task<()>>,
     _held_back: Option<Task<()>>,
@@ -274,6 +275,7 @@ impl SessionTab {
             has_number: false,
             noted: TabNote::default(),
             is_proven: false,
+            is_proving: false,
             _proving: None,
             _proving_ahead: None,
             _held_back: None,
@@ -482,8 +484,10 @@ impl SessionTab {
         this
     }
 
-    pub fn runs(&self, script: &Script) -> bool {
-        self.script.as_ref() == Some(script)
+    pub fn runs(&self, script: &Script, cx: &App) -> bool {
+        self.script.as_ref().is_some_and(|own| {
+            own == script || self.is_coming_back(cx) && *own == script.without_values()
+        })
     }
 
     pub fn again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1089,11 +1093,12 @@ impl SessionTab {
                 }
             }
             #[cfg(windows)]
-            TerminalEvent::Standing if terminal.read(cx).exit_code().is_none() => {
-                self.note_run(window, cx);
+            TerminalEvent::Standing => {
+                self.know_script(terminal, cx);
+                if terminal.read(cx).exit_code().is_none() {
+                    self.note_run(window, cx);
+                }
             }
-            #[cfg(windows)]
-            TerminalEvent::Standing => {}
             #[cfg(windows)]
             TerminalEvent::Missing => self.is_missing(window, cx),
             #[cfg(windows)]
@@ -1728,6 +1733,7 @@ impl SessionTab {
                     Button::new("continue")
                         .xsmall()
                         .map(|button| if elsewhere { button } else { button.primary() })
+                        .loading(self.is_proving)
                         .label(if job.is_some() {
                             "Attach"
                         } else {
@@ -1968,7 +1974,7 @@ impl Render for SessionTab {
                         }),
                 )
             })
-            .children(self.silence(cx))
+            .children(self.trouble(cx))
             .children(self.place_note(cx))
             .child({
                 let is_over = self.lies_over(window, cx);

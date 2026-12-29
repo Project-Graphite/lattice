@@ -28,6 +28,8 @@ use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
 pub use draft::Unsent;
 pub use element::TerminalElement;
+#[cfg(windows)]
+pub use kept::is_an_agents;
 pub use kept::{has_arrived, holds, left_behind};
 pub use noted::{Reached, TabNote};
 pub use question::Question;
@@ -83,7 +85,10 @@ pub struct Back {
 
 pub fn look_behind(keeper: Keeper) -> Receiver<Vec<Back>> {
     let (told, behind) = channel();
-    std::thread::spawn(move || told.send(left_behind(&keeper)));
+    for look in left_behind(&keeper) {
+        let told = told.clone();
+        std::thread::spawn(move || told.send(look()));
+    }
     behind
 }
 
@@ -604,7 +609,11 @@ impl Terminal {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.exit_code.is_none() && self.pid.is_some_and(has_children)
+        self.exit_code.is_none() && (self.is_returning() || self.pid.is_some_and(has_children))
+    }
+
+    pub fn is_returning(&self) -> bool {
+        self.kept.as_ref().is_some_and(kept::Keeping::is_returning)
     }
 
     pub fn follow(&mut self, settings: &Settings, cx: &mut Context<Self>) {
@@ -788,7 +797,7 @@ impl Terminal {
     fn resize(&mut self, size: GridSize) {
         if size != self.size {
             self.size = size;
-            if let Some(kept) = &self.kept {
+            if let Some(kept) = self.kept.as_ref().filter(|_| !self.is_lost()) {
                 return kept.resize(size.window_size());
             }
             self.term.lock().resize(size);

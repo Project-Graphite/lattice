@@ -28,6 +28,7 @@ pub struct Script {
     pub does: String,
     pub folder: PathBuf,
     how: How,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     env: Vec<(String, String)>,
 }
 
@@ -46,6 +47,13 @@ impl Script {
             folder: folder.to_owned(),
             how: How::Command,
             env: Vec::new(),
+        }
+    }
+
+    pub fn without_values(&self) -> Self {
+        Self {
+            env: Vec::new(),
+            ..self.clone()
         }
     }
 

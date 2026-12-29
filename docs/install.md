@@ -126,7 +126,8 @@ then stays there without asking until you choose **Quit**.
 ## Remove
 
 On Windows, uninstall Lattice in **Settings > Apps**. This also disconnects your agents, unless the Beacon app is
-installed and still uses the connection. Your settings stay in `%LOCALAPPDATA%\Lattice` until you delete
+installed and still uses the connection. If Lattice crashed and its terminals are still running, the uninstaller says how
+many and stops them when you go on. Your settings stay in `%LOCALAPPDATA%\Lattice` until you delete
 that folder.
 
 On Linux, run `sh ~/.local/lib/lattice/install.sh --remove`. Your settings stay in
