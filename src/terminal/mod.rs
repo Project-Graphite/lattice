@@ -1586,8 +1586,9 @@ pub mod tests {
             })
         });
         let place = |words: &str, terminal: &Terminal| {
-            let text = terminal.screen_text();
-            let row = text.lines().position(|line| line.starts_with(words));
+            let term = terminal.term.lock();
+            let row = (0..terminal.size.lines as i32)
+                .position(|row| text_of(&term, Line(row), Line(row)).starts_with(words));
             let cell = terminal.size.cell;
             terminal.bounds.origin
                 + point(cell.width * 1.5, cell.height * (row.unwrap() as f32 + 0.5))
@@ -1649,6 +1650,7 @@ pub mod tests {
     #[gpui_kit::test]
     fn a_program_that_takes_the_mouse_keeps_its_right_click(cx: &mut TestAppContext) {
         let terminal = cx.update(|cx| Terminal::replay((60, 10), &Settings::default(), cx));
+        terminal.update(cx, |terminal, _| terminal.exit_code = None);
         let offered = Rc::new(Cell::new(0));
         let heard = offered.clone();
         let _hearing = cx.update(|cx| {
