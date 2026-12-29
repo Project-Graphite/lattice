@@ -10,6 +10,7 @@ use super::controls::{
     PICTURE, Room, page, page_link, page_list, pictured, sections, small_window, tick, ticks,
     tracks,
 };
+use super::kinds::folder_icon;
 use super::motion::fade;
 use super::notes::NotesPanel;
 use super::parts::{HubExt, ask_for_folders, button, quiet};
@@ -932,7 +933,7 @@ impl Preferences {
                             .flex_1()
                             .min_w_0()
                             .gap_2()
-                            .child(icon(IconName::Folder, 13.).text_color(ink(cx).muted))
+                            .child(folder_icon(folder, false).mark(13., Some(ink(cx).muted)))
                             .child(
                                 div()
                                     .flex_1()

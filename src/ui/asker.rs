@@ -3,7 +3,7 @@ use super::handover::hand_over;
 use super::parts::{HubExt, Pressed, after, button, quiet, spawn_then, tip};
 
 use super::list::counted_problems;
-use super::palette::{Act, PaletteEvent};
+use super::palette::{Act, Glyph, PaletteEvent};
 use super::picker::{self, Files, Found, Item, List, MOST_ROWS, NO_FILE, ROW, mention};
 use super::saying::as_a_prompt;
 use super::session::PROMPT;
@@ -458,11 +458,11 @@ impl Asker {
         })
         .chain(choices)
         .map(|choice| Item {
-            glyph: match what {
+            glyph: Glyph::Named(match what {
                 _ if choice.unchecked => IconName::ShieldAlert,
                 What::Model => agent.icon(),
                 What::Permissions => IconName::Shield,
-            },
+            }),
             text: choice.name,
             detail: choice.about,
             unchecked: choice.unchecked,

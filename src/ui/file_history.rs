@@ -1,4 +1,5 @@
 use super::asker::About;
+use super::kinds::file_icon;
 use super::parts::{HubExt, Pressed, after_in, one_line};
 use super::viewer::{Shape, language_of as language};
 use super::{Hub, Open, ago, empty, heading, icon, row, segments, tool};
@@ -523,6 +524,7 @@ impl HistoryTab {
             .border_b_1()
             .border_color(ink.outline)
             .text_size(px(12.))
+            .children(file_icon(&self.path).only_coloured(14.))
             .child(
                 div()
                     .min_w_0()

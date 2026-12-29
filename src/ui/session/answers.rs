@@ -7,6 +7,7 @@ use crate::files;
 use crate::mailbox::locked;
 use crate::theme::{corner, ink};
 use crate::ui::changes::review;
+use crate::ui::kinds::file_icon;
 use crate::ui::motion::Arrivals;
 use crate::ui::parts::{HubExt, Pressed, chevron, plural, small_button, spawn_then};
 use crate::ui::{Open, icon};
@@ -222,7 +223,10 @@ impl SessionTab {
                 .text_color(ink.muted)
                 .cursor_pointer()
                 .hover(|style| style.text_color(ink.text).bg(ink.surface))
-                .child(icon(IconName::FilePen, 14.))
+                .child(match file_icon(&path).only_coloured(14.) {
+                    Some(mark) => mark.into_any_element(),
+                    None => icon(IconName::FilePen, 14.).into_any_element(),
+                })
                 .child(div().min_w_0().truncate().child(name))
                 .child(plus_minus(lines.0, lines.1, ink).flex_shrink_0())
                 .on_click(cx.listener(move |this, _, _, cx| {

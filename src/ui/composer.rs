@@ -3,6 +3,7 @@ use super::drag::Dragged;
 use super::handover::mentioned;
 use super::kinds::file_icon;
 use super::nearby::{Nearby, What as Near, mixed, rules};
+use super::palette::Glyph;
 use super::parts::{HubExt, Pressed, after, tip};
 use super::picker::{self, Files, Found, Item, List, mention, named};
 use super::remarks::Remark;
@@ -212,11 +213,11 @@ fn commands(offers: &Offers, query: &str) -> Vec<Item> {
         .into_iter()
         .take(MOST_COMMANDS)
         .map(|(_, command)| Item {
-            glyph: if command.opens_terminal {
+            glyph: Glyph::Named(if command.opens_terminal {
                 IconName::SquareTerminal
             } else {
                 IconName::Slash
-            },
+            }),
             text: format!("/{}", command.key),
             detail: command.about.lines().next().unwrap_or_default().to_owned(),
             unchecked: false,
@@ -228,11 +229,11 @@ fn commands(offers: &Offers, query: &str) -> Vec<Item> {
 fn offered(of: Listing, agent: Agent, [key, name, about]: [&String; 3]) -> Item {
     let unchecked = of == Listing::Modes && key == "skip";
     Item {
-        glyph: match of {
+        glyph: Glyph::Named(match of {
             Listing::Models => agent.icon(),
             _ if unchecked => IconName::ShieldAlert,
             _ => IconName::Shield,
-        },
+        }),
         text: name.clone(),
         detail: about.clone(),
         unchecked,
@@ -868,7 +869,7 @@ impl Composer {
             )
         });
         let speeds = self.speeds().map(|(key, name)| Item {
-            glyph: IconName::Zap,
+            glyph: IconName::Zap.into(),
             text: name.clone(),
             detail: is_on(self.situation.speed.as_ref() == Some(key)),
             unchecked: false,
@@ -913,8 +914,8 @@ impl Composer {
         let first = || self.offers.models.as_ref()?.first();
         let is_claude = self.situation.agent == Some(Agent::Claude);
         let known = self.running().or_else(|| first().filter(|_| is_claude));
-        let item = |glyph, text: String, detail: String, value: &str| Item {
-            glyph,
+        let item = |glyph: IconName, text: String, detail: String, value: &str| Item {
+            glyph: glyph.into(),
             text,
             detail,
             unchecked: false,
@@ -1334,13 +1335,15 @@ impl Composer {
                 .hover(|style| style.bg(ink.raised).text_color(ink.text))
                 .child(icon(glyph, 14.))
                 .when(in_box, |this| {
-                    this.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .when(is_left_out, |this| this.line_through())
-                            .child(label.clone()),
-                    )
+                    let mark = file_icon(&beside.path).only_coloured(14.);
+                    this.children(mark.map(|mark| mark.dimmed(is_left_out)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .when(is_left_out, |this| this.line_through())
+                                .child(label.clone()),
+                        )
                 })
                 .tooltip(tip(words))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1388,7 +1391,7 @@ impl Composer {
                                     .px_3()
                                     .gap_2()
                                     .text_size(px(13.))
-                                    .child(icon(file_icon(&name), 16.))
+                                    .child(file_icon(&path).mark(16., None))
                                     .child(name),
                             }),
                     )

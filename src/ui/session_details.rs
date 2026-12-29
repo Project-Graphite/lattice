@@ -7,7 +7,6 @@ use crate::agents::documents::{self, Document};
 use crate::agents::work::{Progress, Todo};
 use crate::agents::{Agent, Tally};
 use crate::beacon;
-use crate::files;
 use crate::theme::ink;
 use crate::worktime::{Spent, dollars, length, of_session};
 use beacon_core::progress::{Step, StepKind, StepStatus};
@@ -102,9 +101,10 @@ impl SessionDetails {
                     .cursor_pointer()
                     .hover(|style| style.text_color(ink.text))
                     .child(
-                        icon(file_icon(&files::name(&document.path)), 12.)
+                        div()
+                            .flex_shrink_0()
                             .mt(px(3.))
-                            .text_color(ink.muted),
+                            .child(file_icon(&document.path).mark(12., Some(ink.muted))),
                     )
                     .child(
                         v_flex()

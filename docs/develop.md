@@ -6,11 +6,14 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 .\scripts\notices.ps1
 .\scripts\setup.ps1
+.\scripts\file-icons.ps1
 ```
 
 Run `notices.ps1` after changing dependencies to regenerate the third-party notices. `setup.ps1`
 builds the Windows installer in `dist`. Pushing a tag matching the version in `Cargo.toml` (such as
 `v0.2.0`) builds and publishes a release using the tag message as the release notes.
+`file-icons.ps1 -Version 5.41.0` fetches that version of the Material Icon Theme and rewrites the icons and
+names in `assets/file-icons`; nothing is fetched while Lattice is built or runs.
 
 Set `LATTICE_DATA` to isolate a test run from your settings and tabs, and set `BEACON_HOME` to give
 it its own Beacon engine.

@@ -51,6 +51,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `accent` | `"of_the_theme"` | Accent colour for buttons, links, highlights and your messages: `"of_the_theme"`, `"graphite"`, `"frost"`, `"sage"`, `"steel"`, `"iris"`, `"rose"`, `"clay"` or `"amber"` |
 | `corners` | `"usual"` | Corner style: `"sharp"`, `"usual"` or `"round"` |
 | `icons` | `"lucide"` | Side bar icon set: `"lucide"` or `"material"` (Google Material Symbols) |
+| `file_icons` | `"usual"` | File and folder icons: `"usual"` (one colour) or `"material"` (the coloured icons of the Material Icon Theme for VS Code) |
 | `compact` | `false` | Uses tighter spacing in the side bar, status bar, start page and session list |
 | `layout` | `"automatic"` | How a window is arranged: `"automatic"` follows its shape, `"wide"` keeps panels beside your work, `"tall"` puts them below it |
 | `motion` | `"usual"` | Animations: `"off"`, `"calm"`, `"usual"` or `"lively"`. Disabled when your system requests reduced motion |

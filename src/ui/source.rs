@@ -7,6 +7,7 @@ mod pulls;
 mod writing;
 
 use super::desk::{Desk, DeskEvent};
+use super::kinds::file_icon;
 use super::parts::{
     HubExt, Pressed, chevron, confirm, follow_width, one_line, quiet, spawn_then, spawn_then_in,
     tinted, tip,
@@ -814,6 +815,7 @@ impl SourcePanel {
                             .flex_shrink_0()
                             .font_family(mono(cx)),
                     )
+                    .children(file_icon(Path::new(&file.path)).only_coloured(14.))
                     .child(div().flex_shrink_0().max_w(px(200.)).truncate().child(name))
                     .child(quiet(11.5, folder, cx).flex_1().min_w_0().truncate())
                     .child(

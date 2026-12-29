@@ -1,11 +1,12 @@
 use super::FileTab;
 use crate::snippets;
 use crate::theme::ink;
+use crate::ui::kinds::{file_icon, folder_icon};
 use crate::ui::parts::HubExt;
 use crate::ui::{Open, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::{Sizable, h_flex};
 use gpui_kit::*;
 use std::fs;
@@ -77,31 +78,32 @@ impl FileTab {
                                 let mut menu = menu.max_h(px(420.)).scrollable(true);
                                 for (name, path, is_folder) in beside(&listed) {
                                     let hub = hub.clone();
-                                    let item = PopupMenuItem::new(name)
-                                        .icon(icon(
-                                            if is_folder {
-                                                IconName::Folder
-                                            } else {
-                                                IconName::File
-                                            },
-                                            13.,
-                                        ))
-                                        .checked(path == here)
-                                        .on_click(move |_, _, cx| {
+                                    let icon = if is_folder {
+                                        folder_icon(&path, false)
+                                    } else {
+                                        file_icon(&path)
+                                    };
+                                    let item = icon.menu_item(name).checked(path == here).on_click(
+                                        move |_, _, cx| {
                                             let open = if is_folder {
                                                 Open::Place(path.clone())
                                             } else {
                                                 Open::File(path.clone())
                                             };
                                             hub.open(open, cx);
-                                        });
+                                        },
+                                    );
                                     menu = menu.item(item);
                                 }
                                 menu
                             })
                             .into_any_element();
+                        let picture = file_icon(&self.path)
+                            .only_coloured(13.)
+                            .filter(|_| at == last)
+                            .map(|mark| div().ml_1().child(mark).into_any_element());
                         let mark = (at < last).then(|| mark().into_any_element());
-                        std::iter::once(part).chain(mark)
+                        picture.into_iter().chain([part]).chain(mark)
                     }),
             )
             .children(chain.map(|chain| h_flex().flex_shrink_0().child(mark()).child(chain)))
