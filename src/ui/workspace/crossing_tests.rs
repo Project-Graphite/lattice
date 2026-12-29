@@ -9,6 +9,7 @@ use crate::settings::{self, Autosave, State, TopStrip};
 use gpui_kit::{TestAppContext, VisualTestContext};
 use saved::Spaces;
 use std::prelude::v1::test;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const FIRST_TAB: (f32, f32) = (100., 18.);
