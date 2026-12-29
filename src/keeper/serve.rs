@@ -1,15 +1,16 @@
+use super::outside::Outside;
 use super::pipe::Pipe;
 use super::start::{Place, outlives};
 use super::terminal::{Kept, Order};
 use super::wire::{
-    Attach, Goodbye, Hello, LEVEL, MOST_ASKED, MOST_NOTED, PROTOCOL, Start, Welcome, ask, put,
+    Attach, Goodbye, Hello, MOST_ASKED, MOST_NOTED, PROTOCOL, Return, Start, Welcome, ask, put,
     taken, tell,
 };
 use crate::mailbox::locked;
 use crate::system;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -19,28 +20,74 @@ const PATIENCE: Duration = Duration::from_secs(1);
 const GREETS_WITHIN: Duration = Duration::from_secs(5);
 const ENDS_WITHIN: Duration = Duration::from_secs(8);
 const HELLO_SIZE: usize = 4096;
+const SETTLES: Duration = Duration::from_secs(2);
+const LOOKS_AGAIN: Duration = Duration::from_millis(500);
 
 struct Life {
     connected: HashMap<u64, Arc<Pipe>>,
+    lattice: HashSet<u64>,
+    owner: Option<u64>,
+    pid: Option<u32>,
+    program: Option<PathBuf>,
+    said_goodbye: bool,
     since: Instant,
     closes: bool,
 }
 
-struct Server {
+#[derive(Debug, PartialEq)]
+pub enum Next {
+    Waits(Option<Duration>),
+    BringsBack,
+    Ends,
+}
+
+pub struct Left {
+    pub alone: Duration,
+    pub is_open: bool,
+    pub is_needed: bool,
+    pub holds: bool,
+    pub has_crashed: bool,
+    pub can_bring_back: bool,
+}
+
+pub struct Server {
     terminals: Mutex<HashMap<String, Arc<Kept>>>,
     life: Mutex<Life>,
     changed: Condvar,
     is_closing: AtomicBool,
     next: AtomicU64,
     token: String,
+    level: u32,
+    pub data: PathBuf,
 }
 
 pub fn ends(alone: Duration, waits: Duration, holds: bool, is_test_copy: bool) -> bool {
     alone >= waits && (is_test_copy || !holds)
 }
 
-pub fn run(data: &Path, waits: Duration, is_test_copy: bool) -> io::Result<()> {
-    let place = Place::new(data);
+impl Left {
+    pub fn next(&self, waits: Duration, is_test_copy: bool) -> Next {
+        let is_alone = if self.holds {
+            !self.is_open
+        } else {
+            !self.is_needed
+        };
+        let (then, limit) = if is_alone && ends(waits, waits, self.holds, is_test_copy) {
+            (Next::Ends, waits)
+        } else if is_alone && self.can_bring_back {
+            let settles = if self.has_crashed { SETTLES } else { waits };
+            (Next::BringsBack, waits.min(settles))
+        } else {
+            return Next::Waits(None);
+        };
+        match limit.saturating_sub(self.alone) {
+            Duration::ZERO => then,
+            left => Next::Waits(Some(left)),
+        }
+    }
+}
+
+pub fn run(place: &Place, waits: Duration, outside: Option<&dyn Outside>) -> io::Result<()> {
     let Some(_held) = place.hold()? else {
         return Ok(());
     };
@@ -54,6 +101,11 @@ pub fn run(data: &Path, waits: Duration, is_test_copy: bool) -> io::Result<()> {
         terminals: Mutex::default(),
         life: Mutex::new(Life {
             connected: HashMap::new(),
+            lattice: HashSet::new(),
+            owner: None,
+            pid: None,
+            program: None,
+            said_goodbye: false,
             since: Instant::now(),
             closes: false,
         }),
@@ -61,6 +113,8 @@ pub fn run(data: &Path, waits: Duration, is_test_copy: bool) -> io::Result<()> {
         is_closing: AtomicBool::new(false),
         next: AtomicU64::new(1),
         token: token.to_owned(),
+        level: place.level,
+        data: place.data.clone(),
     });
     let (accepting, known) = (server.clone(), name.clone());
     std::thread::Builder::new()
@@ -72,11 +126,19 @@ pub fn run(data: &Path, waits: Duration, is_test_copy: bool) -> io::Result<()> {
         format!("{name}\n{token}\n{}\n", std::process::id()),
     )?;
     std::fs::rename(written, place.file())?;
-    server.wait_until_unneeded(waits, is_test_copy);
+    server.wait_until_unneeded(waits, outside);
     std::fs::remove_file(place.file()).ok();
     server.end();
     Pipe::connect(&name, PATIENCE).ok();
     Ok(())
+}
+
+fn hand_over(kept: &Arc<Kept>, me: u64, pipe: &Arc<Pipe>) -> io::Result<()> {
+    let (kept, pipe) = (kept.clone(), pipe.clone());
+    std::thread::Builder::new()
+        .name("reader".to_owned())
+        .spawn(move || kept.hand_over(me, &pipe))
+        .map(drop)
 }
 
 impl Server {
@@ -111,7 +173,7 @@ impl Server {
         self.changed.notify_all();
         let welcome = Welcome {
             protocol: hello.protocol.min(PROTOCOL),
-            level: LEVEL,
+            level: self.level,
             pid: std::process::id(),
             outlives: outlives(),
         };
@@ -124,7 +186,10 @@ impl Server {
         }
         let mut life = locked(&self.life);
         life.connected.remove(&me);
-        life.since = Instant::now();
+        life.owner.take_if(|owner| *owner == me);
+        if life.lattice.remove(&me) {
+            life.since = Instant::now();
+        }
         drop(life);
         self.changed.notify_all();
         parted
@@ -139,7 +204,10 @@ impl Server {
         loop {
             let (kind, body) = pipe.receive(None, MOST_ASKED)?;
             if let Some(kept) = attached {
-                self.order(kept, kind, body)?;
+                match kind {
+                    ask::LOAD => hand_over(kept, me, pipe)?,
+                    _ => self.order(kept, kind, body)?,
+                }
                 continue;
             }
             let (kind, told) = match kind {
@@ -156,21 +224,26 @@ impl Server {
                     let id = taken::<Attach>(&body)?.id;
                     let kept = locked(&self.terminals).get(&id).cloned();
                     if let Some(kept) = kept {
-                        *attached = Some(kept.clone());
-                        let pipe = pipe.clone();
-                        std::thread::Builder::new()
-                            .name("reader".to_owned())
-                            .spawn(move || kept.hand_over(me, &pipe))?;
+                        if kept.is_withheld() {
+                            pipe.send(tell::WITHHELD, &[], PATIENCE)?;
+                        } else {
+                            hand_over(&kept, me, pipe)?;
+                        }
+                        *attached = Some(kept);
                         continue;
                     }
                     (tell::UNKNOWN, Vec::new())
                 }
                 ask::GOODBYE => {
                     if taken::<Goodbye>(&body)?.closes {
-                        self.is_closing.store(true, Ordering::SeqCst);
-                        locked(&self.life).closes = true;
-                        self.changed.notify_all();
+                        self.close();
+                    } else {
+                        locked(&self.life).said_goodbye = true;
                     }
+                    (tell::DONE, Vec::new())
+                }
+                ask::RETURN => {
+                    self.meet(me, taken(&body)?);
                     (tell::DONE, Vec::new())
                 }
                 ask::PING => (tell::PONG, Vec::new()),
@@ -178,6 +251,30 @@ impl Server {
             };
             pipe.send(kind, &told, PATIENCE)?;
         }
+    }
+
+    fn meet(&self, me: u64, asked: Return) {
+        let mut life = locked(&self.life);
+        let has_crashed = !life.said_goodbye;
+        let is_new = life.pid.replace(asked.pid) != Some(asked.pid);
+        life.said_goodbye &= !is_new;
+        life.lattice.insert(me);
+        life.owner = asked.program.is_some().then_some(me);
+        life.program = asked.program;
+        life.since = Instant::now();
+        drop(life);
+        self.changed.notify_all();
+        if is_new {
+            for kept in locked(&self.terminals).values() {
+                kept.lattice_left(has_crashed);
+            }
+        }
+    }
+
+    pub fn close(&self) {
+        self.is_closing.store(true, Ordering::SeqCst);
+        locked(&self.life).closes = true;
+        self.changed.notify_all();
     }
 
     fn start(self: &Arc<Self>, start: Start) -> io::Result<()> {
@@ -208,6 +305,7 @@ impl Server {
             }
             ask::CLEAR => kept.clear(body == [1]),
             ask::SEEN => kept.seen(),
+            ask::LOADED => kept.loaded(),
             ask::PING => kept.answer(tell::PONG),
             ask::END => {
                 if kept.dismiss() {
@@ -223,23 +321,50 @@ impl Server {
         locked(&self.terminals).values().any(|kept| kept.holds())
     }
 
-    fn wait_until_unneeded(&self, waits: Duration, is_test_copy: bool) {
+    fn wait_until_unneeded(&self, waits: Duration, outside: Option<&dyn Outside>) {
         let mut life = locked(&self.life);
         while !life.closes {
-            let alone = life.since.elapsed();
-            let is_alone = life.connected.is_empty();
-            if is_alone && ends(alone, waits, self.holds(), is_test_copy) {
-                break;
-            }
-            life = if is_alone && alone < waits {
-                let waited = self.changed.wait_timeout(life, waits - alone);
-                waited.unwrap_or_else(PoisonError::into_inner).0
-            } else {
-                let waited = self.changed.wait(life);
-                waited.unwrap_or_else(PoisonError::into_inner)
+            let left = Left {
+                alone: life.since.elapsed(),
+                is_open: !life.lattice.is_empty(),
+                is_needed: life.owner.is_some(),
+                holds: self.holds(),
+                has_crashed: !life.said_goodbye,
+                can_bring_back: life.program.is_some(),
+            };
+            life = match (left.next(waits, outside.is_none()), outside) {
+                (Next::Ends, _) => break,
+                (Next::BringsBack, Some(outside)) => {
+                    let program = life.program.clone().unwrap_or_default();
+                    drop(life);
+                    self.bring_back(&program, waits, outside);
+                    locked(&self.life)
+                }
+                (Next::Waits(Some(limit)), _) => {
+                    let waited = self.changed.wait_timeout(life, limit);
+                    waited.unwrap_or_else(PoisonError::into_inner).0
+                }
+                _ => {
+                    let waited = self.changed.wait(life);
+                    waited.unwrap_or_else(PoisonError::into_inner)
+                }
             };
         }
         self.is_closing.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_settled(&self) -> bool {
+        let life = locked(&self.life);
+        life.closes || !life.lattice.is_empty() || !self.holds()
+    }
+
+    pub fn settles_within(&self, limit: Duration) -> bool {
+        let started = Instant::now();
+        while !self.is_settled() && started.elapsed() < limit {
+            let left = limit.saturating_sub(started.elapsed()).min(LOOKS_AGAIN);
+            drop(self.changed.wait_timeout(locked(&self.life), left));
+        }
+        self.is_settled()
     }
 
     fn end(&self) {

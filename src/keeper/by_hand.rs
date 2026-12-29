@@ -130,11 +130,12 @@ fn is_in_wsl(distro: &str, id: &str) -> bool {
 
 impl Keeper {
     pub fn runs(&self, session: &SessionRecord, home: &Path) -> io::Result<bool> {
-        let kept = match self.held() {
+        let mut kept = match self.held() {
             Held::Nothing => Vec::new(),
             Held::Terminals(listed) => listed.iter().map(|kept| kept.pid).collect(),
             Held::NoAnswer => return Err(io::ErrorKind::TimedOut.into()),
         };
+        kept.extend(self.unreachable());
         let since = Instant::now();
         let inside = session.cwd.as_deref().and_then(wsl::split);
         if let Some((distro, _)) = inside {
@@ -213,7 +214,10 @@ mod tests {
         let home = Home::new("by-hand");
         for agent in ["codex", "claude"] {
             let copy = home.data.join(format!("{agent}.exe"));
-            fs::hard_link(std::env::current_exe().unwrap(), copy).unwrap();
+            let own = std::env::current_exe().unwrap();
+            fs::hard_link(&own, &copy)
+                .or_else(|_| fs::copy(&own, &copy).map(drop))
+                .unwrap();
         }
         let plum = session(&home, "plum", Agent::Codex);
         let pear = session(&home, "pear", Agent::Codex);

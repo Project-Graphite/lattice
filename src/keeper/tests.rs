@@ -1,10 +1,11 @@
 use super::client::{Keeper, Line, News};
+use super::outside::{Choice, Outside, Question};
 use super::pipe::Pipe;
-use super::serve::{ends, run};
+use super::serve::{ALONE_FOR, Left, Next, ends, run};
 use super::start::Place;
 use super::wire::{
-    Attach, Ended, Goodbye, Hello, Listed, Look, PROTOCOL, Screen, Size, Start, Welcome, ask, put,
-    taken, tell,
+    Attach, Ended, Goodbye, Hello, LEVEL, Listed, Look, MOST_AT_ONCE, PROTOCOL, Return, Screen,
+    Size, Start, Welcome, ask, put, taken, tell,
 };
 use crate::mailbox::locked;
 use crate::screen::resize;
@@ -16,9 +17,9 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Point};
 use alacritty_terminal::vte::ansi::Processor;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::prelude::v1::test;
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,10 +37,56 @@ pub struct Home {
     pub keeper: Keeper,
 }
 
-fn begin(place: &Place, is_test_copy: bool) -> io::Result<()> {
-    let data = place.file().parent().unwrap().to_owned();
-    std::thread::spawn(move || run(&data, SOON, is_test_copy).unwrap());
+#[derive(Default)]
+struct Around {
+    is_ending: AtomicBool,
+    is_open: AtomicBool,
+    started: Mutex<Vec<PathBuf>>,
+    asked: Mutex<Vec<Question>>,
+    choice: Mutex<Option<Choice>>,
+}
+
+impl Outside for Arc<Around> {
+    fn is_ending(&self) -> bool {
+        self.is_ending.load(SeqCst)
+    }
+
+    fn is_open(&self) -> bool {
+        self.is_open.load(SeqCst)
+    }
+
+    fn start(&self, program: &Path) -> io::Result<()> {
+        locked(&self.started).push(program.to_owned());
+        Ok(())
+    }
+
+    fn count(&self) -> usize {
+        3
+    }
+
+    fn stop_all(&self) {}
+
+    fn ask(&self, question: Question, _: &dyn Fn() -> bool) -> Option<Choice> {
+        locked(&self.asked).push(question);
+        locked(&self.choice).take()
+    }
+}
+
+fn begin(place: &Place, outside: Option<Arc<Around>>) -> io::Result<()> {
+    let place = place.clone();
+    std::thread::spawn(move || {
+        let outside = outside.as_ref().map(|outside| outside as &dyn Outside);
+        run(&place, SOON, outside).unwrap();
+    });
     Ok(())
+}
+
+fn begin_quietly(place: &Place) -> io::Result<()> {
+    let quiet = Around {
+        is_ending: true.into(),
+        ..Around::default()
+    };
+    begin(place, Some(quiet.into()))
 }
 
 impl Home {
@@ -47,7 +94,7 @@ impl Home {
         let data = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
         std::fs::remove_dir_all(&data).ok();
         std::fs::create_dir_all(&data).unwrap();
-        let keeper = Keeper::started_by(&data, |place| begin(place, false));
+        let keeper = Keeper::started_by(&data, begin_quietly);
         Self { data, keeper }
     }
 
@@ -83,7 +130,7 @@ impl Home {
     fn greeted(&self, token: Option<&str>) -> io::Result<Pipe> {
         let place = Place::new(&self.data);
         if !place.is_held() {
-            begin(&place, false)?;
+            begin_quietly(&place)?;
         }
         self.until("a keeper", |_| place.file().is_file());
         let known = std::fs::read_to_string(place.file())?;
@@ -97,6 +144,43 @@ impl Home {
         let (kind, _) = pipe.receive(Some(LIMIT), 4096)?;
         assert_eq!(kind, tell::WELCOME);
         Ok(pipe)
+    }
+
+    fn around(&self) -> Arc<Around> {
+        let around = Arc::<Around>::default();
+        let place = Place::new(&self.data);
+        begin(&place, Some(around.clone())).unwrap();
+        self.until("a keeper", |_| place.file().is_file());
+        around
+    }
+
+    fn arrives(&self, pid: u32, program: Option<&str>) -> Pipe {
+        let pipe = self.greeted(None).unwrap();
+        let program = program.map(PathBuf::from);
+        let told = put(&Return { pid, program }).unwrap();
+        pipe.send(ask::RETURN, &told, LIMIT).unwrap();
+        assert_eq!(pipe.receive(Some(LIMIT), 4096).unwrap().0, tell::DONE);
+        pipe
+    }
+
+    pub fn begins(&self, start: &Start) {
+        let pipe = self.greeted(None).unwrap();
+        pipe.send(ask::START, &put(start).unwrap(), LIMIT).unwrap();
+        assert_eq!(pipe.receive(Some(LIMIT), 4096).unwrap().0, tell::STARTED);
+    }
+
+    fn attaches(&self, id: &str) -> (Pipe, u8) {
+        let pipe = self.greeted(None).unwrap();
+        let id = id.to_owned();
+        pipe.send(ask::ATTACH, &put(&Attach { id }).unwrap(), LIMIT)
+            .unwrap();
+        let (kind, _) = pipe.receive(Some(LIMIT), MOST_AT_ONCE).unwrap();
+        (pipe, kind)
+    }
+
+    pub fn crashes_while_loading(&self, id: &str, pid: u32) {
+        let _lattice = self.arrives(pid, Some("lattice"));
+        assert_eq!(self.attaches(id).1, tell::SCREEN);
     }
 }
 
@@ -142,7 +226,7 @@ impl Shown {
             News::Ended(ended) => self.ended = Some(ended),
             News::Gone => self.is_gone = true,
             News::NotStarted => self.is_refused = true,
-            News::Silent | News::Answers => {}
+            News::Silent | News::Answers | News::Withheld => {}
         }
     }
 
@@ -414,13 +498,17 @@ fn only_the_token_opens_a_keeper() {
 #[test]
 fn a_test_copys_keeper_ends_after_its_lattice_even_with_a_terminal() {
     let mut home = Home::new("keeper-test-copy");
-    home.keeper = Keeper::started_by(&home.data, |place| begin(place, true));
+    home.keeper = Keeper::started_by(&home.data, |place| begin(place, None));
     let first = home.open("one", Some(typing("one")));
     first.until("the shell", |shown| shown.shows(">"));
     let pid = first.pid();
     first.line.let_go();
     home.keeper.goodbye(false);
-    home.until("the end", |home| !home.keeper.is_there());
+    let known = Keeper::looking(&home.data);
+    home.until("the end though someone looks", |home| {
+        known.count();
+        !home.keeper.is_there()
+    });
     assert!(!is_running(pid));
     home.leave();
 }
@@ -434,6 +522,187 @@ fn a_keeper_ends_when_nothing_needs_it() {
     assert!(!ends(10 * waits, waits, true, false));
     assert!(ends(waits, waits, true, true));
     assert!(!ends(early, waits, true, true));
+}
+
+#[test]
+fn a_lattice_that_is_gone_comes_back_after_a_crash_and_is_waited_for_after_a_goodbye() {
+    let waits = ALONE_FOR;
+    let left = |alone, has_crashed| Left {
+        alone: Duration::from_secs(alone),
+        is_open: false,
+        is_needed: false,
+        holds: true,
+        has_crashed,
+        can_bring_back: true,
+    };
+    let more = |seconds| Next::Waits(Some(Duration::from_secs(seconds)));
+    assert_eq!(left(0, true).next(waits, false), more(2));
+    assert_eq!(left(2, true).next(waits, false), Next::BringsBack);
+    assert_eq!(left(2, false).next(waits, false), more(28));
+    assert_eq!(left(30, false).next(waits, false), Next::BringsBack);
+    assert_eq!(left(2, true).next(waits, true), more(28));
+    assert_eq!(left(30, true).next(waits, true), Next::Ends);
+    let not_its_own = Left {
+        can_bring_back: false,
+        ..left(90, true)
+    };
+    assert_eq!(not_its_own.next(waits, false), Next::Waits(None));
+    let is_back = Left {
+        is_open: true,
+        ..left(90, true)
+    };
+    assert_eq!(is_back.next(waits, false), Next::Waits(None));
+    let spare = Left {
+        is_open: true,
+        holds: false,
+        ..left(30, false)
+    };
+    assert_eq!(spare.next(waits, false), Next::Ends);
+}
+
+#[test]
+fn a_crashed_lattice_is_started_once_and_then_only_when_asked_to() {
+    let home = Home::new("keeper-brings-back");
+    let around = home.around();
+    let starts = |count: usize| {
+        home.until("a start", |_| locked(&around.started).len() == count);
+    };
+    let first = home.arrives(1, Some("lattice"));
+    home.begins(&typing("one"));
+    drop(first);
+    starts(1);
+    assert_eq!(locked(&around.started)[0], Path::new("lattice"));
+    let second = home.arrives(2, Some("lattice"));
+    std::thread::sleep(3 * SOON);
+    let asked = locked(&around.asked).len();
+    drop(second);
+    home.until("the question", |_| locked(&around.asked).len() > asked);
+    assert_eq!(locked(&around.asked)[asked], Question::Closed(3));
+    assert_eq!(locked(&around.started).len(), 1);
+    *locked(&around.choice) = Some(Choice::Goes);
+    starts(2);
+    *locked(&around.choice) = Some(Choice::Stops);
+    home.until("the end", |home| !home.keeper.is_there());
+    assert_eq!(locked(&around.started).len(), 2);
+    home.leave();
+}
+
+#[test]
+fn a_lattice_that_shows_nothing_of_a_keeper_is_told_apart_from_none() {
+    let home = Home::new("keeper-not-shown");
+    let around = home.around();
+    around.is_open.store(true, SeqCst);
+    let first = home.arrives(1, Some("lattice"));
+    home.begins(&typing("one"));
+    drop(first);
+    home.until("the question", |_| !locked(&around.asked).is_empty());
+    assert_eq!(locked(&around.asked)[..], [Question::NotShown(3)]);
+    std::thread::sleep(4 * SOON);
+    assert_eq!(locked(&around.asked).len(), 1);
+    assert!(locked(&around.started).is_empty());
+    *locked(&around.choice) = Some(Choice::Stops);
+    around.is_open.store(false, SeqCst);
+    home.until("the end", |home| !home.keeper.is_there());
+    home.leave();
+}
+
+#[test]
+fn a_keeper_starts_nothing_while_windows_ends_or_when_another_one_does_it() {
+    for (name, is_ending, program) in [
+        ("keeper-windows-ends", true, Some("lattice")),
+        ("keeper-not-the-owner", false, None),
+    ] {
+        let home = Home::new(name);
+        let around = home.around();
+        around.is_ending.store(is_ending, SeqCst);
+        let first = home.arrives(1, program);
+        home.begins(&typing("one"));
+        drop(first);
+        std::thread::sleep(6 * SOON);
+        assert!(locked(&around.started).is_empty() && locked(&around.asked).is_empty());
+        assert!(home.keeper.is_there());
+        home.leave();
+    }
+}
+
+#[test]
+fn a_screen_two_crashes_happened_on_waits_until_it_is_asked_for() {
+    let home = Home::new("keeper-withholds");
+    home.begins(&typing("one"));
+    home.crashes_while_loading("one", 1);
+    let restarting = home.arrives(2, Some("lattice"));
+    assert_eq!(home.attaches("one").1, tell::SCREEN);
+    let told = put(&Goodbye { closes: false }).unwrap();
+    restarting.send(ask::GOODBYE, &told, LIMIT).unwrap();
+    assert_eq!(restarting.receive(Some(LIMIT), 4096).unwrap().0, tell::DONE);
+    drop(restarting);
+    home.crashes_while_loading("one", 3);
+    let _fourth = home.arrives(4, Some("lattice"));
+    let (pipe, kind) = home.attaches("one");
+    assert_eq!(kind, tell::WITHHELD);
+    pipe.send(ask::LOAD, &[], LIMIT).unwrap();
+    let screen = pipe.receive(Some(LIMIT), MOST_AT_ONCE).unwrap();
+    assert_eq!(screen.0, tell::SCREEN);
+    pipe.send(ask::LOADED, &[], LIMIT).unwrap();
+    pipe.send(ask::PING, &[], LIMIT).unwrap();
+    while pipe.receive(Some(LIMIT), MOST_AT_ONCE).unwrap().0 != tell::PONG {}
+    let _fifth = home.arrives(5, Some("lattice"));
+    assert_eq!(home.attaches("one").1, tell::SCREEN);
+    home.leave();
+}
+
+#[test]
+fn a_keeper_of_another_level_is_used_for_what_it_holds_and_ends_with_it() {
+    let home = Home::new("keeper-levels");
+    let mut newer = Place::new(&home.data);
+    newer.level += 1;
+    begin_quietly(&newer).unwrap();
+    home.until("the newer keeper", |_| newer.file().is_file());
+    let of_newer = Keeper::with(newer.clone(), begin_quietly, false);
+    let old = of_newer.open("old".to_owned(), Some(typing("old")), |_| {});
+    home.until("its terminal", |_| {
+        of_newer.list().is_ok_and(|listed| listed.len() == 1)
+    });
+    old.let_go();
+    drop(of_newer);
+    let kept = home.open("old", None);
+    kept.until("the old terminal", |shown| shown.has_prompt());
+    let fresh = home.open("new", Some(typing("new")));
+    fresh.until("the new terminal", |shown| shown.has_prompt());
+    let known = Keeper::looking(&home.data);
+    assert_eq!((known.count(), home.keeper.list().unwrap().len()), (2, 2));
+    assert!(Place::new(&home.data).is_held() && newer.is_held());
+    let unknown = home.open("none", None);
+    unknown.until("the loss", |shown| shown.is_gone);
+    kept.line.end();
+    home.until("the end of the newer keeper", |_| !newer.is_held());
+    fresh.line.input(b"echo st^ill\r");
+    fresh.until("the other terminal", |shown| shown.shows("still"));
+    known.stop_all().unwrap();
+    assert!(!home.keeper.is_there());
+    home.leave();
+}
+
+#[test]
+fn a_keeper_with_other_rights_is_named_but_never_used() {
+    let home = Home::new("keeper-rights");
+    let places = [true, false].map(|is_elevated| Place::at(&home.data, LEVEL, is_elevated));
+    let other = places.iter().find(|place| !place.is_ours()).unwrap();
+    let _held = other.hold().unwrap().unwrap();
+    std::fs::write(other.file(), "name\ntoken\n7\n").unwrap();
+    assert_eq!(home.keeper.unreachable(), [7]);
+    assert!(!home.keeper.is_there() && home.keeper.list().unwrap().is_empty());
+    home.leave();
+}
+
+#[test]
+fn the_question_says_how_many_sessions_are_still_running() {
+    let (title, text, buttons) = Question::Closed(3).words();
+    assert_eq!(title, "Lattice closed.");
+    assert_eq!(text, "3 sessions are still running.");
+    assert_eq!(buttons, ["Open Lattice", "Stop sessions"]);
+    assert_eq!(Question::Closed(1).words().1, "1 session is still running.");
+    assert_eq!(Question::NotShown(1).words().2[0], "Keep running");
 }
 
 #[test]
@@ -464,6 +733,9 @@ fn the_first_protocols_messages_are_read_for_ever() {
         "pid":7,"ran_ms":5,"ended":{"code":3,"ran_ms":4},"note":"","length":2,"later":1}"#;
     let ended = Ended { code: 3, ran_ms: 4 };
     assert_eq!(taken::<Screen>(screen).unwrap().ended, Some(ended));
+    let back = taken::<Return>(br#"{"pid":7,"program":"C:\\\\a.exe","later":1}"#).unwrap();
+    assert_eq!(back.program, Some(PathBuf::from(r"C:\a.exe")));
+    assert_eq!(taken::<Return>(br#"{"pid":7}"#).unwrap().program, None);
     let listed = br#"[{"id":"a","pid":7,"ended":null,"note":"{}","later":1}]"#;
     assert_eq!(taken::<Vec<Listed>>(listed).unwrap()[0].id, "a");
     assert_eq!(taken::<Attach>(br#"{"id":"a","later":1}"#).unwrap().id, "a");

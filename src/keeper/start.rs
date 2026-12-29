@@ -1,5 +1,7 @@
 use super::wire::LEVEL;
+use crate::files;
 use crate::system::{self, wide};
+use std::cmp::Reverse;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -20,11 +22,13 @@ use windows_sys::Win32::System::Threading::{
 
 pub const HELPER: &str = "--start-keeper";
 pub const KEEPER: &str = "--keeper";
+const ELEVATED: &str = ".admin";
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Place {
-    data: PathBuf,
-    level: String,
+    pub data: PathBuf,
+    pub level: u32,
+    is_elevated: bool,
 }
 
 fn is_elevated() -> bool {
@@ -48,18 +52,68 @@ fn is_elevated() -> bool {
 
 impl Place {
     pub fn new(data: &Path) -> Self {
+        Self::at(data, LEVEL, is_elevated())
+    }
+
+    pub fn at(data: &Path, level: u32, is_elevated: bool) -> Self {
         Self {
             data: data.components().collect(),
-            level: if is_elevated() {
-                format!("{LEVEL}.admin")
-            } else {
-                LEVEL.to_string()
-            },
+            level,
+            is_elevated,
         }
     }
 
+    pub fn all_held(data: &Path) -> Vec<Self> {
+        let known = files::entries(data).filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let mark = name.strip_prefix("keeper.")?;
+            let level = mark.strip_suffix(ELEVATED).unwrap_or(mark);
+            let is_elevated = level != mark;
+            Some(Self::at(data, level.parse().ok()?, is_elevated))
+        });
+        let mut places = known.collect::<Vec<_>>();
+        places.sort_by_key(|place| Reverse(place.level));
+        let own = Self::new(data);
+        places.retain(|place| *place != own);
+        places.insert(0, own);
+        places.retain(Self::is_held);
+        places
+    }
+
+    pub fn is_ours(&self) -> bool {
+        self.is_elevated == is_elevated()
+    }
+
+    fn mark(&self) -> String {
+        format!(
+            "{}{}",
+            self.level,
+            if self.is_elevated { ELEVATED } else { "" }
+        )
+    }
+
     pub fn file(&self) -> PathBuf {
-        self.data.join(format!("keeper.{}", self.level))
+        self.data.join(format!("keeper.{}", self.mark()))
+    }
+
+    pub fn pid(&self) -> io::Result<u32> {
+        let known = std::fs::read_to_string(self.file())?;
+        let pid = known.lines().nth(2).and_then(|pid| pid.parse().ok());
+        pid.ok_or(io::ErrorKind::InvalidData.into())
+    }
+
+    pub fn end(&self) -> io::Result<()> {
+        let pid = self.pid()?;
+        let is_keeper = self.is_held()
+            && pid != std::process::id()
+            && system::lineage(pid)
+                .first()
+                .is_some_and(|(_, name)| name.to_lowercase().starts_with("lattice"));
+        if !is_keeper {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        system::end_now(pid)?;
+        std::fs::remove_file(self.file())
     }
 
     pub fn lock(&self) -> String {
@@ -68,7 +122,7 @@ impl Place {
         let mark = hash[..12].iter().map(|byte| format!("{byte:02x}"));
         format!(
             "Local\\Project-Graphite.Lattice.keeper.{}.{}",
-            self.level,
+            self.mark(),
             mark.collect::<String>()
         )
     }
@@ -103,9 +157,12 @@ impl Place {
             program.display(),
             self.data.display()
         );
-        let apart = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-        create(&line, apart | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| create(&line, apart))
+        create_apart(&line, DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
     }
+}
+
+pub fn create_apart(line: &str, flags: u32) -> io::Result<()> {
+    create(line, flags | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| create(line, flags))
 }
 
 fn create(line: &str, flags: u32) -> io::Result<()> {

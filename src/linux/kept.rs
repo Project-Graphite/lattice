@@ -80,6 +80,12 @@ impl Terminal {
         false
     }
 
+    pub fn is_withheld(&self) -> bool {
+        false
+    }
+
+    pub fn load(&self) {}
+
     pub fn ask_again(&self) {}
 
     pub fn ask_to_stop(&self) {}

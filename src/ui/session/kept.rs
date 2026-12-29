@@ -1,6 +1,4 @@
-#[cfg(windows)]
-use super::SessionEvent;
-use super::SessionTab;
+use super::{SessionEvent, SessionTab};
 #[cfg(windows)]
 use crate::agents::launch;
 use crate::keeper::Keeper;
@@ -59,7 +57,11 @@ impl SessionTab {
             return;
         };
         let asked = self.hub.read(cx).may_still_run(&id, cx);
+        self.is_proving = true;
+        cx.notify();
         self._proving = Some(after_in(asked, window, cx, move |this, why, window, cx| {
+            this.is_proving = false;
+            cx.notify();
             let Some(why) = why else {
                 return this.proven(window, cx, then);
             };
@@ -73,8 +75,7 @@ impl SessionTab {
             this.put_in_box(words.into_iter().collect(), window, cx);
             this.direct.failed = Some(why.told().to_owned());
             this.reading = true;
-            cx.emit(super::SessionEvent::Changed);
-            cx.notify();
+            cx.emit(SessionEvent::Changed);
         }));
     }
 
@@ -173,11 +174,20 @@ impl SessionTab {
         }
     }
 
-    pub(super) fn silence(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn trouble(&self, cx: &mut Context<Self>) -> Option<Div> {
         let terminal = self.terminal.clone()?;
-        if !terminal.read(cx).is_silent() {
+        let known = terminal.read(cx);
+        let (told, label, again): (_, _, fn(&Terminal)) = if known.is_silent() {
+            ("No response", "Try again", Terminal::ask_again)
+        } else if known.is_withheld() {
+            (
+                "Lattice closed twice while loading this terminal",
+                "Load anyway",
+                Terminal::load,
+            )
+        } else {
             return None;
-        }
+        };
         let ink = ink(cx);
         Some(
             h_flex()
@@ -188,31 +198,29 @@ impl SessionTab {
                 .bg(ink.raised)
                 .text_size(px(12.5))
                 .child(crate::ui::icon(IconName::TriangleAlert, 13.).text_color(ink.danger))
-                .child(
-                    div()
-                        .flex_1()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("No response"),
-                )
+                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(told))
                 .child(
                     Button::new("try-again")
                         .small()
-                        .label("Try again")
-                        .on_click(move |_, _, cx| terminal.read(cx).ask_again()),
+                        .label(label)
+                        .on_click(move |_, _, cx| again(terminal.read(cx))),
                 )
                 .child(
                     Button::new("stop-session")
                         .small()
                         .label("Stop session")
-                        .on_click(cx.listener(|this, _, _, cx| this.stop_silent(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.stop_troubled(cx))),
                 ),
         )
     }
 
-    fn stop_silent(&mut self, cx: &mut Context<Self>) {
+    fn stop_troubled(&mut self, cx: &mut Context<Self>) {
         let Some(terminal) = &self.terminal else {
             return;
         };
+        if !terminal.read(cx).is_silent() {
+            return cx.emit(SessionEvent::Finished);
+        }
         terminal.update(cx, |terminal, _| terminal.ask_to_stop());
         let waited = cx.background_executor().timer(STOPS_WITHIN);
         after(waited, cx, |this, (), cx| {
@@ -338,8 +346,10 @@ mod tests {
         told.show(&tab);
         told.cx
             .update(|window, cx| tab.update(cx, |tab, cx| tab.resume(window, cx)));
+        assert!(tab.read_with(told.cx, |tab, _| tab.is_proving));
         told.until(|cx| tab.read_with(cx, |tab, _| tab.direct.failed.is_some()));
         tab.read_with(told.cx, |tab, cx| {
+            assert!(!tab.is_proving);
             assert_eq!(tab.direct.failed.as_deref(), Some(Cannot::NoAnswer.told()));
             assert!(tab.terminal.is_none() && tab.problem.is_none());
             assert_eq!(tab.composer.read(cx).text(cx), "oil");

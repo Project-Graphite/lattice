@@ -97,6 +97,17 @@ Lattice and the keeper talk over a named pipe that only your Windows account can
 start of the keeper. If the keeper can't start, a new terminal runs in Lattice itself and ends with it. If it stops
 answering, the terminal says **No response** and offers **Try again** and **Stop session**.
 
+If Lattice crashes while the keeper holds terminals, the keeper opens it again after two seconds. After a restart it
+waits 30 seconds for Lattice first. It does this at most once in ten minutes, and never while Windows shuts down. If
+Lattice doesn't stay open, the keeper says how many sessions are still running and offers **Open Lattice** and
+**Stop sessions**. A terminal that was loading in two crashes isn't loaded a third time by itself: its tab offers
+**Load anyway** and **Stop session**. If a Lattice is open that can't show the terminals, such as an older version, the
+keeper says so and offers **Keep running** and **Stop sessions**.
+
+After an update, the keeper of the version before goes on with its terminals until the last one ends. New terminals run in
+the new version's keeper if it speaks another version of their messages, and in the same keeper if not. A keeper that
+Lattice started as administrator is only reached by a Lattice that runs as administrator.
+
 Agents that Lattice starts run in Lattice itself. An agent whose command you type runs in your shell and goes on with it.
 Before Lattice resumes a session, it checks that no program still has it open: the agents running on the PC and in WSL,
 their commands, and the session files they use. If one does, or if the keeper doesn't answer, the session isn't opened a

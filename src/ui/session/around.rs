@@ -165,6 +165,7 @@ impl SessionTab {
                 .on_click(dispatches(SetUp(agent))),
             None => Button::new("pick-up")
                 .label("Resume")
+                .loading(self.is_proving)
                 .on_click(cx.listener(|this, _, window, cx| this.pick_up(false, window, cx))),
         };
         self.bar("cut", IconName::CirclePause, ink(cx).muted, words)

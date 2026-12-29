@@ -22,6 +22,7 @@ const PATIENCE: Duration = Duration::from_secs(1);
 const LAST_WORDS: Duration = Duration::from_millis(100);
 const LOOKS_AGAIN: Duration = Duration::from_millis(20);
 const ENDS_WITHIN: Duration = Duration::from_secs(6);
+const MOST_CRASHES: u32 = 2;
 
 pub enum Order {
     Input(Vec<u8>),
@@ -55,6 +56,8 @@ struct State {
     is_over: bool,
     is_seen: bool,
     is_dismissed: bool,
+    is_loading: bool,
+    crashes: u32,
     note: String,
 }
 
@@ -140,6 +143,8 @@ impl Kept {
                 is_over: false,
                 is_seen: false,
                 is_dismissed: false,
+                is_loading: false,
+                crashes: 0,
                 note: start.note,
             }),
             changed: Condvar::new(),
@@ -204,6 +209,22 @@ impl Kept {
     pub fn holds(&self) -> bool {
         let state = self.state();
         state.ended.is_none() || !state.is_seen
+    }
+
+    pub fn loaded(&self) {
+        let mut state = self.state();
+        (state.is_loading, state.crashes) = (false, 0);
+    }
+
+    pub fn lattice_left(&self, has_crashed: bool) {
+        let mut state = self.state();
+        if std::mem::take(&mut state.is_loading) && has_crashed {
+            state.crashes += 1;
+        }
+    }
+
+    pub fn is_withheld(&self) -> bool {
+        self.state().crashes >= MOST_CRASHES
     }
 
     pub fn seen(&self) {
@@ -410,7 +431,7 @@ impl Kept {
             let mut state = self.state();
             state.let_go();
             let text = state.screen.snapshot();
-            state.reader = Some(me);
+            (state.reader, state.is_loading) = (Some(me), true);
             let ran_ms = self.ran_ms();
             let head = wire::Screen {
                 size: state.size,

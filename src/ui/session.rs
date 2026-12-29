@@ -133,6 +133,7 @@ pub struct SessionTab {
     script: Option<Script>,
     returns: Option<String>,
     is_proven: bool,
+    is_proving: bool,
     _proving: Option<Task<()>>,
     _released: Option<Subscription>,
     known: HashSet<String>,
@@ -265,6 +266,7 @@ impl SessionTab {
             script: None,
             returns: None,
             is_proven: false,
+            is_proving: false,
             _proving: None,
             _released: None,
             known: HashSet::new(),
@@ -1684,6 +1686,7 @@ impl SessionTab {
                     Button::new("continue")
                         .xsmall()
                         .map(|button| if elsewhere { button } else { button.primary() })
+                        .loading(self.is_proving)
                         .label(if job.is_some() {
                             "Attach"
                         } else {
@@ -1924,7 +1927,7 @@ impl Render for SessionTab {
                         }),
                 )
             })
-            .children(self.silence(cx))
+            .children(self.trouble(cx))
             .children(self.place_note(cx))
             .child({
                 let is_over = self.lies_over(window, cx);
