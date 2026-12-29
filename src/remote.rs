@@ -150,6 +150,11 @@ impl Remote {
         self.0.changed.notify_all();
     }
 
+    pub fn let_go_of_gone(&self) {
+        let _latest = locked(&self.0.latest);
+        self.0.changed.notify_all();
+    }
+
     pub fn publish(&self, snapshot: &Value) {
         let line: Arc<str> = format!("{}\n", json!({"ok": true, "snapshot": snapshot})).into();
         let mut latest = locked(&self.0.latest);
@@ -193,6 +198,8 @@ impl Shared {
             if let Some(at) = watching.iter().position(|one| *one == program) {
                 watching.remove(at);
             }
+            drop(watching);
+            let _ = self.ask(Ask::Look);
             return left;
         }
         let held = Arc::default();
@@ -219,7 +226,9 @@ impl Shared {
         self.ask(Ask::Look).map_err(io::Error::other)?;
         let mut seen = 0;
         loop {
-            let is_over = || self.closed.load(Ordering::SeqCst) || self.refuses(program);
+            let is_over = || {
+                self.closed.load(Ordering::SeqCst) || self.refuses(program) || pipe::is_gone(pipe)
+            };
             let line = {
                 let latest = self
                     .changed
@@ -257,6 +266,11 @@ fn caller(pipe: &Pipe) -> String {
     pipe::peer(pipe)
         .map(|client| speaks_for(&system::lineage(client)))
         .unwrap_or_default()
+}
+
+pub fn running() -> Vec<&'static str> {
+    let is_open = |id: &&str| !system::lineages(|name| stem(name) == *id).is_empty();
+    CONNECTED.into_iter().filter(is_open).collect()
 }
 
 fn speaks_for(lineage: &[(u32, String)]) -> String {
@@ -430,6 +444,24 @@ mod tests {
         remote.publish(&json!(1));
         remote.publish(&json!(2));
         assert_eq!(line(&mut pipe)["snapshot"], 2);
+    }
+
+    #[test]
+    fn a_watcher_that_leaves_is_let_go_and_told_of() {
+        let home = Home::new("leaves");
+        let (remote, asks) = Remote::start(&home.0, Vec::new()).unwrap();
+        let mut pipe = home.connect(None, &json!({"op": "subscribe"}));
+        next(&asks).1.send(Ok(())).unwrap();
+        remote.publish(&json!(1));
+        assert_eq!(line(&mut pipe)["snapshot"], 1);
+        remote.let_go_of_gone();
+        remote.publish(&json!(2));
+        assert_eq!(line(&mut pipe)["snapshot"], 2);
+        assert!(remote.watched());
+        drop(pipe);
+        remote.let_go_of_gone();
+        assert_eq!(next(&asks).0, Ask::Look);
+        assert!(!remote.watched());
     }
 
     #[test]

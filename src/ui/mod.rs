@@ -678,6 +678,7 @@ impl Hub {
         let open = match ask {
             Ask::Look => {
                 self.publish(cx);
+                cx.notify();
                 return Ok(());
             }
             Ask::Say { id, text, held } => {

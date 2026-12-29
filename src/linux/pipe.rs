@@ -51,6 +51,12 @@ pub fn finish(pipe: &Pipe) -> io::Result<()> {
     pipe.shutdown(Shutdown::Write)
 }
 
+pub fn is_gone(pipe: &Pipe) -> bool {
+    let mut next = 0u8;
+    let flags = libc::MSG_PEEK | libc::MSG_DONTWAIT;
+    unsafe { libc::recv(pipe.as_raw_fd(), (&raw mut next).cast(), 1, flags) == 0 }
+}
+
 pub fn peer(pipe: &Pipe) -> io::Result<u32> {
     let mut peer = libc::ucred {
         pid: 0,

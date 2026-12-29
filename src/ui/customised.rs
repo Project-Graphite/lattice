@@ -94,6 +94,12 @@ impl Hub {
         self.remote.as_ref().map(|remote| remote.watched_by(id))
     }
 
+    pub fn let_go_of_gone(&self) {
+        if let Some(remote) = &self.remote {
+            remote.let_go_of_gone();
+        }
+    }
+
     pub fn mods_folder(&self) -> PathBuf {
         self.paths.data.join("mods")
     }

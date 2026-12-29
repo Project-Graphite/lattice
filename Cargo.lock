@@ -4803,6 +4803,7 @@ dependencies = [
  "lsp-types",
  "merman",
  "oo7",
+ "polling",
  "regex",
  "roxmltree",
  "rusqlite",

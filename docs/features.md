@@ -155,7 +155,7 @@ Mods add panels, commands, notifications, pages and looks. Add them from a list 
 These are built in and off by default:
 
 - **Strata and notes.** Open [Strata](https://strata.project-graphite.com) in a tab, or search and edit its notes, pages and to-dos beside your work.
-- **Slate.** See your sessions, usage and limits on a tablet with [Slate](https://github.com/Project-Graphite/slate), and open, continue or start sessions from it.
+- **Slate.** See your sessions, usage and limits on a tablet with [Slate](https://github.com/Project-Graphite/slate), and open, continue or start sessions from it. Turn on the **Lattice** mod in Slate and put one of its widgets on the tablet.
 - **Duet.** Start, continue, message or interrupt sessions from your phone with [Duet](https://github.com/Project-Graphite/duet). Turn on the **Agents** mod in Duet as well.
 - **Discord.** Show on your profile that you use Lattice and which agents are working. You choose the details. Folder, branch and session title are off by default.
 

@@ -1,4 +1,6 @@
 mod draft;
+#[cfg(windows)]
+mod early;
 mod element;
 mod find;
 pub use find::{Find, NextCommand, PreviousCommand};
@@ -300,8 +302,6 @@ impl Terminal {
                 cwd.display()
             )));
         }
-        let listener = listener();
-        let term = screen(listener.clone(), settings);
         let mut env = launch.env.clone();
         env.extend(
             [
@@ -323,10 +323,23 @@ impl Terminal {
             FIRST_SIZE.window_size(),
             0,
         )?;
+        Self::attach(pty, launch, settings, cx)
+    }
+
+    fn attach(
+        pty: tty::Pty,
+        launch: Launch,
+        settings: &Settings,
+        cx: &mut App,
+    ) -> std::io::Result<Entity<Self>> {
+        let listener = listener();
+        let term = screen(listener.clone(), settings);
         #[cfg(windows)]
         let pid = pty.child_watcher().pid().map(|pid| pid.get());
         #[cfg(unix)]
         let pid = Some(pty.child().id());
+        #[cfg(windows)]
+        let pty = early::Early(pty);
         let event_loop = EventLoop::new(term.clone(), listener.clone(), pty, true, false)?;
         let sender = event_loop.channel();
         event_loop.spawn();
@@ -1266,6 +1279,63 @@ pub mod tests {
             );
         });
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[gpui_kit::test]
+    fn a_program_that_ends_before_it_is_followed_reports_it_too(cx: &mut TestAppContext) {
+        use alacritty_terminal::tty::{EventedReadWrite, PTY_CHILD_EVENT_TOKEN};
+        use polling::{Event, Events, PollMode, Poller};
+        use std::{cell::Cell, io::Write, rc::Rc};
+
+        cx.executor().allow_parking();
+        let launch = command(&["/c", "echo last words& set /p go=& exit 3"], None);
+        let options = Options {
+            shell: Some(Shell::new(launch.program.clone(), launch.args.clone())),
+            escape_args: true,
+            ..Options::default()
+        };
+        let mut pty = tty::new(&options, FIRST_SIZE.window_size(), 0).unwrap();
+        let before = Arc::new(Poller::new().unwrap());
+        unsafe { pty.register(&before, Event::readable(0), PollMode::Level) }.unwrap();
+        pty.writer().write_all(b"\r").unwrap();
+        let mut events = Events::new();
+        while events
+            .iter()
+            .all(|event| event.key != PTY_CHILD_EVENT_TOKEN)
+        {
+            events.clear();
+            let heard = before.wait(&mut events, Some(Duration::from_secs(20)));
+            assert_ne!(heard.unwrap(), 0, "the program did not end");
+        }
+        events.clear();
+        let ended = Instant::now();
+        while events.is_empty() {
+            assert!(ended.elapsed() < Duration::from_secs(20), "nothing came");
+            let readable = pty.reregister(&before, Event::readable(0), PollMode::Level);
+            readable.unwrap();
+            let heard = before.wait(&mut events, Some(Duration::from_millis(20)));
+            heard.unwrap();
+        }
+        pty.deregister(&before).unwrap();
+        let terminal = cx
+            .update(|cx| Terminal::attach(pty, launch, &Settings::default(), cx))
+            .unwrap();
+        let exits = Rc::new(Cell::new(0));
+        let counted = exits.clone();
+        let _counting = cx.update(|cx| {
+            cx.subscribe(&terminal, move |_, event, _| {
+                if matches!(event, TerminalEvent::Exited) {
+                    counted.set(counted.get() + 1);
+                }
+            })
+        });
+        wait_for(&terminal, cx, |terminal| terminal.exit_code() == Some(3));
+        cx.run_until_parked();
+        assert_eq!(exits.get(), 1);
+        terminal.read_with(cx, |terminal, _| {
+            assert!(terminal.screen_text().contains("last words"));
+        });
     }
 
     #[gpui_kit::test]

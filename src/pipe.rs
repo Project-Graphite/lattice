@@ -16,7 +16,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_UNLIMITED_INSTANCES,
+    PIPE_UNLIMITED_INSTANCES, PeekNamedPipe,
 };
 use windows_sys::w;
 
@@ -64,6 +64,19 @@ pub fn of_discord() -> Vec<String> {
 
 pub fn finish(pipe: &Pipe) -> io::Result<()> {
     pipe.sync_all()
+}
+
+pub fn is_gone(pipe: &Pipe) -> bool {
+    unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        ) == 0
+    }
 }
 
 pub fn peer(pipe: &Pipe) -> io::Result<u32> {
