@@ -349,7 +349,9 @@ impl SessionTab {
         self.cards.clear();
         self.unfolded.clear();
         self.details = None;
-        self.gallery = None;
+        if self.gallery.take().is_some() {
+            cx.notify();
+        }
         self.listen(window, cx);
         self.go_on_moving(cx);
     }

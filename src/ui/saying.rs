@@ -1049,12 +1049,13 @@ pub(super) mod tests {
         assert_eq!(say(&mut told, "oil the hinge"), Ok(true));
         assert_eq!(first_now(&mut told), Ok(()));
         shows(&mut told, &terminal, "[Pasted text #1 +40 lines]");
-        told.until(|cx| cx.read(|cx| keys_in(&terminal, cx)) == "11 14");
+        told.cx.run_until_parked();
+        told.cx.executor().advance_clock(PASTE_LANDS);
+        told.cx.run_until_parked();
         shows(&mut told, &terminal, "[Pasted text #2 +90 lines]");
         told.cx.executor().advance_clock(KEYS_LAND * 2);
         told.cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(cx_keys(&mut told, &terminal), "11 14");
+        told.until(|cx| cx.read(|cx| keys_in(&terminal, cx)) == "11 14");
 
         shows(&mut told, &terminal, "");
         assert_eq!(say(&mut told, "oil the hinge"), Ok(true));
@@ -1062,10 +1063,6 @@ pub(super) mod tests {
         shows(&mut told, &terminal, "[Pasted text #3 +40 lines]");
         told.until(|cx| cx.read(|cx| keys_in(&terminal, cx)) == "11 14 11 14 13");
         end(told, terminal);
-    }
-
-    fn cx_keys(told: &mut Told, terminal: &Entity<Terminal>) -> String {
-        told.cx.update(|_, cx| keys_in(terminal, cx))
     }
 
     #[gpui_kit::test]

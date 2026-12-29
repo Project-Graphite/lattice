@@ -735,6 +735,7 @@ impl View {
             },
             asleep: self.session_id(cx).is_some_and(|id| hub.is_asleep(id)),
             on_call: self.is_on_call(cx),
+            has_picture: matches!(self, Self::Session(view) if view.read(cx).shows_a_picture()),
             unsaved: self.file(cx).is_some_and(|file| file.unsaved),
         }
     }
@@ -1033,6 +1034,7 @@ struct Face {
     look: Option<Look>,
     asleep: bool,
     on_call: bool,
+    has_picture: bool,
     unsaved: bool,
 }
 
@@ -2532,7 +2534,8 @@ impl Workspace {
     fn is_covered(&self, window: &mut Window, cx: &mut App) -> bool {
         let mut shown = self.shown_tabs(cx).into_iter();
         let has_picture = shown.any(|id| {
-            matches!(self.view(id), Some(View::Session(view)) if view.read(cx).shows_a_picture())
+            let tab = self.tabs.iter().find(|tab| tab.id == id);
+            tab.is_some_and(|tab| tab.face.has_picture)
         });
         self.palette.is_some() || self.menu.is_some() || has_picture || window.has_active_dialog(cx)
     }
