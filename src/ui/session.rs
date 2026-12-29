@@ -1333,6 +1333,12 @@ impl SessionTab {
                 if this.transcript(cx).is_none_or(|(_, now, _)| now != path) {
                     return this.read_again(cx);
                 }
+                if let Ok(read) = &read
+                    && this.direct.is_ruled
+                    && !read.from_the_start
+                {
+                    this.hear_commands(&read.command_output, cx);
+                }
                 let same = read.as_ref().is_ok_and(|read| !read.has_news())
                     && !this.conversation.is_live();
                 match read {

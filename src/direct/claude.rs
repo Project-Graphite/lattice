@@ -118,6 +118,15 @@ pub fn equip(launch: &mut Launch, data: &Path, address: &str) -> io::Result<()> 
     Ok(())
 }
 
+pub fn command_said(words: &str) -> Vec<Event> {
+    let said = [
+        json!({"k": "ran", "text": words}),
+        json!({"k": "call", "said": words}),
+    ];
+    let mut told = Told::default();
+    said.iter().flat_map(|said| told.hear(said)).collect()
+}
+
 struct Call {
     id: String,
     name: String,
@@ -257,6 +266,7 @@ impl Told {
                 })]
             }
             Some("saved") => vec![Event::Saved],
+            Some("ruled") => vec![Event::Ruled(said["on"] == true)],
             Some("call") => {
                 let called = call::heard(said);
                 let saved = (called == Some(Called::On)).then_some(Event::Saved);
@@ -556,6 +566,26 @@ mod tests {
             Told::default().hear(&json!({"k":"suggest","text":"Paint the gate too"})),
             [Event::Suggested("Paint the gate too".to_owned())]
         );
+    }
+
+    #[test]
+    fn an_organisations_rule_is_told() {
+        let hear = |said: Value| Told::default().hear(&said);
+        assert_eq!(hear(json!({"k":"ruled","on":true})), [Event::Ruled(true)]);
+        assert_eq!(hear(json!({"k":"ruled","on":false})), [Event::Ruled(false)]);
+    }
+
+    #[test]
+    fn a_commands_saved_answer_tells_what_the_module_would() {
+        let speed = |words: &str| match &command_said(words)[..] {
+            [Event::Status(status), ..] => status.speed.clone(),
+            told => panic!("{told:?}"),
+        };
+        assert_eq!(speed("Fast mode ON").as_deref(), Some("on"));
+        assert_eq!(speed("Fast mode OFF").as_deref(), Some(""));
+        assert_eq!(speed("Set effort level to low"), None);
+        let ended = command_said("Call ended.");
+        assert!(ended.contains(&Event::Called(Called::Over(None))));
     }
 
     #[test]

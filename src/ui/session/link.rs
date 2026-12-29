@@ -137,6 +137,7 @@ pub struct Direct {
     is_alone: bool,
     is_unchecked: bool,
     pub ending: Option<u32>,
+    pub is_ruled: bool,
     pub left: Option<u64>,
     pub still_runs: Option<usize>,
     pub now: Now,
@@ -770,6 +771,7 @@ impl SessionTab {
                 }
                 Event::Saved => is_saved = true,
                 Event::Called(called) => self.called(called, cx),
+                Event::Ruled(is_ruled) => self.direct.is_ruled = *is_ruled,
                 Event::Left(left) => {
                     self.direct.left = *left;
                     self.direct.still_runs = None;
@@ -965,6 +967,16 @@ impl SessionTab {
             }
         }
         self.follow(window, cx);
+    }
+
+    pub(super) fn hear_commands(&mut self, output: &[String], cx: &mut Context<Self>) {
+        for event in output.iter().flat_map(|words| claude::command_said(words)) {
+            match event {
+                Event::Status(status) => self.direct.status.take(status),
+                Event::Called(called) => self.called(&called, cx),
+                _ => {}
+            }
+        }
     }
 
     fn save_files(&self, path: Option<&str>, until: &Until, cx: &mut Context<Self>) {
@@ -2960,6 +2972,33 @@ pub(super) mod tests {
             assert!(tab.work.blocked.is_empty());
         });
         assert_eq!(wire.sent(), [words]);
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn an_organisations_rule_is_known_until_the_session_moves_on(cx: &mut TestAppContext) {
+        let mut told = Told::new("ruled", cx);
+        let wire = Wire::new(&mut told, None);
+        let step = Step::new("c1", "Bash", &json!({"command": "git push --force"}));
+        let blocked = Event::Blocked {
+            id: "c1".to_owned(),
+            why: "Destructive".to_owned(),
+        };
+        wire.say(&mut told, [Event::Ready, Event::Began, Event::Step(step)]);
+        wire.say(&mut told, [Event::Ruled(true), blocked]);
+        wire.tab.update(told.cx, |tab, cx| {
+            assert!(tab.is_ruled() && tab.work.blocked.contains_key("c1"));
+            tab.hear_commands(&["Fast mode ON".to_owned()], cx);
+            assert_eq!(tab.direct.status.speed.as_deref(), Some("on"));
+            tab.called(&crate::direct::call::Called::Calling, cx);
+            tab.hear_commands(&["Muted the microphone.".to_owned()], cx);
+            assert!(tab.is_watched(cx) && tab.is_on_call());
+            tab.hear_commands(&["Ended the call.".to_owned()], cx);
+            assert!(!tab.is_on_call());
+            tab.direct.move_on();
+            assert!(!tab.is_ruled());
+        });
         drop(wire);
         told.end();
     }

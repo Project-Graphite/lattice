@@ -24,9 +24,14 @@ const rules = {
 }
 let shells = ['PowerShell', 'Read', 'Bash']
 const open = new Map()
+const noon = Date.parse('2026-12-29T12:00:00Z')
 let key = ''
 let folder = '/orchard'
 let recalled = ''
+let withheld = []
+let helpers = []
+let lastWords = ''
+let transcript = []
 let hears = () => {}
 
 const pause = (time = 1) => new Promise((resolve) => setTimeout(resolve, time))
@@ -75,14 +80,16 @@ const $ = {
     model: async () => 'opus',
     cwd: async () => folder,
     usage: async () => ({ context: { tokens: 1, window: 2 } }),
+    messages: async ({ as }) => (as === 'api' ? transcript : [{ role: 'assistant', text: lastWords }]),
   },
+  agent: { list: async () => helpers },
   command: { list: async () => [] },
   tool: {
     register: async (tool) => tools.push(tool),
     list: async () => shells.map((name) => ({ name })),
     check: async ({ tool, input }) => rules[`${tool} ${input.command}`] ?? { decision: 'ask', reason: 'No rule' },
   },
-  clock: { sleep: () => pause(0) },
+  clock: { sleep: () => pause(0), now: async () => noon },
   prompt: {
     submit: async (said) => {
       submits.push(said)
@@ -101,8 +108,11 @@ const $ = {
   },
 }
 
+const matches = (only, event) =>
+  Object.entries(only).every(([field, value]) => (Object.isExtensible(value) && !Array.isArray(value) ? matches(value, event[field] ?? {}) : [value].flat().includes(event[field])))
+
 function fire(name, event, last) {
-  const fits = hooks.filter((hook) => hook.name === name && Object.entries(hook.only).every(([field, value]) => [value].flat().includes(event[field])))
+  const fits = hooks.filter((hook) => hook.name === name && !withheld.includes(name) && matches(hook.only, event))
   const from = (at) => {
     const next = async (e) => (at < fits.length ? fits[at].run($, e, from(at + 1)) : last(e))
     return Object.assign(next, { signal: new AbortController().signal })
@@ -114,7 +124,11 @@ const check = (input, more) =>
   fire('tool.check', { tool: 'Bash', input, approver: 'person', tool_use_id: 'n', ...more }, async () => ({ decision: 'ask' })).then(({ decision }) => decision)
 
 const begins = (text) => fire('turn.start', { turnId: 't', text }, async () => {})
-const ends = (reason = 'answer') => fire('turn.complete', { turnId: 't', reason }, async () => {})
+async function ends(reason = 'answer', background_tasks = [], session_crons = []) {
+  if (reason === 'answer') await fire('classic.Stop', { background_tasks, session_crons }, async () => {})
+  if (reason === 'error') await fire('classic.StopFailure', { error: 'unknown' }, async () => {})
+  return fire('turn.complete', { turnId: 't', reason }, async () => {})
+}
 
 const call = (tool, id, input, run = never) =>
   fire('tool.call', { tool, tool_use_id: id }, async () => {
@@ -375,37 +389,45 @@ assert.equal((await scripts(allows)).decision, 'ask')
 assert.deepEqual(await scripts(declines), declines)
 assert.deepEqual(await scripts({ ...allows, rule: 'mcp__lattice__page_script' }), { ...allows, rule: 'mcp__lattice__page_script' })
 
-await fire('classic.Stop', { background_tasks: [{ id: 'b1' }], session_crons: [{}] }, async () => {})
+const rests = (tasks, wakes) => begins('Go on').then(() => ends('answer', tasks, wakes))
+await rests([{ id: 'b1' }], [{}])
 await until(() => heard.some((said) => said.k === 'left' && said.count === 2 && said.running === 1))
 const shell = { id: 'b2', type: 'shell', status: 'running', description: 'Tests', command: 'npm test' }
 const helper = { id: 'b3', type: 'subagent', status: 'running', description: 'Look around', agent_type: 'Explore' }
 const wakes = [{ id: 'w1', schedule: '30 14 29 12 *', recurring: false }]
-await fire('classic.Stop', { background_tasks: [shell, helper], session_crons: wakes }, async () => {})
+await rests([shell, helper], wakes)
 await until(() => heard.some((said) => said.k === 'left' && said.count === 3))
 const leaves = heard.findLast((said) => said.k === 'left')
 assert.deepEqual(leaves.tasks, [{ id: 'b2', type: 'shell', name: 'npm test' }, { id: 'b3', type: 'subagent', name: 'Explore' }])
 assert.deepEqual(leaves.wakes, wakes)
 const notified = '<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>\n</task-notification>'
-const delivers = (text, more) => fire('session.append', { door: 'delivery', message: { content: [{ type: 'text', text }] }, ...more }, async () => {})
-await delivers(notified, { agentId: 'h1' })
+const delivers = (text, kind = 'task-notification') => fire('prompt.submit', { text, origin: { kind }, turnId: 't' }, async () => {})
+await delivers(notified, 'composer')
 await delivers('Nothing to see')
+await delivers(notified.replace('<status>completed</status>', '<summary>Monitor event: "Tests"</summary>'))
 assert.ok(!heard.some((said) => said.k === 'over'))
 await delivers(notified)
 await until(() => heard.some((said) => said.k === 'over' && said.id === 'b2'))
 await fire('tool.call', { tool: 'Agent', tool_use_id: 'h9', subagent_type: 'Explore' }, async () => {})
 await until(() => heard.some((said) => said.k === 'through' && said.id === 'h9'))
 assert.equal(heard.find((said) => said.k === 'helper' && said.id === 'h9').name, 'Explore')
-const compacts = (more) => fire('session.compact', { trigger: 'auto', messages: [], ...more }, async () => ({ skip: 'off' }))
+const spins = (message) => fire('ui.render', { component: 'Spinner', props: { message } }, async () => 'drawn')
 const compacted = () => heard.filter((said) => said.k === 'compacts').map((said) => said.on)
-await compacts({ trigger: 'precompute' })
-await compacts({ agentId: 'h1' })
-assert.deepEqual(await compacts(), { skip: 'off' })
-await until(() => compacted().length === 2)
-assert.deepEqual(compacted(), [true, false])
+for (const message of ['Thinking', 'Compacting conversation', 'Compacting conversation', 'Thinking', 'Compacting conversation']) assert.equal(await spins(message), 'drawn')
+await fire('session.state', { status: 'idle' }, async () => {})
+await until(() => compacted().length === 4)
+assert.deepEqual(compacted(), [true, false, true, false])
 const resetsAt = '2026-12-29T16:00:00Z'
 $.session.usage = async () => ({ context: {}, rateLimits: [{ percentUsed: 40 }, { percentUsed: 100, resetsAt }] })
 await fire('classic.StopFailure', { error: 'rate_limit' }, async () => {})
 await until(() => heard.some((said) => said.k === 'failed' && said.why === 'rate_limit' && said.resets === resetsAt))
+const failures = () => heard.filter((said) => said.k === 'failed').length
+const known = failures()
+await begins('Go on')
+await ends('error')
+await until(() => heard.at(-1).k === 'usage')
+assert.equal(failures(), known + 1)
+assert.ok(!heard.some((said) => said.k === 'ruled'))
 
 const calls = () => heard.filter((said) => said.k === 'call').map(({ k, ...said }) => said)
 const voice = (args, text) => fire('command.run', { command: 'voice', args }, async () => ({ text }))
@@ -446,4 +468,105 @@ const remembers = () => fire('prompt.context', {}, async () => ({ blocks: [day] 
 assert.deepEqual(await remembers(), { blocks: [day] })
 recalled = 'Your board still stands'
 assert.deepEqual(await remembers(), { blocks: [day, { name: 'board', text: recalled }] })
+
+withheld = ['classic.Stop', 'classic.StopFailure', 'classic.PermissionRequest', 'classic.PermissionDenied', 'classic.UserPromptSubmit', 'classic.Elicitation', 'prompt.context', 'session.append', 'session.compact']
+heard.length = 0
+const last = (k) => heard.findLast((said) => said.k === k)
+const ruled = () => heard.filter((said) => said.k === 'ruled').map(({ on }) => on)
+const does = (tool, result, input) => fire('tool.call', { tool, tool_use_id: 'n', ...input }, async () => ({ result, text: '' }))
+const cron = '0 9 * * *'
+const soon = new Date(2026, 11, 30, 14, 5)
+await begins('Go on')
+await does('Bash', { backgroundTaskId: 'g1' }, { command: 'npm test' })
+await does('Bash', { backgroundTaskId: 'g2' }, { command: 'npm run dev' })
+await does('Bash', { backgroundTaskId: 'g3' }, { command: 'npm run lint', agentId: 'h1' })
+await does('Bash', { stdout: 'ripe' }, { command: 'ls' })
+await does('Monitor', { taskId: 'g4' }, { command: 'tail plums.log' })
+await does('Monitor', { taskId: 'g5' }, { command: 'tail pears.log' })
+await does('Workflow', { taskId: 'g6', workflowName: 'harvest' })
+await does('CronCreate', { id: 'w1', recurring: true, nextFireAt: noon - 1 }, { cron })
+await does('CronCreate', { id: 'w2', recurring: false, nextFireAt: noon - 1 }, { cron })
+await does('CronCreate', { id: 'w3', recurring: false, nextFireAt: noon + 1 }, { cron })
+for (const scheduledFor of [noon + 1, soon.getTime()]) await does('ScheduleWakeup', { scheduledFor })
+helpers = [{ id: 'g7', type: 'Explore', status: 'running' }, { id: 'g8', type: 'Plan', status: 'completed' }]
+await rests([], [])
+await until(() => last('left')?.count === 9)
+assert.deepEqual(last('left').tasks, [
+  { id: 'g1', type: 'shell', name: 'npm test' },
+  { id: 'g2', type: 'shell', name: 'npm run dev' },
+  { id: 'g4', type: 'monitor', name: 'tail plums.log' },
+  { id: 'g5', type: 'monitor', name: 'tail pears.log' },
+  { id: 'g6', type: 'workflow', name: 'harvest' },
+  { id: 'g7', type: 'subagent', name: 'Explore' },
+])
+assert.deepEqual(last('left').wakes, [
+  { id: 'w1', schedule: cron, recurring: true },
+  { id: 'w3', schedule: cron, recurring: false },
+  { id: 'ScheduleWakeup', schedule: '5 14 30 12 *', recurring: false },
+])
+assert.deepEqual(ruled(), [true])
+
+helpers = []
+await delivers('<task-notification>\n<task-id>g1</task-id>\n<status>completed</status>\n</task-notification>\n<task-notification>\n<task-id>g2</task-id>\n<status>failed</status>\n</task-notification>')
+await delivers('<task-notification>\n<task-id>g4</task-id>\n<summary>Monitor "Plums" stream ended</summary>\n</task-notification>')
+await delivers('<task-notification>\n<task-id>g5</task-id>\n<summary>Monitor event: "Pears"</summary>\n<event>[Monitor expired after 5m with 2 events delivered.]</event>\n</task-notification>')
+await does('TaskStop', { task_id: 'g6' })
+await does('CronDelete', { id: 'w1' })
+await does('CronDelete', { id: 'w3' })
+await does('ScheduleWakeup', { scheduledFor: 0, stopped: true })
+await rests([], [])
+await until(() => last('left').count === 0)
+assert.deepEqual(heard.filter((said) => said.k === 'over').map(({ id }) => id), ['g1', 'g2', 'g4', 'g5'])
+
+for (const id of ['g9', 'g10', 'g11']) await does('Bash', { backgroundTaskId: id }, { command: id })
+$.tool.call = async ({ task_id }) => ({ g9: { text: '' }, g10: { isError: true, text: 'Task g10 is not running (status: killed)' }, g11: { deny: 'A rule forbids it' } })[task_id]
+order({ end: ['g9', 'g10', 'g11'] })
+await until(() => heard.some((said) => said.k === 'kept'))
+assert.deepEqual(heard.filter((said) => said.k === 'ended').map(({ id }) => id), ['g9', 'g10'])
+await rests([], [])
+await until(() => last('left').count === 1)
+const killed = '<task-notification>\n<task-id>g11</task-id>\n<status>killed</status>\n</task-notification>'
+transcript = [{ role: 'user', content: 'Go on' }, { role: 'user', content: [{ type: 'tool_result', content: killed }] }]
+heard.length = 0
+await rests([], [])
+await until(() => last('left')?.count === 1)
+transcript[1].content.push({ type: 'text', text: `The system says:\n${killed}` })
+await rests([], [])
+await until(() => last('left').count === 0)
+await does('Bash', { backgroundTaskId: 'g12' }, { command: 'npm test' })
+
+$.agent.list = async () => assert.fail('Nobody knows')
+await rests([], [])
+await until(() => last('left').count === undefined)
+
+const refusal = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive] It wipes the shed. If you have other tasks, go on.'
+assert.deepEqual(await fire('tool.call', { tool: 'Bash', tool_use_id: 'd1' }, async () => ({ result: undefined, text: refusal, isError: true })), { result: undefined, text: refusal, isError: true })
+await fire('tool.call', { tool: 'Read', tool_use_id: 'd2' }, async () => ({ result: {}, text: `1\t${refusal}` }))
+await until(() => heard.some((said) => said.k === 'through' && said.id === 'd2'))
+assert.deepEqual(heard.filter((said) => said.k === 'blocked'), [{ k: 'blocked', id: 'd1', why: '[Destructive]' }])
+assert.equal(await again('d1', 'Wipe it once more'), 'Claude Code no longer knows this step')
+
+const fails = async (words, rateLimits) => {
+  heard.length = 0
+  lastWords = words
+  $.session.usage = async () => ({ context: {}, rateLimits })
+  await begins('Go on')
+  await ends('error')
+  await until(() => heard.some((said) => said.k === 'done'))
+  return heard.filter((said) => said.k === 'failed').map(({ why, resets }) => [why, resets])
+}
+assert.deepEqual(await fails('You have hit your limit', [{ percentUsed: 100, resetsAt }]), [['rate_limit', resetsAt]])
+assert.deepEqual(await fails('Please run /login', [{ percentUsed: 40 }]), [['authentication_failed', undefined]])
+assert.deepEqual(await fails('It is overloaded', undefined), [[undefined, undefined]])
+
+void call('Bash', 'd3', { command: 'git push' })
+await fire('session.state', { status: 'waiting', waitingFor: 'permission prompt' }, async () => {})
+await until(() => last('state')?.status === 'waiting')
+assert.equal(last('asks'), undefined)
+
+withheld = []
+heard.length = 0
+await rests([], [])
+await until(() => ruled().length === 1)
+assert.deepEqual(ruled(), [false])
 process.exit()

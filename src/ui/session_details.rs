@@ -316,10 +316,10 @@ impl SessionDetails {
 
     pub fn parts(&mut self, steps: usize, cx: &mut Context<Self>) -> Vec<Div> {
         self.look_for_documents(cx);
-        let told = self
-            .tab
-            .update(cx, |tab, cx| (tab.at_work(cx), tab.todos().to_vec()));
-        let (mut parts, mut todos) = told.unwrap_or_default();
+        let told = self.tab.update(cx, |tab, cx| {
+            (tab.at_work(cx), tab.todos().to_vec(), tab.is_ruled())
+        });
+        let (mut parts, mut todos, is_ruled) = told.unwrap_or_default();
         let hub = self.hub.read(cx);
         let usage = hub
             .live_session(&self.id)
@@ -373,6 +373,9 @@ impl SessionDetails {
         }
         if let Some(spent) = of_session(&hub.history, &self.id) {
             parts.push(self.numbers("Time in earlier runs", spent_rows(spent), cx));
+        }
+        if is_ruled {
+            parts.push(div().text_color(ink(cx).muted).child("Your organisation's rule turns off Lattice's own permission cards and “Allow one more try”. Claude Code asks in the terminal instead."));
         }
         parts
     }

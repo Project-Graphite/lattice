@@ -76,6 +76,7 @@ pub enum Event {
     Over(Ending),
     Suggested(String),
     Called(Called),
+    Ruled(bool),
     Left(Option<u64>),
     StillRuns(usize),
     Waits(Vec<Wait>),

@@ -60,6 +60,12 @@ the tab and a stop button appears in the address bar.
 The plugin also tells Lattice when a voice call starts, is muted or ends. Claude Code runs the call itself: it uses the
 microphone and speakers, and Lattice never handles the sound.
 
+On a Claude Team or Enterprise account, a rule of your organisation passes some events over the plugin, and Claude Code
+may say so in the session. Lattice respects the rule: you answer permission questions in the terminal, a blocked step has
+no **Allow one more try**, and Claude isn't reminded of its board. Lattice still shows what the session does, what it
+waits for and what it leaves running. A command you stop yourself in Claude Code's `/tasks` stays listed until your next
+message.
+
 On Windows, pages opened by [Playwright's MCP server](https://github.com/microsoft/playwright-mcp) open in Lattice when
 Claude Code uses it. They share a **Playwright** layout (which closes with the last page) and an isolated profile without
 your sign-ins. When Claude Code closes Playwright's browser, all pages of that session close. Standalone test runs that launch their own browser, such as `npx playwright test`, continue to open that

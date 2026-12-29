@@ -63,6 +63,7 @@ struct Found {
     entries: Vec<Entry>,
     outcomes: Vec<(String, Outcome)>,
     settled: Vec<Settled>,
+    command_output: Vec<String>,
     inherits: bool,
     asked_aloud: HashSet<String>,
 }
@@ -75,6 +76,7 @@ pub struct Transcript {
     pub on_cards: Vec<(u64, OnCard)>,
     pub outcomes: Vec<(String, Outcome)>,
     pub settled: Vec<(u64, Settled)>,
+    pub command_output: Vec<String>,
     pub truncated: bool,
     pub from_the_start: bool,
     pub read_to: u64,
@@ -84,7 +86,10 @@ pub struct Transcript {
 impl Transcript {
     pub fn has_news(&self) -> bool {
         let is_empty = self.entries.is_empty() && self.outcomes.is_empty();
-        !is_empty || !self.settled.is_empty() || self.from_the_start
+        !is_empty
+            || !self.settled.is_empty()
+            || !self.command_output.is_empty()
+            || self.from_the_start
     }
 }
 
@@ -205,6 +210,7 @@ fn part(
         on_cards,
         outcomes,
         settled: notes.into_iter().zip(read.settled).collect(),
+        command_output: read.command_output,
         truncated: from > 0,
         from_the_start: false,
         read_to,
@@ -380,6 +386,11 @@ fn claude(line: &Value, read: &mut Found) {
     let settled = work::claude_note(line).or_else(|| work::claude_end(line));
     read.settled.extend(settled);
     let content = &line["message"]["content"];
+    let output = [&line["content"], content].into_iter().filter_map(|said| {
+        let said = said.as_str()?.strip_prefix("<local-command-stdout>")?;
+        said.strip_suffix("</local-command-stdout>")
+    });
+    read.command_output.extend(output.map(str::to_owned));
     match (kind, content) {
         ("user", Value::String(text)) if line["isCompactSummary"] == true => {
             entries.push(Entry::Summary(text.trim().to_owned()));
@@ -586,6 +597,28 @@ mod tests {
         let (text, again, _) = read(said("Other"), to);
         assert_eq!((text.as_str(), again), ("Other", true));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn what_a_command_of_claude_answered_is_news_but_no_entry() {
+        let wrapped = |words: &str| format!("<local-command-stdout>{words}</local-command-stdout>");
+        let (path, read) = written(
+            "command-output",
+            Agent::Claude,
+            &[
+                json!({"type":"system","subtype":"local_command","isMeta":false,"content":wrapped("Ended the call.")}),
+                json!({"type":"user","message":{"role":"user","content":wrapped("Fast mode ON")}}),
+                json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":wrapped("Fast mode OFF")}]}}),
+            ],
+        );
+        fs::remove_file(path).unwrap();
+        assert_eq!(read.command_output, ["Ended the call.", "Fast mode ON"]);
+        assert!(read.entries.is_empty());
+        let grown = Transcript {
+            command_output: read.command_output,
+            ..Transcript::default()
+        };
+        assert!(grown.has_news() && !Transcript::default().has_news());
     }
 
     #[test]
