@@ -5,7 +5,7 @@
 ## Sessions
 
 - **One list for every agent.** Claude Code, Codex and Antigravity sessions appear together with their state, folder and branch.
-- **Search everything that was said.** Results show the words, who said them and when, and open the conversation at that message. You can also filter by agent or state.
+- **Search everything that was said.** Results show the words, who said them and when, and open the conversation at that message. You can also filter by agent or state. Jobs that another agent or a script started stay out of the list until you turn on **Delegated and headless runs** in that filter.
 - **Organise.** Rename, pin, archive or delete sessions, one at a time or several with `Ctrl` or `Shift`. **Mark as unread** keeps a session in sight until you open it again. New names reach Claude Code and Codex too.
 - **Export.** **Copy or save** gives you the whole conversation as Markdown.
 - **Delete session…** deletes a session and its conversation. Claude Code sessions go to the recycle bin, Codex and Antigravity CLI use their own delete commands, and Antigravity app sessions are removed from Lattice only. Files the session changed stay untouched.

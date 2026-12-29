@@ -32,10 +32,14 @@ pub fn sessions(gemini: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
             continue;
         }
         let connection = read_only(&database)?;
-        let mut statement = connection.prepare(
+        let marks_jobs = connection
+            .prepare("SELECT non_top_level FROM conversation_summaries")
+            .is_ok();
+        let is_job = if marks_jobs { "non_top_level" } else { "0" };
+        let mut statement = connection.prepare(&format!(
             "SELECT conversation_id, title, preview, last_modified_time, workspace_uris, \
-             app_data_dir FROM conversation_summaries WHERE parent_conversation_id = ''",
-        )?;
+             app_data_dir, {is_job} FROM conversation_summaries WHERE parent_conversation_id = ''",
+        ))?;
         let rows = statement.query_map([], |row| {
             let id: String = row.get(0)?;
             let title: String = row.get(1)?;
@@ -55,6 +59,7 @@ pub fn sessions(gemini: &Path) -> rusqlite::Result<Vec<SessionRecord>> {
                 model: None,
                 updated_ms: text::iso_ms(&modified).unwrap_or_default(),
                 origin: match home {
+                    _ if row.get(6)? => Origin::Headless,
                     "antigravity-cli" => Origin::Terminal,
                     _ => Origin::App,
                 },
@@ -410,6 +415,46 @@ mod tests {
             .unwrap();
         record.read_on(Agent::Antigravity, &talk).unwrap();
         assert_eq!(paths(&record)[4], PathBuf::from(r"C:\work\late.rs"));
+        fs::remove_dir_all(gemini).unwrap();
+    }
+
+    #[test]
+    fn a_job_another_agent_gave_is_told_apart_from_your_own_session() {
+        let gemini = std::env::temp_dir().join(format!("lattice-agy-jobs-{}", std::process::id()));
+        fs::remove_dir_all(&gemini).ok();
+        let save = |folder: &str, mark: &str, rows: &str| {
+            let home = gemini.join(folder);
+            fs::create_dir_all(&home).unwrap();
+            Connection::open(home.join(SUMMARIES))
+                .unwrap()
+                .execute_batch(&format!(
+                    "CREATE TABLE conversation_summaries (conversation_id, title, preview,
+                         last_modified_time, workspace_uris, app_data_dir,
+                         parent_conversation_id{mark});
+                     INSERT INTO conversation_summaries VALUES {rows};"
+                ))
+                .unwrap();
+        };
+        save(
+            "antigravity-cli",
+            ", non_top_level NUMERIC NOT NULL DEFAULT 0",
+            "('typed', 'Oil the hinge', '', '', '', '', '', 0),
+             ('job', 'Review the gate', '', '', '', '', '', 1),
+             ('helper', 'Look at the plum', '', '', '', '', 'typed', 1)",
+        );
+        save("antigravity", "", "('app', 'Paint', '', '', '', '', '')");
+        let mut found = sessions(&gemini)
+            .unwrap()
+            .into_iter()
+            .map(|session| (session.id, session.origin))
+            .collect::<Vec<_>>();
+        found.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let wanted = [
+            ("app", Origin::App),
+            ("job", Origin::Headless),
+            ("typed", Origin::Terminal),
+        ];
+        assert_eq!(found, wanted.map(|(id, origin)| (id.to_owned(), origin)));
         fs::remove_dir_all(gemini).unwrap();
     }
 
