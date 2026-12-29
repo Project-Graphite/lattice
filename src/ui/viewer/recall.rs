@@ -1,11 +1,10 @@
-use super::{Body, By, FileTab, Shown, safety, text};
+use super::{Body, CHANGED, FileTab, Shown, text};
 use crate::files;
 use crate::git;
 use crate::local_history::{self, Why};
 use crate::ui::Open;
 use crate::ui::parts::HubExt;
 use gpui_kit::component::WindowExt;
-use gpui_kit::component::input::Rope;
 use gpui_kit::*;
 use std::io;
 
@@ -101,47 +100,25 @@ impl FileTab {
     }
 
     pub fn save_to_close(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(code) = self.code().filter(|_| self.unsaved) else {
+        if !self.unsaved {
             return true;
-        };
-        let changed = || "the file changed on disk".to_owned();
+        }
         let written = match self.conflict {
-            Some(_) => Err(changed()),
-            None => code.outgoing(By::Leaving, cx).and_then(|outgoing| {
-                let (disk, bytes) = (&code.disk, &outgoing.bytes);
-                let stamp = safety::save(disk, &self.path, bytes, code.stamp, None, true, true)
-                    .map_err(|error| error.to_string())?;
-                Ok((outgoing, stamp.ok_or_else(changed)?))
-            }),
+            Some(_) => Err(CHANGED.to_owned()),
+            None => self.write_now(true, cx),
         };
-        let (outgoing, stamp) = match written {
-            Ok(written) => written,
-            Err(problem) => {
-                let name = files::name(&self.path);
-                self.fail(
-                    format!("Couldn't save {name}, so it stays open: {problem}"),
-                    cx,
-                );
-                return false;
-            }
-        };
-        self.keep_saved(outgoing.bytes, cx);
-        self.gone = false;
-        if let Some(code) = self.code_mut() {
-            code.stamp = stamp;
-            code.shape = outgoing.shape;
-            code.converted = false;
-            code.saved = Rope::from(outgoing.tidied.as_str());
-            code.help.update(cx, |help, _| help.saved());
-            if outgoing.tidied != outgoing.before.as_ref() {
-                code.tidied = Some(outgoing.tidied);
-            }
+        if let Err(problem) = written {
+            let name = files::name(&self.path);
+            self.fail(
+                format!("Couldn't save {name}, so it stays open: {problem}"),
+                cx,
+            );
+            return false;
         }
         self.settle(cx);
         self.hub.update(cx, |hub, cx| hub.reread_settings(cx));
         true
     }
-
     pub(super) fn keep_saved(&self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         let path = self.path.clone();
         self.hub.update(cx, |hub, cx| {

@@ -67,6 +67,7 @@ const EDIT_LIMIT: u64 = 16 * 1024 * 1024;
 const PICTURES: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 const LONGEST_QUOTE: usize = 4_000;
+const CHANGED: &str = "the file changed on disk";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shown {
@@ -870,7 +871,7 @@ impl FileTab {
             return true;
         };
         code.drafting = None;
-        if autosaved && let Err(problem) = self.write_now(cx) {
+        if autosaved && let Err(problem) = self.write_now(false, cx) {
             let is_kept = self.keep_draft_now(cx);
             let name = files::name(&self.path);
             let then = if is_kept {
@@ -886,15 +887,23 @@ impl FileTab {
         true
     }
 
-    fn write_now(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+    fn write_now(&mut self, brings_back: bool, cx: &mut Context<Self>) -> Result<(), String> {
         let Some(code) = self.code() else {
             return Ok(());
         };
         let mut outgoing = code.outgoing(By::Leaving, cx)?;
         let (disk, bytes) = (&code.disk, std::mem::take(&mut outgoing.bytes));
-        let stamp = safety::save(disk, &self.path, &bytes, code.stamp, None, true, false)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "the file changed on disk".to_owned())?;
+        let stamp = safety::save(
+            disk,
+            &self.path,
+            &bytes,
+            code.stamp,
+            None,
+            true,
+            brings_back,
+        )
+        .map_err(|error| error.to_string())?
+        .ok_or(CHANGED)?;
         self.keep_saved(bytes, cx);
         self.has_saved(outgoing, stamp, cx);
         Ok(())
