@@ -83,7 +83,7 @@ While agents work, **Restart when idle** waits for them and then restarts by its
 **Cancel** ends the wait. Lattice waits for:
 
 - agents at work, with their helpers, background commands and scheduled wake-ups
-- commands and scripts in terminals
+- commands in terminals that end with Lattice: those an agent runs in a tab, and on Linux your own too
 - an agent's question, for up to five minutes
 - typing, unsaved files, notes or messages, downloads, calls and open dialogs
 

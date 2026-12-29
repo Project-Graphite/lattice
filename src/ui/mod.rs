@@ -110,6 +110,7 @@ use crate::git::{self, FileChange};
 use crate::groups::Member;
 use crate::handed::Handed;
 use crate::installing::SignIn;
+use crate::keeper::Keeper;
 use crate::live::{self, Activity, InBeacon, Live, LiveSession, Watcher};
 use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
@@ -119,7 +120,7 @@ use crate::settings::{self, Settings, Shared, State, TabGroup};
 use crate::setup::{Kind, Place};
 use crate::shared_mods::Brought;
 use crate::system;
-use crate::terminal::{Launch, Terminal, TerminalEvent};
+use crate::terminal::{Back, Launch, Terminal, TerminalEvent};
 use crate::theme::{self, DISPLAY_FONT, corner, ink};
 use beacon_core::history::HistoryEntry;
 use beacon_core::prompts::{self, PromptPath};
@@ -185,6 +186,7 @@ pub enum Open {
         account: Option<PathBuf>,
     },
     Shell(Option<PathBuf>),
+    Back(Box<Back>),
     File(PathBuf),
     Web(String),
     Tab {
@@ -358,6 +360,8 @@ pub struct Hub {
     asking: [Option<Task<()>>; 3],
     pub host: Arc<Host>,
     pub claimed: HashSet<String>,
+    pub keeper: Option<Keeper>,
+    pub kept: HashSet<String>,
     pub terminals: HashMap<String, WeakEntity<Terminal>>,
     pub tabs: HashMap<String, WeakEntity<session::SessionTab>>,
     pub talks: HashMap<String, WeakEntity<session::SessionTab>>,
@@ -524,6 +528,8 @@ impl Hub {
             }),
             host,
             claimed: HashSet::new(),
+            keeper: None,
+            kept: HashSet::new(),
             terminals: HashMap::new(),
             tabs: HashMap::new(),
             talks: HashMap::new(),

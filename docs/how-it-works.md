@@ -5,7 +5,9 @@ flowchart LR
     F[Agents' own files] -- read only --> I[Session index]
     B[Beacon, inside Lattice or its own app] -- live state and requests --> L[Lattice]
     I --> L
-    L -- ConPTY --> A[Claude Code, Codex, Antigravity, shells]
+    L -- ConPTY --> A[Claude Code, Codex, Antigravity]
+    L <-- local pipe --> K[Keeper]
+    K -- ConPTY --> C[Shells, scripts]
     A <-- live conversation --> L
     L -- HTTPS --> S[Strata]
     L <-- local pipe --> T[Slate, Duet]
@@ -83,11 +85,24 @@ Lattice, and you can answer them in Lattice while the Beacon app is open.
 With the Slate or Duet mod on, that app connects over a named pipe that only your Windows account can open. It needs a
 token that changes at every start. See [Connecting another program](connection.md).
 
+## Terminals on Windows
+
+Your shells and scripts run in the keeper, a second `lattice.exe` without a window, so they go on when Lattice restarts or
+crashes. Lattice starts it with the first terminal. The keeper holds each terminal's screen and history in memory only and
+sends them again when Lattice is back. It ends 30 seconds after Lattice is gone if no terminal is left. When you close
+Lattice, it ends with its terminals.
+
+Lattice and the keeper talk over a named pipe that only your Windows account can open, with a token that changes at every
+start of the keeper. If the keeper can't start, a new terminal runs in Lattice itself and ends with it. If it stops
+answering, the terminal says **No response** and offers **Try again** and **Stop session**.
+
+Agents, and commands an agent runs in a tab, run in Lattice itself.
+
 ## Performance
 
-Lattice is one process written in Rust and drawn on the GPU with [GPUI](https://www.gpui.rs). Animations stop while the
+Lattice is written in Rust and drawn on the GPU with [GPUI](https://www.gpui.rs). Animations stop while the
 window is minimised.
 
-Agents and commands started in Lattice are its child processes and end with it, except Claude Code's background sessions.
-That is why Lattice asks before it closes while they work, and can
-[stay in the tray until they are done](install.md#close).
+Agents and the commands they run in tabs are child processes of Lattice and end with it, except Claude Code's background
+sessions. On Linux, so are your terminals and scripts. Closing Lattice ends all of them, so it asks first while something
+works, and can [stay in the tray until it is done](install.md#close).

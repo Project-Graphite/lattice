@@ -208,6 +208,13 @@ impl Terminal {
                 shell_name(&self.launch.program).as_deref(),
                 Some("powershell" | "pwsh" | "bash" | "zsh" | "fish")
             );
+        if let Some(kept) = &self.kept {
+            kept.clear(redraws);
+            if redraws {
+                self.write(b"\x0c".as_slice());
+            }
+            return;
+        }
         let mut term = self.term.lock();
         term.clear_screen(ClearMode::Saved);
         if redraws {

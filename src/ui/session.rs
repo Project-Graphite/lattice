@@ -65,6 +65,7 @@ mod following;
 mod gallery;
 mod glance;
 mod heading;
+mod kept;
 mod link;
 mod names;
 mod offering;
@@ -130,6 +131,7 @@ pub struct SessionTab {
     program: Option<(String, Launch)>,
     pub opened_by: Option<EntityId>,
     script: Option<Script>,
+    returns: Option<String>,
     _released: Option<Subscription>,
     known: HashSet<String>,
     started: bool,
@@ -259,6 +261,7 @@ impl SessionTab {
             program: None,
             opened_by: None,
             script: None,
+            returns: None,
             _released: None,
             known: HashSet::new(),
             started: false,
@@ -503,8 +506,9 @@ impl SessionTab {
             return;
         };
         let (key, tab) = (script.key(), cx.weak_entity());
-        let ended = self.terminal.as_ref().and_then(|terminal| {
-            let terminal = terminal.read(cx);
+        let terminal = self.terminal.as_ref().map(|terminal| terminal.read(cx));
+        let took = terminal.map(Terminal::ran).unwrap_or_default();
+        let ended = terminal.and_then(|terminal| {
             Some(match terminal.exit_code()? {
                 _ if terminal.was_stopped() => Ending::Stopped,
                 0 => Ending::Passed,
@@ -514,12 +518,8 @@ impl SessionTab {
         let unseen = !self.shown || !window.is_window_active();
         let name = script.name.clone();
         self.hub.update(cx, |hub, cx| {
-            let since = hub
-                .runs
-                .get(&key)
-                .filter(|_| ended.is_some())
-                .map_or_else(Instant::now, |run| run.since);
-            let took = since.elapsed();
+            let now = Instant::now();
+            let since = now.checked_sub(took).unwrap_or(now);
             match ended.filter(|_| unseen) {
                 Some(Ending::Passed) => {
                     hub.say(format!("{name} finished in {}", lasted(took)), cx);
@@ -898,7 +898,15 @@ impl SessionTab {
         self.goes_on(words.is_some() || self.wakes_to_words(cx), cx);
         self.disconnect(cx);
         let (mut bridge, mut told) = (None, None);
-        let opened = self.prepare(words.as_deref(), cx).and_then(|mut launch| {
+        let opened = self.come_back(cx).map_or_else(
+            || self.prepare(words.as_deref(), cx).map(Err),
+            |terminal| Ok(Ok(terminal)),
+        );
+        let opened = opened.and_then(|opened| {
+            let mut launch = match opened {
+                Ok(terminal) => return Ok(terminal),
+                Err(launch) => launch,
+            };
             if let Some(name) = named {
                 launch::give_name(&mut launch, name);
             }
@@ -914,9 +922,8 @@ impl SessionTab {
             if self.agent == Some(Agent::Codex) && self.job(cx).is_none() {
                 self.offer_tools(&mut launch, cx);
             }
-            let settings = self.hub.read(cx).settings.clone();
-            Terminal::open(launch, &settings, cx)
-                .map_err(|error| format!("Couldn't start terminal: {error}"))
+            self.open_terminal(launch, cx)
+                .map_err(|error| not_started(&error))
         });
         match opened {
             Ok(terminal) => {
@@ -952,6 +959,9 @@ impl SessionTab {
                 self.work.since_ms = self.job(cx).map_or(self.seen_ms, |_| 0);
                 self.direct.left = self.direct.left.filter(|_| self._waking.is_some());
                 self.rest(cx);
+                if self.is_kept() {
+                    cx.emit(SessionEvent::Changed);
+                }
             }
             Err(problem) => {
                 self.problem = Some(problem);
@@ -1021,13 +1031,26 @@ impl SessionTab {
                 self.show_why_it_ended(window, cx);
                 self.say_whether_it_resumed(cx);
                 self.hub.read(cx).indexer.refresh();
-                let clean = self
-                    .terminal
-                    .as_ref()
-                    .is_some_and(|terminal| terminal.read(cx).exit_code() == Some(0));
+                let clean = self.terminal.as_ref().is_some_and(|terminal| {
+                    let terminal = terminal.read(cx);
+                    terminal.exit_code() == Some(0) && !terminal.ended_away()
+                });
                 if self.agent.is_none() && self.program.is_none() && clean {
                     cx.emit(SessionEvent::Finished);
                 }
+            }
+            #[cfg(windows)]
+            TerminalEvent::Standing if terminal.read(cx).exit_code().is_none() => {
+                self.note_run(window, cx);
+            }
+            #[cfg(windows)]
+            TerminalEvent::Standing => {}
+            #[cfg(windows)]
+            TerminalEvent::Missing => self.is_missing(window, cx),
+            #[cfg(windows)]
+            TerminalEvent::Failed(problem) => {
+                self.terminal = None;
+                self.problem = Some(not_started(problem));
             }
             TerminalEvent::Held => self.wake(cx),
             TerminalEvent::OpenUrl(url) => self.follow_link(url, cx),
@@ -1699,6 +1722,8 @@ impl SessionTab {
             foot(cx)
                 .child(div().flex_1().text_color(ink.muted).child(if stopped {
                     "Stopped by you".to_owned()
+                } else if terminal.read(cx).is_lost() {
+                    format!("{what} ended unexpectedly")
                 } else if code == 0 {
                     format!("{what} has ended")
                 } else {
@@ -1747,6 +1772,10 @@ impl SessionTab {
                 ),
         )
     }
+}
+
+fn not_started(problem: &impl std::fmt::Display) -> String {
+    format!("Couldn't start terminal: {problem}")
 }
 
 fn foot(cx: &App) -> Div {
@@ -1882,6 +1911,7 @@ impl Render for SessionTab {
                         }),
                 )
             })
+            .children(self.silence(cx))
             .children(self.place_note(cx))
             .child({
                 let is_over = self.lies_over(window, cx);

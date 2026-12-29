@@ -39,6 +39,8 @@ mod handed;
 #[path = "linux/inotify.rs"]
 mod inotify;
 mod installing;
+#[cfg_attr(target_os = "linux", path = "linux/keeper.rs")]
+mod keeper;
 mod live;
 mod local_history;
 mod log_text;
@@ -58,6 +60,8 @@ mod playwright;
 mod remote;
 mod risk;
 mod scopes;
+#[cfg(windows)]
+mod screen;
 mod scripts;
 mod search;
 mod seats;
@@ -291,6 +295,17 @@ fn main() {
             }
         });
     }
+    #[cfg(windows)]
+    if [keeper::HELPER, keeper::KEEPER].map(Some).contains(&first) {
+        forget_the_parent_session();
+        std::process::exit(match keeper::run(&args) {
+            Ok(()) => 0,
+            Err(problem) => {
+                eprintln!("{problem}");
+                1
+            }
+        });
+    }
     if first == Some("--disconnect-agents") {
         let left = beacon_core::home_dir()
             .ok_or_else(|| format!("{} did not say where your user folder is", system::NAME))
@@ -384,6 +399,8 @@ fn main() {
         Err(error) => return system::tell(&error.to_string()),
     };
     frame::prepare(settings.zoom);
+    let keeper = keeper::Keeper::here(&paths.data);
+    let known = keeper.clone();
     frame::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
@@ -396,7 +413,10 @@ fn main() {
             mixer::begin(settings.pages_in_sonar);
             let options = ui::window_options(state.window.as_ref(), !background, cx);
             let hub = cx.new(|cx| Hub::new(paths, settings, state, background, plain, cx));
-            hub.update(cx, |hub, cx| hub.follow_shared_mods(cx));
+            hub.update(cx, |hub, cx| {
+                hub.keeper = known;
+                hub.follow_shared_mods(cx);
+            });
             let open = hub.downgrade();
             cx.on_window_closed(move |cx, _| {
                 if open
@@ -437,7 +457,11 @@ fn main() {
             })
             .detach_and_log_err(cx);
         });
-    if RESTART.load(Ordering::Relaxed) {
+    let restarts = RESTART.load(Ordering::Relaxed);
+    if let Some(keeper) = keeper {
+        keeper.goodbye(!restarts);
+    }
+    if restarts {
         let started = frame::give_up(held)
             .and_then(|()| versions::program())
             .and_then(|program| Command::new(program).spawn());

@@ -27,6 +27,8 @@ it its own Beacon engine.
 | `src/board.rs`, `src/board/`, `src/ui/session/board.rs`, `src/ui/session/board/`, `src/ui/session/following.rs`, `src/ui/session/figures.rs` | Visual board beside a conversation: data model, storage, folding, comments, keyboard, cards that follow a terminal or pull request, and rendering |
 | `src/setup/` | Reads and updates each agent's configuration through the agent's CLI |
 | `src/terminal/` | Terminal emulation: ConPTY, screen buffer, input, links, command markers, prompt selection and question detection |
+| `src/keeper/`, `src/terminal/kept.rs` | The process that keeps terminals running while Lattice restarts, its messages, and Lattice's side of it (Windows) |
+| `src/screen/` | A terminal's screen as text that another terminal can read back (Windows) |
 | `src/ui/`, `src/ui/parts.rs` | Main window, panels, tabs and shared UI components |
 | `src/ui/viewer/` | Code and file viewer: text, history, conflicts, formats, tables, images and hex |
 | `src/office/`, `assets/office/` | Reads and renders Word, PowerPoint and Excel files as pages |

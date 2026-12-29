@@ -259,6 +259,18 @@ pub fn end_if_it_stays(pid: u32) {
     }
 }
 
+pub fn end_now(pid: u32) -> io::Result<()> {
+    let process =
+        open(pid, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE).ok_or_else(io::Error::last_os_error)?;
+    unsafe {
+        if TerminateProcess(process.as_raw_handle(), 1) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        WaitForSingleObject(process.as_raw_handle(), TIME_TO_END);
+    }
+    Ok(())
+}
+
 fn created(pid: u32) -> Option<u64> {
     let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
     let mut times = [FILETIME::default(); 4];

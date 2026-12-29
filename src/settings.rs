@@ -8,8 +8,10 @@ use crate::docks::Docks;
 use crate::files;
 use crate::groups::Groups;
 use crate::panes::Tree;
+use crate::scripts::Script;
 use crate::shared_mods::KeptText;
 use crate::tall::WindowLayout;
+use crate::terminal::Back;
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -849,6 +851,12 @@ pub enum SavedTab {
     },
     Shell {
         cwd: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kept: Option<String>,
+    },
+    Script {
+        script: Box<Script>,
+        kept: String,
     },
     File {
         path: PathBuf,
@@ -885,7 +893,20 @@ impl From<SavedTab> for crate::ui::Open {
     fn from(saved: SavedTab) -> Self {
         match saved {
             SavedTab::Session { id } => Self::Session(id),
-            SavedTab::Shell { cwd } => Self::Shell(cwd),
+            SavedTab::Shell { cwd, kept: None } => Self::Shell(cwd),
+            SavedTab::Shell {
+                cwd,
+                kept: Some(id),
+            } => Self::Back(Box::new(Back {
+                id,
+                cwd,
+                script: None,
+            })),
+            SavedTab::Script { script, kept } => Self::Back(Box::new(Back {
+                id: kept,
+                cwd: None,
+                script: Some(*script),
+            })),
             SavedTab::File { path } => Self::File(path),
             SavedTab::Web { url } => Self::Web(url),
             SavedTab::Strata => Self::Strata("/"),

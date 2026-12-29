@@ -41,6 +41,9 @@ fn verb(count: usize, one: &'static str, more: &'static str) -> &'static str {
 }
 
 fn held_by(tab: &SessionTab, closes: bool, cx: &App) -> Option<Holds> {
+    if !closes && tab.lives_on(cx) {
+        return None;
+    }
     let holds = tab.holds(cx).filter(|holds| match holds {
         Holds::Asks { since_ms } => closes || now_ms() < since_ms + WAITS_FOR_AN_ANSWER,
         Holds::You => !closes,

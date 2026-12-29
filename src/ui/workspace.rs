@@ -23,6 +23,7 @@ mod looking;
 pub mod packing;
 #[cfg(test)]
 mod restart_tests;
+mod returning;
 mod rules;
 mod running;
 pub mod saved;
@@ -116,7 +117,7 @@ use crate::panes::{Rect, Side, Tree};
 use crate::scopes::lead;
 use crate::settings::{SavedPane, SavedTab, Shared, TabGroup, WindowPlace};
 use crate::shared_mods::Part;
-use crate::terminal::Find;
+use crate::terminal::{Find, LIVES_ON};
 use crate::theme::{self, ink};
 use crate::versions::RESTART;
 use gpui_kit::assets::IconName;
@@ -543,6 +544,7 @@ fn subject_of(open: &Open) -> (Subject, Sort) {
             (Subject::Own, Sort::Terminal)
         }
         Open::Shell(cwd) => (Subject::Shell(cwd.clone()), Sort::Terminal),
+        Open::Back(_) => (Subject::Own, Sort::Terminal),
         Open::File(path) | Open::FileAt { path, .. } => match pdf(path) {
             Some(url) => (Subject::Page(url), Sort::Web),
             None => (Subject::File(path.clone()), Sort::File),
@@ -858,10 +860,7 @@ impl View {
                 let view = view.read(cx);
                 match (&view.id, view.agent) {
                     (Some(id), _) => Some(SavedTab::Session { id: id.clone() }),
-                    (None, None) if view.runs_a_program() => None,
-                    (None, None) => Some(SavedTab::Shell {
-                        cwd: view.folder(cx),
-                    }),
+                    (None, None) => view.saved_terminal(cx),
                     (None, Some(_)) => None,
                 }
             }
@@ -1148,6 +1147,7 @@ impl Workspace {
             this.open_waiting(cx);
         }
         this.hub.update(cx, |hub, cx| hub.follow_handed(cx));
+        this.look_behind(window, cx);
         this
     }
 
@@ -1538,8 +1538,14 @@ impl Workspace {
         let mut placed = BTreeMap::new();
         for (at, parcel) in packed.tabs.into_iter().enumerate() {
             let mut known = None;
+            let parcel = match parcel {
+                Parcel::Saved(tab) => match self.comes_back(tab, cx) {
+                    Some(tab) => Parcel::Saved(tab),
+                    None => continue,
+                },
+                parcel => parcel,
+            };
             let (view, subscription) = match parcel {
-                Parcel::Saved(SavedTab::Unknown) => continue,
                 Parcel::Saved(tab)
                     if saved_feature(&tab)
                         .is_some_and(|feature| !self.hub.read(cx).on(feature)) =>
@@ -1616,6 +1622,11 @@ impl Workspace {
             }
             Open::Shell(cwd) => {
                 let view = cx.new(|cx| SessionTab::shell(hub, cwd, window, cx));
+                self.session_view(view, window, cx)
+            }
+            Open::Back(back) => {
+                let view = cx.new(|cx| SessionTab::back(hub, *back, window, cx));
+                view.update(cx, |view, cx| view.begin(None, window, cx));
                 self.session_view(view, window, cx)
             }
             Open::File(path) | Open::FileAt { path, .. } => match pdf(&path) {
@@ -2970,6 +2981,7 @@ impl Workspace {
     }
 
     fn leave_all(&mut self, cx: &mut Context<Self>) {
+        LIVES_ON.store(RESTART.load(Ordering::Relaxed), Ordering::Relaxed);
         let is_out_of_sight = self.hub.read(cx).restarting.closes;
         let screens = self.hub.update(cx, |hub, _| {
             hub.without_tab.clear();

@@ -35,7 +35,7 @@ impl Listener {
     pub fn new(name: &str) -> io::Result<Self> {
         Ok(Self {
             name: name.to_owned(),
-            waiting: instance(name, FILE_FLAG_FIRST_PIPE_INSTANCE)?,
+            waiting: instance(name, FILE_FLAG_FIRST_PIPE_INSTANCE, 4 * 1024)?,
         })
     }
 
@@ -43,7 +43,7 @@ impl Listener {
         opened(&self.waiting)?;
         Ok(std::mem::replace(
             &mut self.waiting,
-            instance(&self.name, 0)?,
+            instance(&self.name, 0, 4 * 1024)?,
         ))
     }
 }
@@ -87,7 +87,7 @@ pub fn peer(pipe: &Pipe) -> io::Result<u32> {
     Ok(pid)
 }
 
-fn instance(name: &str, first: u32) -> io::Result<File> {
+pub fn instance(name: &str, flags: u32, takes: u32) -> io::Result<File> {
     let name = name.encode_utf16().chain([0]).collect::<Vec<_>>();
     unsafe {
         let mut only_the_owner = ptr::null_mut();
@@ -102,11 +102,11 @@ fn instance(name: &str, first: u32) -> io::Result<File> {
         }
         let pipe = CreateNamedPipeW(
             name.as_ptr(),
-            PIPE_ACCESS_DUPLEX | first,
+            PIPE_ACCESS_DUPLEX | flags,
             PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             64 * 1024,
-            4 * 1024,
+            takes,
             0,
             &SECURITY_ATTRIBUTES {
                 nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
