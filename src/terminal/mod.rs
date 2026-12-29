@@ -37,6 +37,7 @@ pub use shells::tagged;
 
 use crate::mailbox::Mailbox;
 use crate::theme::ink;
+use crate::trusting::Answers;
 use crate::ui::asker::About;
 use crate::ui::autoscroll::{self, Autoscroll, Autoscrolls, autoscrolled};
 use crate::ui::list::List;
@@ -153,7 +154,6 @@ pub enum TerminalEvent {
     Standing,
     #[cfg(windows)]
     Missing,
-    #[cfg(windows)]
     Failed(String),
 }
 
@@ -234,6 +234,7 @@ pub struct Terminal {
     tags: tags::Tags,
     problems: Option<(Entity<List>, Subscription)>,
     _listing: Option<Task<()>>,
+    _starting: Option<Task<()>>,
 }
 
 impl EventEmitter<TerminalEvent> for Terminal {}
@@ -421,6 +422,55 @@ impl Terminal {
         Self::attach(launch.start()?, launch, settings, cx)
     }
 
+    pub fn open_after(
+        answers: Option<Answers>,
+        launch: Launch,
+        settings: &Settings,
+        cx: &mut App,
+    ) -> std::io::Result<Entity<Self>> {
+        let Some(answers) = answers else {
+            return Self::open(launch, settings, cx);
+        };
+        launch.check_folder()?;
+        let listener = listener();
+        let term = screen(listener.clone(), settings);
+        let saved = cx.background_spawn(async move { answers.save() });
+        Ok(cx.new(|cx| {
+            let mut this = Self::new(term, launch, settings, cx);
+            this._events = Some(Self::listen(listener.clone(), cx));
+            this._starting = Some(cx.spawn(async move |this, cx| {
+                saved.await;
+                this.update(cx, |this: &mut Self, cx| {
+                    if !this.stopped {
+                        this.start_here(listener, Vec::new(), cx);
+                    }
+                })
+                .ok();
+            }));
+            this
+        }))
+    }
+
+    fn start_here(&mut self, listener: Listener, early: Vec<u8>, cx: &mut Context<Self>) {
+        let started = self
+            .launch
+            .start()
+            .and_then(|pty| run(pty, self.term.clone(), listener));
+        match started {
+            Ok((sender, pid)) => {
+                self.sender = Some(sender);
+                self.pid = pid;
+                self.began = Instant::now();
+                let size = std::mem::replace(&mut self.size, FIRST_SIZE);
+                self.resize(size);
+                if !early.is_empty() {
+                    self.write(early);
+                }
+            }
+            Err(problem) => cx.emit(TerminalEvent::Failed(problem.to_string())),
+        }
+    }
+
     fn attach(
         pty: tty::Pty,
         launch: Launch,
@@ -458,6 +508,7 @@ impl Terminal {
             tags: tags::Tags::new(&launch),
             problems: None,
             _listing: None,
+            _starting: None,
             launch,
             size: FIRST_SIZE,
             bounds: Bounds::default(),

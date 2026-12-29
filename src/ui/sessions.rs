@@ -33,7 +33,8 @@ use crate::settings::State;
 use crate::standing::{Mark, Standing};
 use crate::terminal::Launch;
 use crate::theme::ink;
-use crate::ui::parts::after;
+use crate::trusting::Answers;
+use crate::ui::parts::{after, spawn_then};
 use crate::ui::scroll::Scrolls;
 use crate::wsl;
 use beacon_core::Request;
@@ -47,7 +48,7 @@ use gpui_kit::*;
 use picking::{ARCHIVED, Picking, Show, UNREAD, both_ways};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 use tree::{Folds, Jobs, Kin, Node, Tree, branches, indent, marks};
@@ -104,16 +105,30 @@ impl Hub {
         .detach();
     }
 
+    pub(super) fn answers(&self, agent: Agent, cwd: &Path, launch: &Launch) -> Option<Answers> {
+        let cwd = launch.cwd.as_deref().unwrap_or(cwd);
+        Answers::missing(agent, cwd, launch, &self.settings, &self.paths.home)
+    }
+
     pub(super) fn open_in_windows_terminal(
         &mut self,
-        wt: &Path,
+        wt: PathBuf,
         launch: Result<Launch, String>,
+        answers: Option<Answers>,
         cx: &mut Context<Self>,
     ) {
-        match launch.and_then(|launch| launch::open_in_windows_terminal(wt, launch)) {
+        let opening = async move {
+            let launch = launch?;
+            if let Some(answers) = answers {
+                answers.save();
+            }
+            launch::open_in_windows_terminal(&wt, launch)
+        };
+        spawn_then(cx, opening, |this, opened, cx| match opened {
             Ok(()) => wsl::expect_a_session(),
-            Err(problem) => self.fail(problem, cx),
-        }
+            Err(problem) => this.fail(problem, cx),
+        })
+        .detach();
     }
 
     pub(super) fn arrange_session(&mut self, id: &str, onto: &str, cx: &mut Context<Self>) {
@@ -1036,7 +1051,11 @@ impl SessionsPanel {
                                 hub.leave_deleted_folder(&mut launch, record.agent, cx);
                                 launch
                             });
-                            hub.open_in_windows_terminal(&wt, launch, cx);
+                            let folder = record.cwd.as_deref().unwrap_or(&hub.paths.home);
+                            let answers = launch.as_ref().ok();
+                            let answers = answers
+                                .and_then(|launch| hub.answers(record.agent, folder, launch));
+                            hub.open_in_windows_terminal(wt, launch, answers, cx);
                         });
                     },
                 ));
@@ -1050,7 +1069,7 @@ impl SessionsPanel {
                         IconName::SquareTerminal,
                         move |hub, _, cx| {
                             let launch = attach(&hub.paths.home, &job);
-                            hub.open_in_windows_terminal(&wt, launch, cx);
+                            hub.open_in_windows_terminal(wt.clone(), launch, None, cx);
                         },
                     ));
                 }

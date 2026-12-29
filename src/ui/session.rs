@@ -23,7 +23,7 @@ use crate::agents::options::Picks;
 use crate::agents::transcript::{self, Transcript};
 use crate::agents::{Agent, Origin, SessionRecord, antigravity, launch};
 use crate::files;
-use crate::live::{Activity, InBeacon, LiveSession};
+use crate::live::{self, Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
 use crate::settings::Settings;
 use crate::standing::Mark;
@@ -1101,7 +1101,6 @@ impl SessionTab {
             }
             #[cfg(windows)]
             TerminalEvent::Missing => self.is_missing(window, cx),
-            #[cfg(windows)]
             TerminalEvent::Failed(problem) => {
                 self.terminal = None;
                 self.problem = Some(not_started(problem));
@@ -1124,7 +1123,9 @@ impl SessionTab {
             self.look = look;
             self.list.remeasure();
         }
+        self.follow_its_job(cx);
         self.adopt_meant(cx);
+        self.own_up(cx);
         if self.agent.is_some()
             && self.id.is_none()
             && !self.has_meant()
@@ -1348,7 +1349,54 @@ impl SessionTab {
         self.measure_from(0);
     }
 
+    pub fn is_still_unnamed(&self, cx: &App) -> bool {
+        self.id.is_none() && self.is_running(cx)
+    }
+
+    fn follow_its_job(&mut self, cx: &App) {
+        if let Some((id, terminal)) = self.id.as_ref().zip(self.terminal.as_ref()) {
+            let args = terminal.read(cx).args();
+            let attached = self.hub.read(cx).jobs.iter().find(|job| {
+                let mut pairs = args.windows(2);
+                pairs.any(|pair| pair[0] == "attach" && pair[1] == job.id)
+            });
+            if let Some(job) = attached.filter(|job| job.session_id != *id) {
+                self.direct.meant = Some(job.session_id.clone());
+            }
+        }
+    }
+
+    fn own_session(&self, cx: &App) -> Option<String> {
+        let terminal = self.terminal.as_ref().filter(|_| self.is_running(cx))?;
+        let pid = terminal.read(cx).pid()?;
+        self.direct.meant.clone().or_else(|| {
+            let home = &self.hub.read(cx).paths.home;
+            live::session_of(home, pid).filter(|_| self.agent == Some(Agent::Claude))
+        })
+    }
+
+    fn own_up(&self, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let is_strange = |session: &LiveSession| {
+            session.agent == self.agent
+                && !hub.claimed.contains(&session.id)
+                && hub.session(&session.id).is_none()
+        };
+        if self.id.is_some() || self.agent.is_none() || !hub.live.sessions.iter().any(is_strange) {
+            return;
+        }
+        let own = self.own_session(cx);
+        if let Some(id) = own.filter(|id| self.hub.read(cx).live_session(id).is_some()) {
+            let tab = cx.weak_entity();
+            self.hub.update(cx, |hub, cx| {
+                hub.unnamed.insert(id, tab);
+                hub.hear_again(cx);
+            });
+        }
+    }
+
     fn adopt(&mut self, cx: &mut Context<Self>) {
+        let own = self.own_session(cx);
         let hub = self.hub.read(cx);
         let live = hub.live.sessions.iter();
         let live = live.map(|live| (&live.id, live.agent, &live.cwd));
@@ -1372,7 +1420,12 @@ impl SessionTab {
                 && !hub.claimed.contains(*id)
                 && is_new(id)
         });
-        if let Some(id) = found.map(|(id, ..)| id.clone()) {
+        let is_known = |id: &String| hub.unnamed.contains_key(id) || hub.session(id).is_some();
+        let found = match own {
+            Some(own) => Some(own).filter(|id| is_known(id) && !hub.claimed.contains(id)),
+            None => found.map(|(id, ..)| id.clone()),
+        };
+        if let Some(id) = found {
             self.hub.update(cx, |hub, _| hub.claimed.insert(id.clone()));
             self.id = Some(id);
             self.fetch_board(cx);

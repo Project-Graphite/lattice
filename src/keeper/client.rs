@@ -292,8 +292,19 @@ impl Keeper {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn open(
         &self,
+        id: String,
+        start: Option<Start>,
+        hears: impl Fn(News) + Send + Sync + 'static,
+    ) -> Line {
+        self.open_after(|| {}, id, start, hears)
+    }
+
+    pub fn open_after(
+        &self,
+        first: impl FnOnce() + Send + 'static,
         id: String,
         start: Option<Start>,
         hears: impl Fn(News) + Send + Sync + 'static,
@@ -315,7 +326,10 @@ impl Keeper {
         });
         let (writing, reading) = (shared.clone(), shared.clone());
         std::thread::spawn(move || writing.write());
-        std::thread::spawn(move || reading.follow(start));
+        std::thread::spawn(move || {
+            first();
+            reading.follow(start);
+        });
         Line(shared)
     }
 }

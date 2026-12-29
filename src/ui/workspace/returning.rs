@@ -235,7 +235,7 @@ mod tests {
             };
             let settings = Settings::default();
             cx.update(|cx| {
-                Terminal::open_kept(&home.keeper, launch, None, tab, &settings, cx).unwrap()
+                Terminal::open_kept(&home.keeper, launch, None, tab, None, &settings, cx).unwrap()
             })
         });
         home.until("both", |home| {
