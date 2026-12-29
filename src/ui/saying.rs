@@ -3,11 +3,12 @@ use super::remarks::{At, Remark};
 use super::resuming::is_ours;
 use super::session::Notice;
 use super::{Hub, HubEvent, now_ms};
-use crate::agents::{Agent, launch};
+use crate::agents::{Agent, accounts, launch, send_now};
 use crate::board::Comment;
 use crate::live::Activity;
 use crate::terminal::Terminal;
 use crate::wsl;
+use beacon_core::accounts::config_dir_of_transcript;
 use gpui_kit::*;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -17,11 +18,15 @@ use std::time::Duration;
 const LOOKS_AGAIN: Duration = Duration::from_secs(1);
 const PICTURE_LANDS: Duration = Duration::from_millis(600);
 const PASTE_LANDS: Duration = Duration::from_millis(150);
+const KEYS_LAND: Duration = Duration::from_secs(1);
+const SHELL_COMMAND_LANDS: Duration = Duration::from_millis(400);
+const TURN_GIVES_WAY: Duration = Duration::from_secs(3);
 const TURN_STARTS: Duration = Duration::from_secs(10);
 pub const COMMAND_ENDS: Duration = Duration::from_millis(1500);
 const NOT_HERE: &str = "Session not running in Lattice";
 pub const NOT_READY: &str = "Agent not ready for messages yet";
 pub const HAS_DRAFT: &str = "Send or clear the terminal text first";
+const ONLY_QUEUED: &str = "Claude Code queued the message instead of sending it now. That needs Claude Code 2.1.275 or later and a key for chat:sendNow";
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +147,13 @@ impl Message {
         messages
     }
 
+    fn is_left_in(&self, terminal: &Terminal) -> bool {
+        let letters = |text: &str| text.split_whitespace().collect::<String>();
+        terminal.unsent().is_some_and(|unsent| {
+            !unsent.is_plain || letters(&unsent.text) == letters(&self.whole())
+        })
+    }
+
     pub fn is_command(&self) -> bool {
         self.about.is_none() && self.text.starts_with(['/', '!'])
     }
@@ -180,6 +192,7 @@ pub struct Queue {
     pub(super) terminal: Option<WeakEntity<Terminal>>,
     texts: VecDeque<Message>,
     typed_at: Option<u64>,
+    cut_at: Option<u64>,
     waiting: Option<Task<()>>,
 }
 
@@ -216,11 +229,11 @@ pub fn rests(activity: Activity) -> bool {
     )
 }
 
-pub(super) fn type_into(
+fn put_in_prompt(
     terminal: &Entity<Terminal>,
     message: &Message,
     cx: &mut App,
-) -> Result<(), String> {
+) -> Result<Task<()>, String> {
     if !terminal.read(cx).takes_a_paste() {
         return Err(NOT_READY.to_owned());
     }
@@ -235,7 +248,7 @@ pub(super) fn type_into(
         wait = lands;
     }
     let pasted = terminal.downgrade();
-    cx.spawn(async move |cx| {
+    Ok(cx.spawn(async move |cx| {
         cx.background_executor().timer(wait).await;
         for (piece, lands) in pieces {
             pasted
@@ -243,7 +256,19 @@ pub(super) fn type_into(
                 .ok();
             cx.background_executor().timer(lands).await;
         }
-        pasted.update(cx, |terminal, _| terminal.send()).ok();
+    }))
+}
+
+pub(super) fn type_into(
+    terminal: &Entity<Terminal>,
+    message: &Message,
+    cx: &mut App,
+) -> Result<(), String> {
+    let landed = put_in_prompt(terminal, message, cx)?;
+    let terminal = terminal.downgrade();
+    cx.spawn(async move |cx| {
+        landed.await;
+        terminal.update(cx, |terminal, _| terminal.send()).ok();
     })
     .detach();
     Ok(())
@@ -271,6 +296,16 @@ pub(super) fn type_comment(
         }
     })
     .detach();
+}
+
+fn free_after(wait: Duration, id: String, cx: &Context<Hub>) -> Task<()> {
+    let waited = cx.background_executor().timer(wait);
+    after(waited, cx, move |this, (), cx| {
+        if let Some(queue) = this.held.get_mut(&id) {
+            queue.typed_at = None;
+        }
+        this.type_held(cx);
+    })
 }
 
 pub fn as_a_prompt(text: String) -> String {
@@ -434,6 +469,61 @@ impl Hub {
         }
     }
 
+    pub(super) fn type_now(
+        &mut self,
+        id: Option<&str>,
+        terminal: &Entity<Terminal>,
+        message: &Message,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let landed = put_in_prompt(terminal, message, cx)?;
+        let record = id.and_then(|id| self.session(id));
+        let folder = terminal.read(cx).env("CLAUDE_CONFIG_DIR").map(Path::new);
+        let folder = folder
+            .or_else(|| config_dir_of_transcript(&record?.transcript))
+            .map_or_else(|| accounts::claude_home(&self.paths.home), Path::to_owned);
+        let keys = cx
+            .background_executor()
+            .spawn(async move { send_now::keys(&folder.join("keybindings.json")) });
+        let (id, terminal) = (id.map(str::to_owned), terminal.downgrade());
+        let message = message.clone();
+        let is_shell_command = message.about.is_none() && message.text.starts_with('!');
+        cx.spawn(async move |this, cx| {
+            let keys = keys.await;
+            landed.await;
+            this.update(cx, |this, _| {
+                if let Some(queue) = id.and_then(|id| this.held.get_mut(&id)) {
+                    queue.cut_at = Some(now_ms());
+                }
+            })
+            .ok();
+            for wait in [
+                Some(Duration::ZERO),
+                is_shell_command.then_some(SHELL_COMMAND_LANDS),
+            ] {
+                if let Some((keys, wait)) = keys.clone().zip(wait) {
+                    cx.background_executor().timer(wait).await;
+                    terminal
+                        .update(cx, |terminal, _| terminal.send_with(keys))
+                        .ok();
+                }
+            }
+            cx.background_executor().timer(KEYS_LAND).await;
+            let is_left = terminal.update(cx, |terminal, _| {
+                let is_left = message.is_left_in(terminal);
+                if is_left {
+                    terminal.send();
+                }
+                is_left
+            });
+            if is_left.unwrap_or_default() {
+                this.update(cx, |this, cx| this.fail(ONLY_QUEUED, cx)).ok();
+            }
+        })
+        .detach();
+        Ok(())
+    }
+
     pub(super) fn say_now(
         &mut self,
         id: &str,
@@ -448,13 +538,20 @@ impl Hub {
         let Some(mut message) = Message::joined(&going.cloned().collect()) else {
             return Ok(());
         };
-        let goes_by_itself = message.is_comment() && self.hears_comments(id);
+        let has_draft = |terminal: &Entity<Terminal>| terminal.read(cx).unsent().is_some();
+        let hears_it = message.is_comment() && self.hears_comments(id);
+        let goes_by_itself = |terminal: &Entity<Terminal>| {
+            let has_room = terminal.read(cx).has_prompt() && !has_draft(terminal);
+            hears_it && (is_resting || !has_room)
+        };
         let terminal = self
             .terminal_of(id, cx)
-            .filter(|_| !self.has_taken_over(id) && !goes_by_itself);
-        let has_draft = |terminal: &Entity<Terminal>| terminal.read(cx).unsent().is_some();
+            .filter(|terminal| !self.has_taken_over(id) && !goes_by_itself(terminal));
         if terminal.as_ref().is_some_and(has_draft) {
             return Err(HAS_DRAFT.to_owned());
+        }
+        if !is_resting && let Some(terminal) = &terminal {
+            self.type_now(Some(id), terminal, &message, cx)?;
         }
         let Some(queue) = self.held.get_mut(id) else {
             return Ok(());
@@ -465,9 +562,6 @@ impl Hub {
             queue.texts.push_front(message);
             self.type_held(cx);
         } else {
-            if let Some(terminal) = &terminal {
-                type_into(terminal, &message, cx)?;
-            }
             queue.texts.retain(stays);
             cx.emit(match terminal {
                 Some(_) => HubEvent::Typed(id.to_owned(), message),
@@ -495,6 +589,15 @@ impl Hub {
             if terminal.is_none() && !by_tab {
                 self.held.remove(&id);
                 continue;
+            }
+            if let Some((activity, since)) = state
+                && rests(activity)
+                && activity != Activity::Failed
+                && let Some(cut_at) = queue.cut_at.take()
+                && since.saturating_sub(cut_at) < TURN_GIVES_WAY.as_millis() as u64
+            {
+                queue.typed_at = Some(since);
+                queue.waiting = Some(free_after(TURN_GIVES_WAY, id.clone(), cx));
             }
             let takes_over = queue.texts.front().is_some_and(|first| first.takes_over);
             let is_comment = queue.texts.front().is_some_and(Message::is_comment);
@@ -524,14 +627,7 @@ impl Hub {
                     }
                     _ => cx.emit(HubEvent::Deliver(id.clone(), message)),
                 }
-                let session = id.clone();
-                let waited = cx.background_executor().timer(wait);
-                queue.waiting = Some(after(waited, cx, move |this, (), cx| {
-                    if let Some(queue) = this.held.get_mut(&session) {
-                        queue.typed_at = None;
-                    }
-                    this.type_held(cx);
-                }));
+                queue.waiting = Some(free_after(wait, id.clone(), cx));
             }
         }
         self.held
@@ -670,6 +766,51 @@ pub(super) mod tests {
             env: HashMap::new(),
             image_paste: b"",
         }
+    }
+
+    pub fn telling_keys() -> Launch {
+        let (program, script) = if cfg!(windows) {
+            (
+                "powershell.exe",
+                "$heard = ''; \
+                 [Console]::Write([string][char]27 + '[?2004h'); while ($true) { \
+                 $key = [int][Console]::ReadKey($true).KeyChar; \
+                 if ($key -and $key -lt 27) { $heard += \"$key \"; [Console]::Title = $heard } }",
+            )
+        } else {
+            (
+                "sh",
+                "stty raw -echo; printf '\\033[?2004h'; heard=; while :; do \
+                 key=$(dd bs=1 count=1 2>/dev/null | od -An -tu1 | tr -d ' '); \
+                 [ -n \"$key\" ] || exit; [ \"$key\" -lt 27 ] || continue; \
+                 heard=\"$heard$key \"; printf '\\033]2;%s\\007' \"$heard\"; done",
+            )
+        };
+        let flag = if cfg!(windows) { "-Command" } else { "-c" };
+        Launch {
+            program: program.to_owned(),
+            args: ["-NoProfile"]
+                .into_iter()
+                .filter(|_| cfg!(windows))
+                .chain([flag, script])
+                .map(str::to_owned)
+                .collect(),
+            ..echoing()
+        }
+    }
+
+    pub fn move_the_key(told: &mut Told) {
+        let home = told.hub.read_with(told.cx, |hub, _| hub.paths.home.clone());
+        let folder = accounts::claude_home(&home);
+        std::fs::create_dir_all(&folder).unwrap();
+        let moved = r#"{"bindings": [{"context": "Chat", "bindings":
+            {"ctrl+x ctrl+s": null, "ctrl+k ctrl+n": "chat:sendNow"}}]}"#;
+        std::fs::write(folder.join("keybindings.json"), moved).unwrap();
+    }
+
+    pub fn keys_in(terminal: &Entity<Terminal>, cx: &App) -> String {
+        let title = terminal.read(cx).title().unwrap_or_default();
+        title.trim().to_owned()
     }
 
     pub fn live(id: &str, activity: Activity, since_ms: u64) -> LiveSession {
@@ -813,6 +954,124 @@ pub(super) mod tests {
         assert_eq!(say(&mut told, "late"), Err(NOT_HERE.to_owned()));
         drop(terminal);
         told.end();
+    }
+
+    fn hears_keys<'a>(name: &str, cx: &'a mut TestAppContext) -> (Told<'a>, Entity<Terminal>) {
+        let mut told = Told::new(name, cx);
+        move_the_key(&mut told);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(telling_keys(), &settings, cx).unwrap()
+        });
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.terminals.insert("a".to_owned(), terminal.downgrade());
+        });
+        told.until(|cx| terminal.read_with(cx, |terminal, _| terminal.takes_a_paste()));
+        now(&mut told, Activity::Working, 1);
+        (told, terminal)
+    }
+
+    fn first_now(told: &mut Told) -> Result<(), String> {
+        told.hub.clone().update(told.cx, |hub, cx| {
+            let first = hub.held_for("a").next().map(|message| message.number);
+            hub.say_now("a", first, cx)
+        })
+    }
+
+    fn shows(told: &mut Told, terminal: &Entity<Terminal>, draft: &str) {
+        let screen = format!("\x1b[2J\x1b[H{}\r\n❯ {draft}", "─".repeat(60));
+        terminal.update(told.cx, |terminal, cx| terminal.feed(screen.as_bytes(), cx));
+    }
+
+    fn end(told: Told, terminal: Entity<Terminal>) {
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop(terminal);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn sending_now_presses_the_key_for_it_and_never_enter(cx: &mut TestAppContext) {
+        let (mut told, terminal) = hears_keys("now-key", cx);
+        for text in ["oil the hinge", "!echo oiled"] {
+            assert_eq!(say(&mut told, text), Ok(true));
+        }
+        assert_eq!(first_now(&mut told), Ok(()));
+        assert_eq!(waiting(&mut told), 1);
+        told.until(|cx| cx.read(|cx| keys_in(&terminal, cx)) == "11 14");
+        told.cx.executor().advance_clock(KEYS_LAND * 2);
+        told.cx.run_until_parked();
+        assert_eq!(first_now(&mut told), Ok(()));
+        assert_eq!(waiting(&mut told), 0);
+        told.until(|cx| cx.read(|cx| keys_in(&terminal, cx)) == "11 14 11 14 11 14");
+        end(told, terminal);
+    }
+
+    #[gpui_kit::test]
+    fn a_message_the_key_left_in_the_prompt_is_queued_with_enter(cx: &mut TestAppContext) {
+        let (mut told, terminal) = hears_keys("now-left", cx);
+        let hub = told.hub.clone();
+        let said = std::rc::Rc::<std::cell::RefCell<Vec<_>>>::default();
+        let heard = said.clone();
+        told.cx.update(|_, cx| {
+            cx.subscribe(&hub, move |_, event, _| {
+                if let HubEvent::Said(text, true) = event {
+                    heard.borrow_mut().push(text.to_string());
+                }
+            })
+            .detach();
+        });
+        assert_eq!(say(&mut told, "oil the hinge"), Ok(true));
+        assert_eq!(first_now(&mut told), Ok(()));
+        shows(&mut told, &terminal, "something else");
+        told.cx.executor().advance_clock(KEYS_LAND * 2);
+        told.cx.run_until_parked();
+        assert!(said.borrow().is_empty());
+
+        shows(&mut told, &terminal, "");
+        assert_eq!(say(&mut told, "oil the hinge"), Ok(true));
+        assert_eq!(first_now(&mut told), Ok(()));
+        shows(&mut told, &terminal, "oil the hinge");
+        told.until(|cx| cx.read(|cx| keys_in(&terminal, cx)) == "11 14 11 14 13");
+        assert_eq!(*said.borrow(), [ONLY_QUEUED]);
+        drop(hub);
+        end(told, terminal);
+    }
+
+    #[gpui_kit::test]
+    fn what_waits_stays_waiting_while_a_turn_gives_way(cx: &mut TestAppContext) {
+        let (mut told, terminal) = hears_keys("now-cuts", cx);
+        for text in ["oil the hinge", "paint the post"] {
+            assert_eq!(say(&mut told, text), Ok(true));
+        }
+        assert_eq!(first_now(&mut told), Ok(()));
+        told.until(|cx| cx.read(|cx| keys_in(&terminal, cx)) == "11 14");
+        let cut_at = now_ms();
+        now(&mut told, Activity::Finished, cut_at);
+        assert_eq!(waiting(&mut told), 1);
+        now(&mut told, Activity::Working, cut_at + 1);
+        told.cx.executor().advance_clock(TURN_GIVES_WAY * 2);
+        told.cx.run_until_parked();
+        assert_eq!(waiting(&mut told), 1);
+        now(&mut told, Activity::Finished, cut_at + 2);
+        assert_eq!(waiting(&mut told), 0);
+        told.until(|cx| cx.read(|cx| keys_in(&terminal, cx)) == "11 14 13");
+        end(told, terminal);
+    }
+
+    #[gpui_kit::test]
+    fn what_waits_goes_on_when_no_turn_follows(cx: &mut TestAppContext) {
+        let (mut told, terminal) = hears_keys("now-over", cx);
+        for text in ["/effort high", "paint the post"] {
+            assert_eq!(say(&mut told, text), Ok(true));
+        }
+        assert_eq!(first_now(&mut told), Ok(()));
+        told.until(|cx| cx.read(|cx| keys_in(&terminal, cx)) == "11 14");
+        now(&mut told, Activity::Finished, now_ms());
+        assert_eq!(waiting(&mut told), 1);
+        told.cx.executor().advance_clock(TURN_GIVES_WAY);
+        told.cx.run_until_parked();
+        assert_eq!(waiting(&mut told), 0);
+        end(told, terminal);
     }
 
     #[gpui_kit::test]

@@ -557,8 +557,12 @@ impl Terminal {
     }
 
     pub fn send(&mut self) {
+        self.send_with(b"\r".as_slice());
+    }
+
+    pub fn send_with(&mut self, keys: impl Into<Cow<'static, [u8]>>) {
         self.sent = true;
-        self.write(b"\r");
+        self.write(keys);
     }
 
     pub fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -633,6 +637,10 @@ impl Terminal {
         } else {
             path.to_string_lossy().replace('\\', "/")
         }
+    }
+
+    pub fn env(&self, name: &str) -> Option<&str> {
+        self.launch.env.get(name).map(String::as_str)
     }
 
     pub fn args(&self) -> &[String] {

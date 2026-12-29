@@ -680,6 +680,7 @@ impl BoardView {
                     .bg(ink.raised)
                     .invisible()
                     .group_hover("comment", |style| style.visible())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             });
         h_flex()
             .group("comment")
@@ -801,7 +802,7 @@ mod tests {
     use crate::board;
     use crate::direct::{Command, Event};
     use crate::mailbox::locked;
-    use crate::ui::saying::tests::{echoing, live};
+    use crate::ui::saying::tests::{echoing, keys_in, live, move_the_key, telling_keys};
     use crate::ui::session::board::tests::{asks, comment, shown, without_plums};
     use crate::ui::session::link::tests::Wire;
     use crate::ui::session::sleep::tests::{install_an_agent, show_a_prompt};
@@ -964,6 +965,49 @@ mod tests {
             assert!(!screen.contains(words), "{screen}");
         }
         assert_eq!(wire.written(&mut told), "oil");
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_message_or_a_comment_sent_now_presses_claude_codes_own_key(cx: &mut TestAppContext) {
+        let mut told = Told::new("comments-now", cx);
+        move_the_key(&mut told);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(telling_keys(), &settings, cx).unwrap()
+        });
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.live.sessions = vec![live("gate", Activity::Idle, 1)];
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        told.until(|cx| terminal.read_with(cx, |terminal, _| terminal.takes_a_paste()));
+        wire.say(&mut told, [Event::Session("gate".to_owned()), Event::Ready]);
+        asks(&wire, &mut told, shown("waiting"));
+        wire.say(&mut told, [Event::Began]);
+        show_a_prompt(told.cx, &terminal, "");
+        assert_eq!(wire.press(&mut told, "o i l ctrl-enter"), "");
+        told.until(|cx| cx.read(|cx| keys_in(&terminal, cx)) == "11 14");
+        let said = |tab: &SessionTab, _: &App| tab.conversation.said();
+        let said = wire.tab.read_with(told.cx, said);
+        assert_eq!(said.iter().filter(|text| *text == "oil").count(), 1);
+
+        comment(&wire, "Pears", "s w e e t enter", &mut told);
+        assert_eq!(states(&wire.tab, &mut told), [state("sweet", QUEUED)]);
+        wire.tab.update(told.cx, |tab, cx| {
+            let shown = tab.commented(tab.comments(cx), cx).shown;
+            tab.send_waiting(shown[0].waits, cx);
+        });
+        told.until(|cx| {
+            let keys = cx.read(|cx| keys_in(&terminal, cx));
+            keys.len() > "11 14".len() && keys.ends_with("11 14")
+        });
+        assert_eq!(states(&wire.tab, &mut told), [state("sweet", "Sent")]);
+        let commands = locked(&wire.commands);
+        let is_comment = |command: &Command| matches!(command, Command::Comment { .. });
+        assert!(!commands.iter().any(is_comment));
+        drop(commands);
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));
         told.end();

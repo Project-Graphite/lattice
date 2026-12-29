@@ -1399,6 +1399,29 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn sending_a_waiting_comment_from_its_card_does_not_open_it_again(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-send-now", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        asks(&wire, &mut told, shown("waiting"));
+        wire.say(&mut told, [Event::Began]);
+        comment(&wire, "Plums", "r i p e enter", &mut told);
+        assert!(wire.sent().is_empty());
+        let board = board_of(&wire.tab, &mut told);
+        let card = place_of(&board, "Plums", &mut told);
+        let arrow = card.bottom_right() - point(px(36.), px(18.));
+        told.cx.simulate_mouse_move(arrow, None, Modifiers::none());
+        told.cx.run_until_parked();
+        told.cx.simulate_click(arrow, Modifiers::none());
+        told.cx.run_until_parked();
+        assert_eq!(wire.sent().len(), 1);
+        let ripe = ("Plums".to_owned(), "ripe".to_owned(), Went::Unsent, false);
+        assert_eq!(commented(&wire.tab, &mut told), [ripe]);
+        drop((board, wire));
+        told.end();
+    }
+
+    #[gpui_kit::test]
     fn a_comment_you_are_writing_is_kept_when_the_board_goes(cx: &mut TestAppContext) {
         let mut told = Told::new("board-goes", cx);
         let wire = Wire::new(&mut told, None);

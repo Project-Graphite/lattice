@@ -215,12 +215,19 @@ impl SessionTab {
                 self.deliver(message.clone(), cx);
                 Ok(false)
             }
-            (None, Some(terminal)) | (Some(_), Some(terminal)) if now || self.id.is_none() => {
-                type_into(&terminal, &message, cx).map(|()| {
+            (id, Some(terminal)) if now => {
+                let typed = self.hub.update(cx, |hub, cx| {
+                    hub.type_now(id.as_deref(), &terminal, &message, cx)
+                });
+                typed.map(|()| {
                     self.show_said(&message);
                     false
                 })
             }
+            (None, Some(terminal)) => type_into(&terminal, &message, cx).map(|()| {
+                self.show_said(&message);
+                false
+            }),
             (Some(id), _) => {
                 let id = id.clone();
                 self.hub

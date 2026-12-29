@@ -60,7 +60,7 @@ Sessions open in the terminal by default. Under **Settings > Agents**, set **New
 - **Add your selection** from a file, conversation or terminal with `Alt+K`.
 - **Set the model, effort and permissions** below the text. The choices come from the agent you have installed.
 - **Use commands.** Type `/` for the agent's commands. `/usage`, `/context` and `/status` open a panel over the box, and commands such as `/mcp` and `/permissions` open that agent under **Settings > Agents**.
-- **Queue messages.** A message sent while the agent works waits for the turn to end. `Ctrl+Enter` or **Send now** sends it immediately. Drag waiting messages to reorder them, or edit them with the pencil.
+- **Queue messages.** A message sent while the agent works waits for the turn to end. `Ctrl+Enter` or **Send now** sends it right away. Claude Code then stops what it is writing and reads the message, and a command or helper that is running goes on in the background. This needs Claude Code 2.1.275 or later: an older one still queues the message, and Lattice says so. Codex and Antigravity take the message into the running turn. Drag waiting messages to reorder them, or edit them with the pencil.
 - **Stop at any time.** `Esc` stops the turn and puts waiting messages back in the box.
 - **Accept suggestions.** When Claude Code suggests your next message, `Tab` accepts it.
 - **Ask from anywhere.** Press `Ctrl+I` on a file, selection, diff, web page or terminal to ask a new or running session about it. Options that skip permission checks are marked in red and never remembered.

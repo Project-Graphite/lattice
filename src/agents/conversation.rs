@@ -156,7 +156,7 @@ impl Conversation {
             self.start_over();
         }
         self.times.extend(times);
-        let first = if from_the_start {
+        let mut first = if from_the_start {
             entries
                 .iter()
                 .rposition(|entry| matches!(entry, Entry::User(_)))
@@ -169,6 +169,15 @@ impl Conversation {
             0
         };
         if from_the_start {
+            let is_said = |entry: &Entry| matches!(entry, Entry::User(_));
+            let live = self.live.iter().zip(&self.entries[self.saved()..]);
+            let live = live.filter(|(_, piece)| is_said(piece)).collect::<Vec<_>>();
+            if let Some((known, piece)) = live.first() {
+                let said = entries.iter().enumerate().rev();
+                let said = said.filter(|(_, entry)| is_said(entry)).take(live.len());
+                let same = said.filter(|(_, entry)| is_same(known, piece, entry));
+                first = same.last().map_or(first, |(at, _)| at);
+            }
             self.since = first;
         }
         let mut pieces = self.entries.split_off(self.saved());
@@ -1028,6 +1037,32 @@ mod tests {
         assert_eq!(talk.entries[1], reply("Half an"));
         talk.take(read(vec![reply("Half an")], false));
         assert_eq!(talk.entries, [user("Go"), reply("Half an")]);
+    }
+
+    #[test]
+    fn a_first_turn_cut_by_a_message_is_not_doubled_by_its_saved_copy() {
+        let mut talk = Conversation::default();
+        talk.say("said-1".to_owned(), "go on".to_owned());
+        talk.hear(text("a", "Oiling the hi"));
+        talk.say("said-2".to_owned(), "go on".to_owned());
+        talk.hear(Event::Over(Ending::Stopped));
+        talk.hear(text("b", "Painting"));
+        let saved = [user("go on"), reply("Oiling the hinge"), user("go on")];
+        talk.take(read(saved.to_vec(), true));
+        let shown = [saved.as_slice(), &[reply("Painting")]].concat();
+        assert_eq!(talk.entries, shown);
+        assert_eq!(talk.live.len(), 1);
+
+        let mut later = Conversation::default();
+        later.say("said-1".to_owned(), "go on".to_owned());
+        let saved = [
+            user("go on"),
+            reply("Done"),
+            user("paint it"),
+            reply("Done"),
+        ];
+        later.take(read(saved.to_vec(), true));
+        assert_eq!(later.entries, [saved.as_slice(), &[user("go on")]].concat());
     }
 
     #[test]

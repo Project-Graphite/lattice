@@ -18,6 +18,7 @@ pub mod proposal;
 pub mod review;
 pub mod said;
 pub mod saved;
+pub mod send_now;
 pub mod steps;
 pub mod terminal_state;
 pub mod text;
