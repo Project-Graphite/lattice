@@ -87,16 +87,20 @@ token that changes at every start. See [Connecting another program](connection.m
 
 ## Terminals on Windows
 
-Your shells and scripts run in the keeper, a second `lattice.exe` without a window, so they go on when Lattice restarts or
-crashes. Lattice starts it with the first terminal. The keeper holds each terminal's screen and history in memory only and
-sends them again when Lattice is back. It ends 30 seconds after Lattice is gone if no terminal is left. When you close
-Lattice, it ends with its terminals.
+Your shells and scripts, and commands an agent runs in a tab, run in the keeper, a second `lattice.exe` without a window,
+so they go on when Lattice restarts or crashes. Lattice starts it with the first terminal. The keeper holds each
+terminal's screen and history in memory only and sends them again when Lattice is back. The values a script takes from
+`tasks.json` stay in memory too: Lattice saves an open script without them. The keeper ends 30 seconds after Lattice is
+gone if no terminal is left. When you close Lattice, it ends with its terminals.
 
 Lattice and the keeper talk over a named pipe that only your Windows account can open, with a token that changes at every
 start of the keeper. If the keeper can't start, a new terminal runs in Lattice itself and ends with it. If it stops
 answering, the terminal says **No response** and offers **Try again** and **Stop session**.
 
-Agents, and commands an agent runs in a tab, run in Lattice itself.
+Agents that Lattice starts run in Lattice itself. An agent whose command you type runs in your shell and goes on with it.
+Before Lattice resumes a session, it checks that no program still has it open: the agents running on the PC and in WSL,
+their commands, and the session files they use. If one does, or if the keeper doesn't answer, the session isn't opened a
+second time.
 
 ## Performance
 

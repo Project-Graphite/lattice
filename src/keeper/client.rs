@@ -204,6 +204,20 @@ struct Asks {
     is_silent: bool,
 }
 
+impl Asks {
+    fn put(&mut self, kind: u8, body: Vec<u8>) {
+        self.queue.retain(|(known, _)| *known != kind);
+        self.queue.push_back((kind, body));
+    }
+
+    fn next(&mut self) -> Option<(u8, Vec<u8>)> {
+        match self.queue.front() {
+            Some((ask::END, body)) => Some((ask::END, body.clone())),
+            _ => self.queue.pop_front(),
+        }
+    }
+}
+
 struct Shared {
     keeper: Keeper,
     id: String,
@@ -227,10 +241,7 @@ impl Line {
     }
 
     fn ask(&self, kind: u8, body: Vec<u8>) {
-        let mut asks = locked(&self.0.asks);
-        asks.queue.retain(|(known, _)| *known != kind);
-        asks.queue.push_back((kind, body));
-        drop(asks);
+        locked(&self.0.asks).put(kind, body);
         self.0.changed.notify_all();
     }
 
@@ -269,8 +280,11 @@ impl Line {
     }
 
     pub fn end(&self) {
-        locked(&self.0.asks).is_closed = true;
-        self.stop();
+        let mut asks = locked(&self.0.asks);
+        asks.is_closed = true;
+        asks.put(ask::END, Vec::new());
+        drop(asks);
+        self.0.changed.notify_all();
     }
 
     pub fn let_go(&self) {
@@ -322,20 +336,21 @@ impl Shared {
                 return;
             }
             if let Some(pipe) = asks.pipe.clone()
-                && let Some((kind, body)) = asks.queue.pop_front()
+                && let Some((kind, body)) = asks.next()
             {
                 if kind == ask::PING {
                     asks.waits_since.get_or_insert_with(Instant::now);
                 }
                 drop(asks);
                 let late = || self.fall_silent();
-                if pipe
-                    .put_slowly(&frame(kind, &body), ANSWERS_WITHIN, late)
-                    .is_err()
-                {
-                    pipe.cut();
-                }
+                let sent = pipe.put_slowly(&frame(kind, &body), ANSWERS_WITHIN, late);
                 asks = locked(&self.asks);
+                if sent.is_err() {
+                    pipe.cut();
+                    asks.pipe.take_if(|known| Arc::ptr_eq(known, &pipe));
+                } else if kind == ask::END {
+                    asks.queue.retain(|(kind, _)| *kind != ask::END);
+                }
                 continue;
             }
             let since = asks.waits_since.filter(|_| !asks.is_silent);

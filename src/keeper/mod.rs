@@ -1,5 +1,7 @@
+mod by_hand;
 mod client;
 mod pipe;
+mod proof;
 mod serve;
 mod start;
 mod terminal;

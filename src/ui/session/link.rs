@@ -1385,7 +1385,7 @@ impl SessionTab {
         self.give_back(window, cx);
         self.conversation.finish();
         if returns {
-            self.launch(window, cx);
+            self.proven(window, cx, Self::launch);
         }
         if self.terminal.is_some() {
             self.reading = !is_leaving || is_unsent;
@@ -1767,7 +1767,7 @@ impl SessionTab {
         self.direct.failed = Some(problem);
         self.give_back(window, cx);
         if !has_stayed && self.direct.had_terminal {
-            self.launch(window, cx);
+            self.proven(window, cx, Self::launch);
         }
         self.reading = true;
         self.awaits = None;

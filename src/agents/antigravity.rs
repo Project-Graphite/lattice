@@ -110,15 +110,15 @@ pub fn helpers(transcript: &Path) -> rusqlite::Result<Vec<PathBuf>> {
     Ok(helpers.into_iter().filter(|path| path.is_file()).collect())
 }
 
-fn conversation(transcript: &Path) -> Option<Connection> {
+pub fn database(transcript: &Path) -> Option<PathBuf> {
     let conversation = transcript.ancestors().nth(3)?;
-    let database = conversation
-        .parent()?
-        .parent()?
-        .join("conversations")
-        .join(conversation.file_name()?)
-        .with_extension("db");
-    read_only(&database).ok()
+    let conversations = conversation.parent()?.parent()?.join("conversations");
+    let database = conversations.join(conversation.file_name()?);
+    Some(database.with_extension("db"))
+}
+
+fn conversation(transcript: &Path) -> Option<Connection> {
+    read_only(&database(transcript)?).ok()
 }
 
 pub struct Steps(Connection);

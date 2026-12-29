@@ -96,6 +96,11 @@ impl SessionTab {
         let Some((id, agent)) = self.id.clone().zip(self.agent) else {
             return;
         };
+        if self.needs_proof(cx) {
+            return self.once_proven(window, cx, move |this, window, cx| {
+                this.pick_up(by_itself, window, cx);
+            });
+        }
         let kept = self
             .hub
             .update(cx, |hub, cx| hub.take_up(&id, by_itself, cx));

@@ -1,10 +1,14 @@
 use crate::agents::launch::{on_path, powershell_quoted};
 use std::collections::HashMap;
 use std::io;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use windows_sys::Wdk::Storage::FileSystem::{
+    FileProcessIdsUsingFileInformation, NtQueryInformationFile,
+};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FILETIME, INVALID_HANDLE_VALUE, STILL_ACTIVE,
     SYSTEMTIME, WAIT_TIMEOUT,
@@ -12,11 +16,12 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash,
 };
-use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+use windows_sys::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, GetDriveTypeW};
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::LibraryLoader::{
     LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories,
 };
@@ -67,6 +72,7 @@ const DRIVE_REMOTE: u32 = 4;
 const FILETIME_AT_1970_MS: u64 = 11_644_473_600_000;
 const DAY: u64 = 864_000_000_000;
 const TIME_TO_END: u32 = 5_000;
+const MOST_USERS: usize = 256;
 const BEACON: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Beacon";
 const WSL: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -271,7 +277,7 @@ pub fn end_now(pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn created(pid: u32) -> Option<u64> {
+pub fn created(pid: u32) -> Option<u64> {
     let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
     let mut times = [FILETIME::default(); 4];
     let [made, ended, kernel, user] = &mut times;
@@ -333,6 +339,26 @@ fn climbed(pid: u32, processes: Vec<PROCESSENTRY32W>) -> Vec<(u32, String)> {
         child = parent;
     }
     lineage
+}
+
+pub fn users_of(file: &Path) -> Vec<u32> {
+    let mut asking = std::fs::OpenOptions::new();
+    let Ok(file) = asking.access_mode(FILE_READ_ATTRIBUTES).open(file) else {
+        return Vec::new();
+    };
+    let mut told = [0usize; MOST_USERS + 1];
+    let status = unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            &mut IO_STATUS_BLOCK::default(),
+            told.as_mut_ptr().cast(),
+            size_of_val(&told) as u32,
+            FileProcessIdsUsingFileInformation,
+        )
+    };
+    let count = if status < 0 { 0 } else { told[0] as u32 };
+    let users = told[1..].iter().take(count as usize);
+    users.map(|pid| *pid as u32).collect()
 }
 
 pub fn has_children(pid: u32) -> bool {

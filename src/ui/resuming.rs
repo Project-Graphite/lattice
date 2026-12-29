@@ -16,6 +16,7 @@ use std::time::Duration;
 pub const MESSAGE: &str = "Lattice restarted and interrupted your last turn. Commands and helper agents that were running have stopped. First check what is already done: the files, and the results of your last commands. If a step may have succeeded, verify it before trying again. Then continue where you stopped, within my earlier instructions. Ask me before repeating anything you can't verify.";
 const BEGINS: &str = "Lattice restarted and interrupted your last turn.";
 const SETTLES: Duration = Duration::from_secs(3);
+const LOOKS_AGAIN: Duration = Duration::from_secs(1);
 const COMES_UP_WITHIN: Duration = Duration::from_secs(60);
 const AT_ONCE: usize = 2;
 const MOST: u8 = 2;
@@ -30,6 +31,8 @@ pub enum Cannot {
     Folder,
     Limit,
     Session,
+    Elsewhere,
+    NoAnswer,
 }
 
 impl Cannot {
@@ -39,6 +42,16 @@ impl Cannot {
             Self::Folder => "Folder unavailable",
             Self::Limit => "Plan limit reached",
             Self::Session => "Session unavailable",
+            Self::Elsewhere => "Open elsewhere",
+            Self::NoAnswer => "No response",
+        }
+    }
+
+    pub fn told(self) -> &'static str {
+        match self {
+            Self::Elsewhere => "Session open elsewhere. Close it there first",
+            Self::NoAnswer => "No response from the session. It may still be running",
+            _ => self.label(),
         }
     }
 }
@@ -91,11 +104,50 @@ impl Hub {
         while self.resuming.looking.len() + self.resuming.coming.len() < AT_ONCE
             && let Some(id) = self.resuming.waiting.pop_front()
         {
-            if self.was_cut_short(&id) && self.live_session(&id).is_none() {
-                self.look_and_resume(id, cx);
+            if !self.was_cut_short(&id) || self.live_session(&id).is_some() {
+                continue;
             }
+            if !self.needs_proof() {
+                self.look_and_resume(id, cx);
+                continue;
+            }
+            let (asked, session) = (self.may_still_run(&id, cx), id.clone());
+            let proving = after(asked, cx, move |this, why, cx| {
+                this.resuming.looking.remove(&session);
+                match why {
+                    None => this.look_and_resume(session, cx),
+                    Some(Cannot::NoAnswer) => {
+                        this.resuming
+                            .cannot
+                            .insert(session.clone(), Cannot::NoAnswer);
+                        let waited = cx.background_executor().timer(LOOKS_AGAIN);
+                        after(waited, cx, |this, (), cx| {
+                            this.resuming.waiting.push_back(session);
+                            this.resume_next(cx);
+                        })
+                        .detach();
+                    }
+                    Some(why) => this.cannot_resume(&session, why, cx),
+                }
+            });
+            self.resuming.looking.insert(id, proving);
         }
         cx.notify();
+    }
+
+    pub(super) fn needs_proof(&self) -> bool {
+        self.keeper.is_some()
+    }
+
+    pub fn may_still_run(&self, id: &str, cx: &App) -> Task<Option<Cannot>> {
+        let (keeper, session) = (self.keeper.clone(), self.session(id).cloned());
+        let home = self.paths.home.clone();
+        cx.background_spawn(async move {
+            match keeper.as_ref()?.runs(&session?, &home) {
+                Ok(runs) => runs.then_some(Cannot::Elsewhere),
+                Err(_) => Some(Cannot::NoAnswer),
+            }
+        })
     }
 
     fn look_and_resume(&mut self, id: String, cx: &mut Context<Self>) {

@@ -132,6 +132,8 @@ pub struct SessionTab {
     pub opened_by: Option<EntityId>,
     script: Option<Script>,
     returns: Option<String>,
+    is_proven: bool,
+    _proving: Option<Task<()>>,
     _released: Option<Subscription>,
     known: HashSet<String>,
     started: bool,
@@ -262,6 +264,8 @@ impl SessionTab {
             opened_by: None,
             script: None,
             returns: None,
+            is_proven: false,
+            _proving: None,
             _released: None,
             known: HashSet::new(),
             started: false,
@@ -466,8 +470,10 @@ impl SessionTab {
         this
     }
 
-    pub fn runs(&self, script: &Script) -> bool {
-        self.script.as_ref() == Some(script)
+    pub fn runs(&self, script: &Script, cx: &App) -> bool {
+        self.script.as_ref().is_some_and(|own| {
+            own == script || self.is_coming_back(cx) && *own == script.without_values()
+        })
     }
 
     pub fn again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -833,6 +839,9 @@ impl SessionTab {
         }
         let runs = self.terminal.is_some() && !told;
         if !runs {
+            if self.needs_proof(cx) {
+                return self.once_proven(window, cx, Self::resume);
+            }
             self.launch(window, cx);
         }
         if self.terminal.is_some() {
@@ -889,6 +898,9 @@ impl SessionTab {
     fn launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.waits_for_its_end(cx) {
             return;
+        }
+        if self.needs_proof(cx) {
+            return self.once_proven(window, cx, Self::launch);
         }
         let named = self.name.clone().filter(|_| self.id.is_none());
         let words = self
@@ -1040,11 +1052,12 @@ impl SessionTab {
                 }
             }
             #[cfg(windows)]
-            TerminalEvent::Standing if terminal.read(cx).exit_code().is_none() => {
-                self.note_run(window, cx);
+            TerminalEvent::Standing => {
+                self.know_script(terminal, cx);
+                if terminal.read(cx).exit_code().is_none() {
+                    self.note_run(window, cx);
+                }
             }
-            #[cfg(windows)]
-            TerminalEvent::Standing => {}
             #[cfg(windows)]
             TerminalEvent::Missing => self.is_missing(window, cx),
             #[cfg(windows)]

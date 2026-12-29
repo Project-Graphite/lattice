@@ -201,7 +201,7 @@ impl Server {
     fn order(&self, kept: &Arc<Kept>, kind: u8, body: Vec<u8>) -> io::Result<()> {
         match kind {
             ask::INPUT => kept.order(Order::Input(body)),
-            ask::SIZE => kept.order(Order::Size(taken(&body)?)),
+            ask::SIZE => kept.resize(taken(&body)?),
             ask::LOOK => kept.look(taken(&body)?),
             ask::NOTE if body.len() <= MOST_NOTED => {
                 kept.note(String::from_utf8_lossy(&body).into_owned());

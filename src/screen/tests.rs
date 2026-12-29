@@ -349,7 +349,12 @@ fn length(piece: &Piece) -> usize {
 macro_rules! recordings {
     ($($name:ident: $file:literal;)*) => {
         $(mod $name {
-            const RECORDED: &[u8] = include_bytes!(concat!("recordings/", $file, ".rec"));
+            const RECORDED: &[u8] = include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/recordings/",
+                $file,
+                ".rec"
+            ));
 
             #[test]
             fn is_the_same_at_every_difficult_place() {

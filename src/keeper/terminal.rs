@@ -77,6 +77,14 @@ impl State {
         }
     }
 
+    fn change(&mut self, size: Size) {
+        self.size = size;
+        self.screen.resize(size);
+        if let Ok(told) = wire::put(&size) {
+            self.push(tell::SIZE, &told);
+        }
+    }
+
     fn is_full(&self) -> bool {
         self.queued > MOST_QUEUED
     }
@@ -100,6 +108,7 @@ pub struct Kept {
 
 impl Kept {
     pub fn open(start: Start, gone: impl FnOnce(&str) + Send + 'static) -> io::Result<Arc<Self>> {
+        let poller = Arc::new(Poller::new()?);
         let pty = tty::new(
             &Options {
                 shell: Some(Shell::new(start.program, start.args)),
@@ -135,7 +144,7 @@ impl Kept {
             }),
             changed: Condvar::new(),
             orders,
-            poller: Arc::new(Poller::new()?),
+            poller,
             pid: pty.child_watcher().pid().map_or(0, |pid| pid.get()),
             began: Instant::now(),
         });
@@ -143,7 +152,7 @@ impl Kept {
         std::thread::Builder::new()
             .name("terminal".to_owned())
             .spawn(move || {
-                followed.follow(pty, &given, &questions);
+                followed.follow(pty, given, &questions);
                 let is_dismissed = {
                     let mut state = followed.state();
                     state.is_over = true;
@@ -165,6 +174,16 @@ impl Kept {
         if self.orders.send(order).is_ok() {
             let _ = self.poller.notify();
         }
+    }
+
+    pub fn resize(&self, size: Size) {
+        let mut state = self.state();
+        if state.ended.is_none() {
+            return self.order(Order::Size(size));
+        }
+        state.change(size);
+        drop(state);
+        self.changed.notify_all();
     }
 
     pub fn dismiss(&self) -> bool {
@@ -220,8 +239,8 @@ impl Kept {
         self.began.elapsed().as_millis() as u64
     }
 
-    fn follow(&self, mut pty: Pty, orders: &Receiver<Order>, questions: &Questions) {
-        let code = self.run(&mut pty, orders, questions).ok().flatten();
+    fn follow(&self, mut pty: Pty, orders: Receiver<Order>, questions: &Questions) {
+        let code = self.run(&mut pty, &orders, questions).ok().flatten();
         let ended = Ended {
             code: code.unwrap_or(1),
             ran_ms: self.ran_ms(),
@@ -230,12 +249,18 @@ impl Kept {
             end_if_it_stays(self.pid);
         }
         let _ = pty.deregister(&self.poller);
-        drop(pty);
+        let closing = std::thread::spawn(move || drop(pty));
         let started = Instant::now();
-        while code.is_none() && is_running(self.pid) && started.elapsed() < ENDS_WITHIN {
+        let closes = || !closing.is_finished() || code.is_none() && is_running(self.pid);
+        while closes() && started.elapsed() < ENDS_WITHIN {
             std::thread::sleep(LOOKS_AGAIN);
         }
         let mut state = self.state();
+        for order in orders.try_iter() {
+            if let Order::Size(size) = order {
+                state.change(size);
+            }
+        }
         if let Ok(told) = wire::put(&ended) {
             state.push(tell::ENDED, &told);
         }
@@ -281,13 +306,7 @@ impl Kept {
                 match order {
                     Order::Input(bytes) => input.push_back(bytes),
                     Order::Size(size) => {
-                        let mut state = self.state();
-                        state.size = size;
-                        state.screen.resize(size);
-                        if let Ok(told) = wire::put(&size) {
-                            state.push(tell::SIZE, &told);
-                        }
-                        drop(state);
+                        self.state().change(size);
                         pty.on_resize(size.into());
                         self.changed.notify_all();
                     }
@@ -369,9 +388,9 @@ impl Kept {
     }
 
     pub fn hand_over(&self, me: u64, pipe: &Pipe) {
-        let told = self.tell_all(me, pipe);
+        let told = self.tell_all(me, pipe).map_err(|problem| problem.kind());
         self.leave(me);
-        if told.is_err() {
+        if let Err(io::ErrorKind::TimedOut | io::ErrorKind::ConnectionAborted) = told {
             pipe.cut();
         }
     }

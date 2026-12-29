@@ -132,6 +132,21 @@ impl SessionTab {
             while let Ok(true) = this.read_with(cx, |this, _| this.direct.ending.is_some()) {
                 cx.background_executor().timer(LOOKS_AGAIN).await;
             }
+            let asked = this.read_with(cx, |this, cx| {
+                let id = this.id.as_ref()?;
+                Some(this.hub.read(cx).may_still_run(id, cx))
+            });
+            if let Ok(Some(asked)) = asked
+                && let Some(why) = asked.await
+            {
+                this.update(cx, |this, cx| {
+                    this._waking = None;
+                    this.hub.fail(why.told(), cx);
+                    cx.notify();
+                })
+                .ok();
+                return;
+            }
             if in_its_window(&this, cx, Self::start_again) != Some(true) {
                 return;
             }
@@ -171,7 +186,7 @@ impl SessionTab {
         let handle = before.as_ref().map(|before| before.focus_handle(cx));
         let is_focused = handle.is_some_and(|handle| handle.is_focused(window));
         let reading = self.reading;
-        self.launch(window, cx);
+        self.proven(window, cx, Self::launch);
         if let Some(problem) = self.problem.clone() {
             self._waking = None;
             if !self.shown {

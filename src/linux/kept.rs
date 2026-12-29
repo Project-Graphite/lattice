@@ -18,6 +18,10 @@ impl Keeping {
         match *self {}
     }
 
+    pub fn is_returning(&self) -> bool {
+        match *self {}
+    }
+
     pub fn follow(&mut self, _: &Settings, _: &Ink) {
         match *self {}
     }

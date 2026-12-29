@@ -109,6 +109,10 @@ impl Keeping {
         self.line.resize(size.into());
     }
 
+    pub fn is_returning(&self) -> bool {
+        !self.is_new && !self.has_screen
+    }
+
     pub fn follow(&mut self, settings: &Settings, ink: &Ink) {
         let looks = look(settings, ink);
         if self.looks != looks {
@@ -357,10 +361,11 @@ impl Terminal {
                 if returns {
                     self.remember(&note);
                 }
+                if returns {
+                    cx.emit(TerminalEvent::Standing);
+                }
                 if let Some(code) = code {
                     self.ended_in_keeper(code, ran, cx);
-                } else if returns {
-                    cx.emit(TerminalEvent::Standing);
                 }
             }
             Told::Ended { code, ran } => self.ended_in_keeper(code, ran, cx),
@@ -455,6 +460,10 @@ impl Terminal {
         kept.line.note(noted.text());
     }
 
+    pub fn script(&self) -> Option<&Script> {
+        self.kept.as_ref()?.noted.script.as_ref()
+    }
+
     pub fn kept_id(&self) -> Option<&str> {
         self.kept.as_ref().map(|kept| kept.id.as_str())
     }
@@ -491,6 +500,12 @@ mod tests {
     use crate::keeper::tests::{Home, typing};
     use gpui_kit::TestAppContext;
     use std::prelude::v1::test;
+
+    impl Terminal {
+        pub fn leave_behind(&mut self) {
+            self.kept.take().unwrap().let_go();
+        }
+    }
 
     fn shell(home: &Home) -> Launch {
         let start = typing("shell");
@@ -539,7 +554,9 @@ mod tests {
             .let_go();
         drop(first);
         let second = cx.update(|cx| Terminal::come_back(&home.keeper, id.clone(), &settings, cx));
+        assert!(second.read_with(cx, |second, _| second.is_busy()));
         shows(&second, "early", cx);
+        assert!(!second.read_with(cx, |second, _| second.is_busy()));
         second.read_with(cx, |second, _| {
             assert_eq!(second.pid, pid);
             assert!(second.by_hand && !second.ended_away());

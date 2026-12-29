@@ -28,7 +28,7 @@ const SIZE: Size = Size {
     cell_width: 8,
     cell_height: 16,
 };
-const SOON: Duration = Duration::from_millis(300);
+pub const SOON: Duration = Duration::from_millis(300);
 const LIMIT: Duration = Duration::from_secs(20);
 
 pub struct Home {
@@ -57,6 +57,10 @@ impl Home {
             assert!(started.elapsed() < LIMIT, "{what}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    pub fn hang(&self) -> impl Sized {
+        Place::new(&self.data).hold().unwrap().unwrap()
     }
 
     pub fn leave(self) {
@@ -148,6 +152,10 @@ impl Shown {
         self.term.bounds_to_string(first, last)
     }
 
+    fn has_prompt(&self) -> bool {
+        self.text().trim_end().ends_with('>')
+    }
+
     fn shows(&self, text: &str) -> bool {
         self.text().contains(text)
     }
@@ -237,8 +245,8 @@ fn a_new_size_reaches_the_window_at_the_same_place_in_the_output() {
         std::thread::sleep(Duration::from_millis(15));
     }
     first.line.input(b"echo do^ne\r");
-    first.until("the end", |shown| {
-        shown.shows("done") && shown.term.columns() == 52
+    first.until("the end and the next prompt", |shown| {
+        shown.shows("done") && shown.has_prompt() && shown.term.columns() == 52
     });
     let text = first.text();
     first.line.let_go();
@@ -279,7 +287,9 @@ fn a_reader_that_stops_or_is_slow_loses_nothing_and_holds_nobody_up() {
         locked(&told).hear(news);
     });
     let slow = Seen { line, seen };
-    slow.until("the last line", |shown| shown.shows("finished"));
+    slow.until("the last line and the next prompt", |shown| {
+        shown.shows("finished") && shown.has_prompt()
+    });
     let text = slow.text();
     slow.line.let_go();
     let again = home.open("one", None);
@@ -303,6 +313,43 @@ fn a_program_that_ends_at_once_still_shows_what_it_wrote() {
         !home.keeper.is_there()
     });
     assert!(!Place::new(&home.data).file().exists());
+    home.leave();
+}
+
+#[test]
+fn a_finished_terminal_still_follows_its_window() {
+    let home = Home::new("keeper-ended-size");
+    let first = home.open("one", Some(start("one", &["/c", "echo a line of apples"])));
+    first.until("the end", |shown| shown.ended.is_some());
+    first.line.resize(Size {
+        columns: 40,
+        ..SIZE
+    });
+    first.until("the new size", |shown| shown.term.columns() == 40);
+    first.line.let_go();
+    let second = home.open("one", None);
+    second.until("the screen", |shown| shown.screens == 1);
+    let shown = locked(&second.seen);
+    assert!(shown.term.columns() == 40 && shown.shows("a line of apples"));
+    drop(shown);
+    home.leave();
+}
+
+#[test]
+fn a_tab_that_closes_ends_its_program_though_the_connection_breaks() {
+    let home = Home::new("keeper-closes");
+    for at in 0..12 {
+        let id = format!("one-{at}");
+        let seen = home.open(&id, Some(typing(&id)));
+        seen.until("the shell", |shown| shown.has_prompt());
+        if at % 2 == 0 {
+            seen.line.again();
+        }
+        seen.line.end();
+    }
+    home.until("the end of all", |home| {
+        home.keeper.list().unwrap().is_empty()
+    });
     home.leave();
 }
 

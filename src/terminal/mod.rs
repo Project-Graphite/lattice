@@ -592,7 +592,11 @@ impl Terminal {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.exit_code.is_none() && self.pid.is_some_and(has_children)
+        self.exit_code.is_none() && (self.is_returning() || self.pid.is_some_and(has_children))
+    }
+
+    pub fn is_returning(&self) -> bool {
+        self.kept.as_ref().is_some_and(kept::Keeping::is_returning)
     }
 
     pub fn follow(&mut self, settings: &Settings, cx: &mut Context<Self>) {
@@ -771,7 +775,7 @@ impl Terminal {
     fn resize(&mut self, size: GridSize) {
         if size != self.size {
             self.size = size;
-            if let Some(kept) = &self.kept {
+            if let Some(kept) = self.kept.as_ref().filter(|_| !self.is_lost()) {
                 return kept.resize(size.window_size());
             }
             self.term.lock().resize(size);

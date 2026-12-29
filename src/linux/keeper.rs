@@ -1,3 +1,4 @@
+use crate::agents::SessionRecord;
 use std::io;
 use std::path::Path;
 
@@ -10,6 +11,10 @@ impl Keeper {
     }
 
     pub fn goodbye(&self, _: bool) {
+        match *self {}
+    }
+
+    pub fn runs(&self, _: &SessionRecord, _: &Path) -> io::Result<bool> {
         match *self {}
     }
 
