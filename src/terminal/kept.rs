@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 const NOTE_VERSION: u32 = 1;
 const MOST_NOTED: usize = 60 * 1024;
+const MOST_DRAFTED: usize = 128 * 1024;
 const ARRIVES_WITHIN: Duration = Duration::from_secs(3);
 const LOADED_AFTER: Duration = Duration::from_secs(3);
 
@@ -51,12 +52,11 @@ struct Note {
 impl Note {
     fn text(&self) -> String {
         let mut note = self.clone();
-        loop {
-            let text = serde_json::to_string(&note).unwrap_or_default();
-            if text.len() <= MOST_NOTED || note.commands.pop_front().is_none() {
-                return text;
-            }
-        }
+        let draft = std::mem::take(&mut note.tab.draft);
+        let text = |note: &Self| serde_json::to_string(note).unwrap_or_default();
+        while text(&note).len() > MOST_NOTED && note.commands.pop_front().is_some() {}
+        note.tab.draft = draft.chars().take(MOST_DRAFTED).collect();
+        text(&note)
     }
 
     fn launch(&self) -> Launch {
@@ -611,6 +611,25 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
             cx.run_until_parked();
         }
+    }
+
+    #[test]
+    fn a_long_draft_costs_no_other_part_of_the_note() {
+        let note = Note {
+            commands: vec!["echo early".repeat(1000); 20].into(),
+            tab: TabNote {
+                session: Some("gate".to_owned()),
+                draft: "\u{1}".repeat(3 * MOST_DRAFTED),
+                ..TabNote::default()
+            },
+            ..Note::default()
+        };
+        let written = note.text();
+        assert!(written.len() <= crate::keeper::MOST_NOTED);
+        let read = serde_json::from_str::<Note>(&written).unwrap();
+        assert_eq!(read.tab.session.as_deref(), Some("gate"));
+        assert_eq!(read.tab.draft.len(), MOST_DRAFTED);
+        assert!(!read.commands.is_empty() && read.commands.len() < 20);
     }
 
     #[gpui_kit::test]

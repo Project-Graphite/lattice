@@ -12,6 +12,13 @@ use std::time::{Duration, Instant};
 const ANSWERS_WITHIN: Duration = Duration::from_secs(1);
 
 impl SavedTab {
+    pub(super) fn number(&self) -> Option<u64> {
+        match self {
+            Self::Shell { number, .. } | Self::Script { number, .. } => *number,
+            _ => None,
+        }
+    }
+
     fn kept(&self) -> Option<&str> {
         match self {
             Self::Shell { kept, .. } => kept.as_deref(),
@@ -60,9 +67,15 @@ impl Workspace {
             SavedTab::Unknown => None,
             SavedTab::Script { kept, .. } if !returns(&kept) => None,
             SavedTab::Agent { kept } if !hub.behind.contains_key(&kept) => None,
-            SavedTab::Shell { cwd, kept } => Some(SavedTab::Shell {
+            SavedTab::Shell {
+                kept: Some(id),
                 cwd,
-                kept: kept.filter(|id| returns(id)),
+                ..
+            } if !returns(&id) => Some(SavedTab::Shell {
+                cwd,
+                kept: None,
+                number: None,
+                opener: None,
             }),
             tab => Some(tab),
         }
@@ -176,6 +189,7 @@ mod tests {
         SavedTab::Script {
             script: Box::new(serde_json::from_str::<Script>(WATCH).unwrap()),
             kept: "b".to_owned(),
+            number: None,
         }
     }
 
@@ -183,6 +197,8 @@ mod tests {
         SavedTab::Shell {
             cwd: None,
             kept: kept.map(str::to_owned),
+            number: None,
+            opener: None,
         }
     }
 
@@ -318,6 +334,57 @@ mod tests {
         drop((hub, workspace));
         shut(&mut window);
         rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn an_agents_terminal_stays_its_own_while_the_keeper_hangs(cx: &mut TestAppContext) {
+        let rig = Rig::new("late-note", cx);
+        let home = Home::new("late-note-keeper");
+        let held = home.hang();
+        let opened = SavedTab::Shell {
+            cwd: None,
+            kept: Some("a".to_owned()),
+            number: Some(5_000_007),
+            opener: Some("gate".to_owned()),
+        };
+        let state = State {
+            panes: pane(vec![shell(None), opened.clone()], 0),
+            ..State::default()
+        };
+        let keeper = home.keeper.clone();
+        let prepare = |hub: &mut Hub| hub.keeper = Some(keeper);
+        let (workspace, mut window) = rig.open_after(prepare, state, cx);
+        let gate = workspace.update_in(&mut window, |this, window, cx| {
+            let gate = this.hub.clone();
+            let gate = cx.new(|cx| SessionTab::past(gate, "gate".to_owned(), window, cx));
+            let Some(View::Session(view)) = this.view(5_000_007) else {
+                panic!("the terminal has its number");
+            };
+            assert!(view.read(cx).was_opened_by(&gate, cx));
+            let saved = view.read(cx).saved_terminal(cx).unwrap();
+            assert_eq!((saved.number(), saved.kept()), (Some(5_000_007), Some("a")));
+            assert!(super::super::fresh() > 5_000_007);
+            let late = Back {
+                id: "b".to_owned(),
+                tab: TabNote {
+                    number: Some(5_000_007),
+                    ..TabNote::default()
+                },
+                ..Back::default()
+            };
+            this.bring_back(vec![late], window, cx);
+            let ids = this.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
+            let own = ids.iter().filter(|id| **id == 5_000_007);
+            assert_eq!((own.count(), ids.len()), (1, 3));
+            gate
+        });
+        drop((gate, held));
+        let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+        hub.update(&mut window, |hub, _| hub.keeper = None);
+        drop((hub, workspace));
+        shut(&mut window);
+        rig.remove();
+        home.leave();
     }
 
     #[gpui_kit::test]

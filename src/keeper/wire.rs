@@ -9,7 +9,7 @@ use std::path::PathBuf;
 pub const LEVEL: u32 = 1;
 pub const PROTOCOL: u32 = 1;
 pub const MOST_ASKED: usize = 4 << 20;
-pub const MOST_NOTED: usize = 64 * 1024;
+pub const MOST_NOTED: usize = 1 << 20;
 pub const MOST_AT_ONCE: usize = 32 * 1024;
 
 pub mod ask {
