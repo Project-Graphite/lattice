@@ -43,7 +43,7 @@ impl Keeping {
     }
 }
 
-pub fn left_behind(keeper: &Keeper) -> Vec<Back> {
+pub fn left_behind(keeper: &Keeper) -> Vec<fn() -> Vec<Back>> {
     match *keeper {}
 }
 

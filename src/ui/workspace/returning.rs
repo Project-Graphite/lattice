@@ -41,13 +41,15 @@ impl Workspace {
         let Some(keeper) = self.hub.read(cx).keeper.clone() else {
             return;
         };
-        let looked = cx.background_spawn(async move { left_behind(&keeper) });
-        cx.spawn_in(window, async move |this, cx| {
-            let backs = looked.await;
-            this.update_in(cx, |this, window, cx| this.bring_back(backs, window, cx))
-                .ok();
-        })
-        .detach();
+        for look in left_behind(&keeper) {
+            let looked = cx.background_spawn(async move { look() });
+            cx.spawn_in(window, async move |this, cx| {
+                let backs = looked.await;
+                this.update_in(cx, |this, window, cx| this.bring_back(backs, window, cx))
+                    .ok();
+            })
+            .detach();
+        }
     }
 
     fn bring_back(&mut self, backs: Vec<Back>, window: &mut Window, cx: &mut Context<Self>) {

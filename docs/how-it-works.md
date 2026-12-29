@@ -105,7 +105,8 @@ Lattice doesn't stay open, the keeper says how many sessions are still running a
 keeper says so and offers **Keep running** and **Stop sessions**.
 
 After an update, the keeper of the version before goes on with its terminals until the last one ends. New terminals run in
-the new version's keeper if it speaks another version of their messages, and in the same keeper if not. A keeper that
+the new version's keeper if it speaks another version of their messages, and in the same keeper if not. With two keepers,
+the newest one that still holds a terminal opens Lattice again after a crash. A keeper that
 Lattice started as administrator is only reached by a Lattice that runs as administrator.
 
 Agents that Lattice starts run in Lattice itself. An agent whose command you type runs in your shell and goes on with it.

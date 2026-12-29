@@ -109,10 +109,19 @@ begin
     Result := -1;
 end;
 
+function IsClosed(): Boolean;
+begin
+  Result := True;
+  while Result and CheckForMutexes('Local\Project-Graphite.Lattice') do
+    Result := SuppressibleMsgBox('Close Lattice first, then try again.', mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
+    if not IsClosed() then
+      Abort;
     if Answer('--stop-keepers') <> 0 then
       SuppressibleMsgBox('Some sessions could not be stopped. They end when you sign out of Windows.', mbError, MB_OK, IDOK);
     if Answer('--disconnect-agents') <> 0 then
@@ -125,9 +134,7 @@ var
   Running: Integer;
   Asked: String;
 begin
-  Result := True;
-  while Result and CheckForMutexes('Local\Project-Graphite.Lattice') do
-    Result := SuppressibleMsgBox('Close Lattice first, then try again.', mbError, MB_RETRYCANCEL, IDCANCEL) = IDRETRY;
+  Result := IsClosed();
   if not Result then
     Exit;
   Running := Answer('--keepers');

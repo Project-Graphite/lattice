@@ -218,24 +218,21 @@ fn found(program: &str) -> String {
     )
 }
 
-pub fn left_behind(keeper: &Keeper) -> Vec<Back> {
-    loop {
-        match keeper.list() {
-            Ok(listed) => {
-                let backs = listed.into_iter().map(|kept| {
-                    let note = serde_json::from_str::<Note>(&kept.note).unwrap_or_default();
-                    Back {
-                        id: kept.id,
-                        cwd: note.folder.or(note.cwd),
-                        script: note.script,
-                    }
-                });
-                return backs.collect();
-            }
-            Err(_) if keeper.is_there() => std::thread::sleep(Duration::from_secs(1)),
-            Err(_) => return Vec::new(),
+pub fn left_behind(keeper: &Keeper) -> Vec<impl FnOnce() -> Vec<Back> + Send + use<>> {
+    let looks = keeper.looks().into_iter().map(|look| {
+        move || {
+            let backs = look().into_iter().map(|kept| {
+                let note = serde_json::from_str::<Note>(&kept.note).unwrap_or_default();
+                Back {
+                    id: kept.id,
+                    cwd: note.folder.or(note.cwd),
+                    script: note.script,
+                }
+            });
+            backs.collect::<Vec<_>>()
         }
-    }
+    });
+    looks.collect()
 }
 
 impl Terminal {
@@ -396,6 +393,7 @@ impl Terminal {
             }
             Told::Withheld => {
                 kept.is_withheld = true;
+                kept.early.take();
                 cx.emit(TerminalEvent::Standing);
             }
             Told::NotStarted => {
@@ -620,6 +618,9 @@ mod tests {
         let settings = Settings::default();
         let terminal =
             cx.update(|cx| Terminal::come_back(&home.keeper, "one".to_owned(), &settings, cx));
+        terminal.read_with(cx, |terminal, _| {
+            terminal.write(b"echo too^soon\r".as_slice());
+        });
         let started = Instant::now();
         while !terminal.read_with(cx, |terminal, _| terminal.is_withheld()) {
             assert!(started.elapsed() < Duration::from_secs(20));
@@ -639,6 +640,7 @@ mod tests {
         shows(&terminal, "seen", cx);
         terminal.read_with(cx, |terminal, _| {
             assert!(!terminal.last_lines(99).contains("unseen"));
+            assert!(!terminal.last_lines(99).contains("too^soon"));
         });
         terminal.update(cx, |terminal, cx| terminal.stop(cx));
         drop(terminal);

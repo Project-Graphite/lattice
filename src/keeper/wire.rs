@@ -153,6 +153,8 @@ pub struct Listed {
     pub pid: u32,
     pub ended: Option<Ended>,
     pub note: String,
+    #[serde(default)]
+    pub is_held: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -164,6 +166,8 @@ pub struct Goodbye {
 pub struct Return {
     pub pid: u32,
     pub program: Option<PathBuf>,
+    #[serde(default)]
+    pub is_needed: bool,
 }
 
 pub fn put<T: Serialize>(told: &T) -> io::Result<Vec<u8>> {

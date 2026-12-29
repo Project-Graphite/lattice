@@ -37,6 +37,7 @@ pub trait Outside {
     fn is_ending(&self) -> bool;
     fn is_open(&self) -> bool;
     fn start(&self, program: &Path) -> io::Result<()>;
+    fn another_brings_back(&self, level: u32) -> bool;
     fn count(&self) -> usize;
     fn stop_all(&self);
     fn ask(&self, question: Question, is_over: &dyn Fn() -> bool) -> Option<Choice>;
@@ -68,6 +69,10 @@ impl Question {
 
 impl Server {
     pub fn bring_back(&self, program: &Path, waits: Duration, outside: &dyn Outside) {
+        while !self.is_settled() && !outside.is_ending() && outside.another_brings_back(self.level)
+        {
+            self.settles_within(waits);
+        }
         let mut starts = !self.was_just_brought_back();
         loop {
             if outside.is_ending() || outside.is_open() {
@@ -158,6 +163,10 @@ impl Outside for Windows {
 
     fn start(&self, program: &Path) -> io::Result<()> {
         create_apart(&format!("\"{}\"", program.display()), 0)
+    }
+
+    fn another_brings_back(&self, level: u32) -> bool {
+        Keeper::looking(&self.data).holds_above(level)
     }
 
     fn count(&self) -> usize {

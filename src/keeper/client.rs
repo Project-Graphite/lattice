@@ -42,7 +42,7 @@ pub enum News {
 struct Home {
     pipe: Pipe,
     welcome: Welcome,
-    brings_back: Option<bool>,
+    is_needed: Option<bool>,
 }
 
 struct Inner {
@@ -145,7 +145,7 @@ impl Keeper {
             let home = Home {
                 pipe,
                 welcome,
-                brings_back: None,
+                is_needed: None,
             };
             homes.insert(place.level, home);
             self.choose(&mut homes);
@@ -162,21 +162,18 @@ impl Keeper {
         let own = self.0.place.level;
         let newest = homes.last_key_value().map(|(level, _)| *level);
         let owner = homes.contains_key(&own).then_some(own).or(newest);
-        for brings_back in [false, true] {
-            homes.retain(|level, home| {
-                if (Some(*level) == owner) != brings_back
-                    || home.brings_back.replace(brings_back) == Some(brings_back)
-                {
-                    return true;
-                }
-                let program = crate::versions::program().ok();
-                let told = put(&Return {
-                    pid: std::process::id(),
-                    program: program.filter(|_| brings_back),
-                });
-                told.is_ok_and(|told| asked(&home.pipe, ask::RETURN, &told, GOES_WITHIN).is_ok())
+        homes.retain(|level, home| {
+            let is_needed = Some(*level) == owner;
+            if home.is_needed.replace(is_needed) == Some(is_needed) {
+                return true;
+            }
+            let told = put(&Return {
+                pid: std::process::id(),
+                program: crate::versions::program().ok(),
+                is_needed,
             });
-        }
+            told.is_ok_and(|told| asked(&home.pipe, ask::RETURN, &told, GOES_WITHIN).is_ok())
+        });
     }
 
     fn choose_again(&self) {
@@ -200,6 +197,30 @@ impl Keeper {
         let places = self.places().into_iter();
         let listed = places.map(|place| self.list_at(&place));
         Ok(listed.collect::<io::Result<Vec<_>>>()?.concat())
+    }
+
+    pub fn looks(&self) -> Vec<impl FnOnce() -> Vec<Listed> + Send + use<>> {
+        let looks = self.places().into_iter().map(|place| {
+            let keeper = self.clone();
+            move || loop {
+                match keeper.list_at(&place) {
+                    Ok(listed) => return listed,
+                    Err(_) if place.is_held() => std::thread::sleep(TRIES_AGAIN),
+                    Err(_) => return Vec::new(),
+                }
+            }
+        });
+        looks.collect()
+    }
+
+    pub fn holds_above(&self, level: u32) -> bool {
+        let holds = |place: &Place| {
+            let listed = self.list_at(place);
+            listed.is_ok_and(|listed| listed.iter().any(|kept| kept.is_held))
+        };
+        self.places()
+            .iter()
+            .any(|place| place.level > level && holds(place))
     }
 
     fn place_of(&self, id: &str) -> io::Result<Option<Place>> {

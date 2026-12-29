@@ -57,7 +57,7 @@ pub struct Server {
     is_closing: AtomicBool,
     next: AtomicU64,
     token: String,
-    level: u32,
+    pub level: u32,
     pub data: PathBuf,
 }
 
@@ -181,7 +181,7 @@ impl Server {
         let parted = pipe
             .send(tell::WELCOME, &put(&welcome)?, PATIENCE)
             .and_then(|()| self.listen(me, pipe, &mut attached));
-        if let Some(kept) = attached {
+        if let Some((kept, _)) = attached {
             kept.leave(me);
         }
         let mut life = locked(&self.life);
@@ -199,13 +199,19 @@ impl Server {
         self: &Arc<Self>,
         me: u64,
         pipe: &Arc<Pipe>,
-        attached: &mut Option<Arc<Kept>>,
+        attached: &mut Option<(Arc<Kept>, bool)>,
     ) -> io::Result<()> {
         loop {
             let (kind, body) = pipe.receive(None, MOST_ASKED)?;
-            if let Some(kept) = attached {
+            if let Some((kept, is_loaded)) = attached {
                 match kind {
-                    ask::LOAD => hand_over(kept, me, pipe)?,
+                    ask::LOAD if !*is_loaded => {
+                        hand_over(kept, me, pipe)?;
+                        *is_loaded = true;
+                    }
+                    ask::LOAD => {}
+                    ask::INPUT | ask::CLEAR if !*is_loaded => {}
+                    ask::PING if !*is_loaded => pipe.send(tell::PONG, &[], PATIENCE)?,
                     _ => self.order(kept, kind, body)?,
                 }
                 continue;
@@ -224,12 +230,13 @@ impl Server {
                     let id = taken::<Attach>(&body)?.id;
                     let kept = locked(&self.terminals).get(&id).cloned();
                     if let Some(kept) = kept {
-                        if kept.is_withheld() {
-                            pipe.send(tell::WITHHELD, &[], PATIENCE)?;
-                        } else {
+                        let is_loaded = !kept.is_withheld();
+                        if is_loaded {
                             hand_over(&kept, me, pipe)?;
+                        } else {
+                            pipe.send(tell::WITHHELD, &[], PATIENCE)?;
                         }
-                        *attached = Some(kept);
+                        *attached = Some((kept, is_loaded));
                         continue;
                     }
                     (tell::UNKNOWN, Vec::new())
@@ -259,7 +266,7 @@ impl Server {
         let is_new = life.pid.replace(asked.pid) != Some(asked.pid);
         life.said_goodbye &= !is_new;
         life.lattice.insert(me);
-        life.owner = asked.program.is_some().then_some(me);
+        life.owner = asked.is_needed.then_some(me);
         life.program = asked.program;
         life.since = Instant::now();
         drop(life);

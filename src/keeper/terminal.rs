@@ -88,6 +88,10 @@ impl State {
         }
     }
 
+    fn holds(&self) -> bool {
+        self.ended.is_none() || !self.is_seen
+    }
+
     fn is_full(&self) -> bool {
         self.queued > MOST_QUEUED
     }
@@ -207,8 +211,7 @@ impl Kept {
     }
 
     pub fn holds(&self) -> bool {
-        let state = self.state();
-        state.ended.is_none() || !state.is_seen
+        self.state().holds()
     }
 
     pub fn loaded(&self) {
@@ -253,6 +256,7 @@ impl Kept {
             pid: self.pid,
             ended: state.ended.clone(),
             note: state.note.clone(),
+            is_held: state.holds(),
         }
     }
 
