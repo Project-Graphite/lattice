@@ -19,7 +19,7 @@ use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 #[cfg(windows)]
-use graphite_notifications::{Place, Settings as CardSettings};
+use graphite_notifications::{Place, Screen, Settings as CardSettings};
 
 #[cfg(windows)]
 const CARD_PLACES: [Place; 6] = [
@@ -30,6 +30,24 @@ const CARD_PLACES: [Place; 6] = [
     Place::Bottom,
     Place::BottomEnd,
 ];
+
+#[cfg(windows)]
+fn screen_choices(screens: Vec<Screen>) -> Vec<(String, String)> {
+    let names = screens.iter().map(|screen| screen.name.clone());
+    let names = names.collect::<Vec<_>>();
+    let is_shared = |name: &str| names.iter().filter(|other| *other == name).count() > 1;
+    let named = screens.into_iter().enumerate().map(|(at, screen)| {
+        let label = match screen.name {
+            name if name.is_empty() => format!("Screen {}", at + 1),
+            name if is_shared(&name) => format!("{name} ({})", at + 1),
+            name => name,
+        };
+        (label, screen.id)
+    });
+    std::iter::once(("Screen in use".to_owned(), String::new()))
+        .chain(named)
+        .collect()
+}
 
 pub struct AlertSettings {
     hub: Entity<Hub>,
@@ -323,8 +341,34 @@ impl AlertSettings {
     }
 
     #[cfg(windows)]
-    fn cards(&self, cx: &mut Context<Self>) -> [Setting; 3] {
+    fn card_screen(&self, now: &str, cx: &mut Context<Self>) -> Option<Setting> {
+        let choices = screen_choices(graphite_notifications::screens());
+        let is_away = choices.iter().all(|(_, id)| id != now);
+        let about = match is_away {
+            true => {
+                "The chosen screen is not connected. Notifications appear on the main one until it is."
+            }
+            false => "Screen in use is the one with the window you work in.",
+        };
+        (is_away || choices.len() > 2).then(|| {
+            let choices = choices.into_iter().enumerate().map(|(at, (label, id))| {
+                button(("card screen", at), label)
+                    .selected(id == now)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.share(|settings| settings.screen.clone_from(&id), cx);
+                        graphite_notifications::example();
+                    }))
+            });
+            setting("Notification screen")
+                .about(about)
+                .child(h_flex().flex_wrap().justify_end().gap_2().children(choices))
+        })
+    }
+
+    #[cfg(windows)]
+    fn cards(&self, cx: &mut Context<Self>) -> Vec<Setting> {
         let settings = CardSettings::load();
+        let screen = self.card_screen(&settings.screen, cx);
         let mut home = settings.clone();
         home.move_to(settings.place);
         let here = (home == settings)
@@ -334,7 +378,7 @@ impl AlertSettings {
                     .position(|place| *place == settings.place)
             })
             .flatten();
-        [
+        let shared = [
             setting("Notification position")
                 .about("Choose a position or drag a notification on any screen. Shared with Beacon, Duet and Slate.")
                 .child(self.spots(
@@ -365,7 +409,8 @@ impl AlertSettings {
                         this.share(|settings| settings.games = *on, cx);
                     })),
             ),
-        ]
+        ];
+        screen.into_iter().chain(shared).collect()
     }
 
     #[cfg(target_os = "linux")]
@@ -520,5 +565,34 @@ impl AlertSettings {
                 section.children(self.more(&settings, cx))
             });
         [notifications, pill]
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn every_screen_has_a_name_of_its_own() {
+        let screens = ["Dell", "", "Asus", "Dell"].into_iter().enumerate();
+        let screens = screens.map(|(at, name)| Screen {
+            id: format!("path {at}"),
+            name: name.to_owned(),
+        });
+        let choices = screen_choices(screens.collect());
+        let choices = choices
+            .iter()
+            .map(|(label, id)| (label.as_str(), id.as_str()));
+        assert_eq!(
+            choices.collect::<Vec<_>>(),
+            [
+                ("Screen in use", ""),
+                ("Dell (1)", "path 0"),
+                ("Screen 2", "path 1"),
+                ("Asus", "path 2"),
+                ("Dell (4)", "path 3"),
+            ]
+        );
     }
 }

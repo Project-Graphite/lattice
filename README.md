@@ -52,7 +52,7 @@ You bring your own agents. The first time you open Lattice, it helps you install
 
 ## Credits
 
-Lattice uses [Beacon](https://github.com/Project-Graphite/beacon), [gpui-kit](https://crates.io/crates/gpui-kit), [alacritty_terminal](https://github.com/alacritty/alacritty) and [wry](https://github.com/tauri-apps/wry), with icons from [Lucide](https://lucide.dev), [Material Symbols](https://github.com/google/material-design-icons) and the [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme). See [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) for licences.
+Lattice uses [Beacon](https://github.com/Project-Graphite/beacon), [gpui-kit](https://crates.io/crates/gpui-kit), [alacritty_terminal](https://github.com/alacritty/alacritty) and [wry](https://github.com/tauri-apps/wry), with icons from [Lucide](https://lucide.dev), [Material Symbols](https://github.com/google/material-design-icons) and the [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme), and themes based on [Catppuccin](https://github.com/catppuccin/palette), [Gruvbox](https://github.com/morhetz/gruvbox), [Nord](https://github.com/nordtheme/nord) and [Tokyo Night](https://github.com/tokyo-night/tokyo-night-vscode-theme). See [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) for licences.
 
 Lattice is an independent project, neither made nor endorsed by Anthropic, OpenAI, Google or Microsoft.
 

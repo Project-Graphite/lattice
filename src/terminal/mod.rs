@@ -21,6 +21,7 @@ use crate::live::Activity;
 use crate::settings::{Settings, TerminalCursor};
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
+pub use draft::Unsent;
 pub use element::TerminalElement;
 pub use question::Question;
 pub use shells::tagged;
@@ -526,6 +527,10 @@ impl Terminal {
         )
     }
 
+    pub fn is_in_wsl(&self) -> bool {
+        self.launch.program == "wsl.exe"
+    }
+
     pub fn is_busy(&self) -> bool {
         self.exit_code.is_none() && self.pid.is_some_and(has_children)
     }
@@ -557,8 +562,12 @@ impl Terminal {
     }
 
     pub fn send(&mut self) {
+        self.send_with(b"\r".as_slice());
+    }
+
+    pub fn send_with(&mut self, keys: impl Into<Cow<'static, [u8]>>) {
         self.sent = true;
-        self.write(b"\r");
+        self.write(keys);
     }
 
     pub fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -633,6 +642,10 @@ impl Terminal {
         } else {
             path.to_string_lossy().replace('\\', "/")
         }
+    }
+
+    pub fn env(&self, name: &str) -> Option<&str> {
+        self.launch.env.get(name).map(String::as_str)
     }
 
     pub fn args(&self) -> &[String] {
@@ -1362,7 +1375,10 @@ pub mod tests {
         let mut pty = tty::new(&options, FIRST_SIZE.window_size(), 0).unwrap();
         let before = Arc::new(Poller::new().unwrap());
         unsafe { pty.register(&before, Event::readable(0), PollMode::Level) }.unwrap();
-        pty.writer().write_all(b"\r").unwrap();
+        let asked = Instant::now();
+        while pty.writer().write(b"\r").unwrap() == 0 {
+            assert!(asked.elapsed() < Duration::from_secs(20), "no key taken");
+        }
         let mut events = Events::new();
         while events
             .iter()

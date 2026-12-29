@@ -1,4 +1,7 @@
+use super::floating::{self, EDGE, GAP};
+use super::icon;
 use super::kinds::{file_icon, folder_icon};
+use super::motion::{glide, while_here};
 use super::palette::Glyph;
 use super::parts::{Pressed, spawn_then, tinted};
 use crate::agents::Agent;
@@ -10,7 +13,9 @@ use crate::setup::{self, Place};
 use crate::theme::{corner, ink};
 use crate::ui::scroll::{Scrolled, Scrolls};
 use crate::wsl;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{Align, Placement};
+use gpui_kit::component::{ThemeStyled, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashMap;
@@ -36,6 +41,7 @@ pub struct List<K> {
     pub of: K,
     pub items: Vec<Item>,
     pub at: usize,
+    pub chosen: Option<usize>,
     pub note: String,
     scroll: ScrollHandle,
     pub finding: Option<Task<()>>,
@@ -47,6 +53,7 @@ impl<K> List<K> {
             of,
             items: Vec::new(),
             at: 0,
+            chosen: None,
             note,
             scroll: ScrollHandle::new(),
             finding: None,
@@ -57,6 +64,7 @@ impl<K> List<K> {
         self.items = items;
         self.note = note.to_owned();
         self.at = at;
+        self.chosen = None;
         self.scroll.scroll_to_item(at);
     }
 
@@ -69,26 +77,39 @@ impl<K> List<K> {
         true
     }
 
-    pub fn show(
+    fn show(
         &self,
+        tallest: Pixels,
         choose: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
-        window: &Window,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut App,
     ) -> Scrolled<Stateful<Div>> {
         let ink = ink(cx);
-        let tallest = (window.viewport_size().height * 0.4).max(px(ROW * MOST_ROWS as f32));
+        let lit = (self.at < self.items.len()).then(|| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(glide("lit", self.at as f32 * ROW, true, window, cx))
+                .h(px(ROW))
+                .rounded(corner(7.))
+                .bg(ink.overlay)
+        });
         v_flex()
             .id("list")
+            .relative()
             .max_h(tallest)
             .scrolls_by(&self.scroll)
+            .children(lit)
             .when(self.items.is_empty(), |this| {
                 this.child(
                     h_flex()
-                        .h(px(ROW))
+                        .min_h(px(ROW))
                         .px_3()
+                        .py_1()
                         .text_size(px(12.5))
                         .text_color(ink.muted)
-                        .child(self.note.clone()),
+                        .child(div().min_w_0().child(self.note.clone())),
                 )
             })
             .children(self.items.iter().enumerate().map(|(at, item)| {
@@ -110,8 +131,7 @@ impl<K> List<K> {
                     .cursor_pointer()
                     .text_size(px(13.))
                     .text_color(colour)
-                    .when(picked, |this| this.bg(ink.overlay))
-                    .hover(|style| style.bg(ink.raised))
+                    .when(!picked, |this| this.hover(|style| style.bg(ink.raised)))
                     .child(item.glyph.mark(14., None))
                     .child(div().flex_shrink_0().child(item.text.clone()))
                     .child(
@@ -120,9 +140,105 @@ impl<K> List<K> {
                             .min_w_0()
                             .truncate(),
                     )
+                    .when(self.chosen == Some(at), |this| {
+                        this.aria_selected(true)
+                            .child(icon(IconName::Check, 14.).text_color(colour))
+                    })
                     .on_click(move |_, window, cx| choose(at, window, cx))
             }))
     }
+}
+
+pub fn shut<K>(list: &mut Option<List<K>>, gone: &mut Option<List<K>>) -> bool {
+    let Some(mut shown) = list.take() else {
+        return false;
+    };
+    shown.finding = None;
+    *gone = Some(shown);
+    true
+}
+
+pub struct Spot {
+    pub key: usize,
+    pub place: Bounds<Pixels>,
+    pub side: Placement,
+    pub width: Pixels,
+    pub tallest: Pixels,
+}
+
+impl Spot {
+    pub fn along(key: usize, place: Bounds<Pixels>, side: Placement, window: &Window) -> Self {
+        let height = window.viewport_size().height;
+        let room = match side {
+            Placement::Top => place.top(),
+            _ => height - place.bottom(),
+        };
+        let least = px(ROW * MOST_ROWS as f32);
+        Self {
+            key,
+            place,
+            side,
+            width: place.size.width,
+            tallest: (height * 0.4).min(room - px(GAP + 2. * EDGE)).max(least),
+        }
+    }
+
+    pub fn at_button(
+        key: usize,
+        place: Bounds<Pixels>,
+        side: Placement,
+        width: f32,
+        window: &Window,
+    ) -> Self {
+        let room = window.viewport_size();
+        let width = px(width).min(room.width - px(2. * EDGE));
+        let left = place.left().min(room.width - px(EDGE) - width);
+        Self {
+            key,
+            place: Bounds::new(point(left, place.top()), place.size),
+            side,
+            width,
+            tallest: room.height - px(4. * EDGE),
+        }
+    }
+}
+
+pub fn floats<K>(
+    list: Option<&List<K>>,
+    gone: &mut Option<List<K>>,
+    spot: Spot,
+    choose: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
+    leave: impl Fn(Point<Pixels>, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Deferred> {
+    let is_open = list.is_some();
+    let key = ("picker", spot.key);
+    let shown = list.or(gone.as_ref()).map(|list| {
+        let rows = window.with_id(key, |window| list.show(spot.tallest, choose, window, cx));
+        v_flex()
+            .id(key)
+            .popover_style(cx)
+            .p_1()
+            .w(spot.width)
+            .when(is_open, |this| {
+                this.occlude()
+                    .on_mouse_down_out(move |event, _, cx| leave(event.position, cx))
+            })
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(rows)
+    });
+    let panel = shown.and_then(|panel| while_here(key, is_open, || panel, window, cx));
+    if panel.is_none() {
+        *gone = None;
+    }
+    Some(floating::beside(
+        spot.place,
+        spot.side,
+        Align::Start,
+        panel?,
+        cx,
+    ))
 }
 
 struct Tree {
@@ -307,6 +423,22 @@ mod tests {
             assert_eq!(at(other), None, "{other}");
         }
         assert_eq!(mention("@src then", 2), Some(0..2));
+    }
+
+    #[gpui_kit::test]
+    fn an_option_stays_inside_the_window_beside_its_button(cx: &mut gpui_kit::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.simulate_resize(size(px(520.), px(700.)));
+        cx.update(|window, _| {
+            let at = |left: f32, width: f32| {
+                let button = Bounds::new(point(px(left), px(552.)), size(px(80.), px(32.)));
+                let spot = Spot::at_button(0, button, Placement::Top, width, window);
+                (spot.place.left(), spot.width, spot.place.top())
+            };
+            assert_eq!(at(93., 240.), (px(93.), px(240.), px(552.)));
+            assert_eq!(at(400., 240.), (px(272.), px(240.), px(552.)));
+            assert_eq!(at(193., 620.), (px(8.), px(504.), px(552.)));
+        });
     }
 
     #[test]

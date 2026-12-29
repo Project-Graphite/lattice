@@ -105,7 +105,10 @@ impl SessionTab {
     }
 
     pub(super) fn is_watched(&self, cx: &App) -> bool {
-        self.reading || self.details.is_some() || self.awaits_an_answer(cx)
+        self.reading
+            || self.details.is_some()
+            || self.awaits_an_answer(cx)
+            || self.direct.is_ruled && self.is_on_call()
     }
 
     fn is_alive(&self, cx: &App) -> bool {
@@ -559,6 +562,10 @@ impl SessionTab {
         helpers.into_iter().chain(commands).collect()
     }
 
+    pub fn is_ruled(&self) -> bool {
+        self.direct.is_ruled
+    }
+
     pub(super) fn was_blocked(&mut self, id: &str, why: &str) {
         self.work.blocked.insert(id.to_owned(), why.to_owned());
         self.arrange();
@@ -614,10 +621,10 @@ impl SessionTab {
                             why => format!("Blocked: {why}"),
                         }),
                 )
-                .child(
+                .children((!self.direct.is_ruled).then(|| {
                     small_button(("once-more", at), "Allow one more try")
-                        .on_click(cx.listener(move |this, _, _, _| this.allow_once_more(&id))),
-                ),
+                        .on_click(cx.listener(move |this, _, _, _| this.allow_once_more(&id)))
+                })),
         )
     }
 

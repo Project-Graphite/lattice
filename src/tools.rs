@@ -121,14 +121,10 @@ impl Offer {
     }
 
     pub fn for_codex(&self) -> Vec<String> {
-        let written = |text: &str| match text.contains('\'') {
-            true => json!(text).to_string(),
-            false => format!("'{text}'"),
-        };
-        let args = self.args.each_ref().map(|arg| written(arg)).join(",");
+        let args = self.args.each_ref().map(|arg| toml_text(arg)).join(",");
         let asks = TOOLS.iter().filter(|tool| tool.name == "page_script");
         [
-            format!("command={}", written(&self.program)),
+            format!("command={}", toml_text(&self.program)),
             format!("args=[{args}]"),
             format!("tool_timeout_sec={CALLS_WITHIN}"),
         ]
@@ -140,6 +136,13 @@ impl Offer {
 
     pub fn for_acp(&self) -> Value {
         json!({"name": SERVER, "command": self.program, "args": self.args, "env": []})
+    }
+}
+
+pub fn toml_text(text: &str) -> String {
+    match text.contains('\'') {
+        true => json!(text).to_string(),
+        false => format!("'{text}'"),
     }
 }
 

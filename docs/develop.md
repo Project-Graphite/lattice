@@ -45,6 +45,7 @@ it its own Beacon engine.
 | `src/beacon.rs` | Embedded Beacon engine and client |
 | `src/alerts.rs`, `src/risk.rs`, `src/away.rs` | Alert rules, destructive-command detection and away alerts to your phone |
 | `src/shortcut.rs`, `src/autostart.rs`, `src/tray.rs`, `src/tray_menu.rs`, `src/frame.rs` | Global shortcut, autostart, system tray icon and window placement |
+| `src/ui/restarting.rs`, `src/ui/session/at_rest.rs` | What counts as work, and waiting for it before Lattice restarts or closes |
 | `src/linux/`, `src/system.rs` | Platform layer for Windows and Linux: each file in `src/linux/` replaces the matching file on Linux |
 | `src/worktime.rs` | Working and waiting time totals from Beacon's history |
 | `src/remote.rs` | Local named pipe server for Slate and Duet |
@@ -61,4 +62,5 @@ it its own Beacon engine.
 | `src/build_output.rs` | Parses errors and warnings from compilers, linters and test runners |
 | `src/log_text.rs`, `src/pictures.rs` | Strips ANSI escape codes from output, captures page screenshots and extracts app icons |
 | `assets/` | App icon, themes and third-party licence texts |
+| `assets/themes/` | One file for each colour theme. A new one also needs a line in `themes!` in `src/settings.rs` and its name in `docs/settings.md`; `cargo test theme` lists every colour that breaks a rule |
 | `scripts/`, `scripts/linux/` | Build, install, packaging and third-party notice scripts for Windows and Linux |

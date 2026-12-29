@@ -9,6 +9,7 @@ use crate::settings::{self, Autosave, State, TopStrip};
 use gpui_kit::{TestAppContext, VisualTestContext};
 use saved::Spaces;
 use std::prelude::v1::test;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const FIRST_TAB: (f32, f32) = (100., 18.);
@@ -1156,5 +1157,62 @@ fn a_page_stays_in_sight_while_it_is_resized_and_hides_under_a_dragged_tab(
     takes(&mut window, (first.x + 60., 18.));
     assert!(is_covered(&mut window));
     lets_go(&mut window, at((first.x + 60., 18.)));
+    close(rig, vec![(workspace, window)]);
+}
+
+#[gpui_kit::test]
+fn a_large_picture_covers_the_whole_window_and_keeps_what_is_behind_it_still(
+    cx: &mut TestAppContext,
+) {
+    let rig = Rig::new("picture", cx);
+    let state = State {
+        panes: pane(vec![rig.file("one/a.md"), rig.file("one/b.md")], 2),
+        ..started(&rig)
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    window.simulate_keystrokes("ctrl-\\");
+    knows_a_session(&workspace, rig.at("one"), &mut window);
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.show_panel(Panel::Groups, window, cx);
+        this.open(Open::Session("said".to_owned()), window, cx);
+    });
+    window.run_until_parked();
+    let widths = |window: &mut VisualTestContext| {
+        workspace.update_in(window, |this, window, _| {
+            [0, 1].map(|at| this.rect_of(this.order()[at], window).w)
+        })
+    };
+    let edges = workspace.update_in(&mut window, |this, window, _| {
+        let [first, second] = [0, 1].map(|at| this.rect_of(this.order()[at], window));
+        [first.x - 0.5, (first.x + first.w + second.x) / 2.]
+    });
+    let pulls = |window: &mut VisualTestContext| {
+        edges.map(|x| {
+            let before = widths(window);
+            takes(window, (x, 450.));
+            moves(window, at((x + 60., 450.)));
+            let has_moved = widths(window) != before;
+            lets_go(window, at((x, 450.)));
+            has_moved
+        })
+    };
+    assert_eq!(pulls(&mut window), [true, true]);
+    workspace.update_in(&mut window, |this, window, cx| {
+        let Some(View::Session(view)) = this.active_view() else {
+            panic!("the session is in front");
+        };
+        let bytes = vec![0x89, b'P', b'N', b'G'];
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, bytes.clone()));
+        view.update(cx, |view, cx| {
+            view.open_large(vec![Arc::new(bytes)], 0, image, window, cx);
+        });
+    });
+    window.run_until_parked();
+    assert!(workspace.read_with(&window, |this, _| this.covered));
+    assert_eq!(pulls(&mut window), [false, false]);
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    assert!(!workspace.read_with(&window, |this, _| this.covered));
+    assert_eq!(pulls(&mut window), [true, true]);
     close(rig, vec![(workspace, window)]);
 }

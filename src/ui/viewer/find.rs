@@ -263,7 +263,7 @@ impl FileTab {
                 RangeDecoration::new(range.clone())
                     .with_style(RangeDecorationStyle::Fill)
                     .with_color(if at == finder.at {
-                        ink.warning.opacity(0.5)
+                        ink.found
                     } else {
                         ink.selection
                     })

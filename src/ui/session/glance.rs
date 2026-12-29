@@ -17,6 +17,7 @@ use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cmp::Reverse;
 
@@ -292,10 +293,36 @@ impl SessionTab {
             }))
     }
 
-    pub(super) fn glance(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub(super) fn glance(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let is_open = self.direct.glance.is_some() && self.agent.is_some();
+        if is_open {
+            self.glanced = self.direct.glance;
+        }
+        let card = self.glanced.zip(self.agent);
+        let card = card.map(|(glance, agent)| self.glance_card(glance, agent, cx))?;
+        let shown = motion::while_here(
+            "glance",
+            is_open,
+            || card.when(is_open, |card| card.occlude()),
+            window,
+            cx,
+        );
+        if shown.is_none() {
+            self.glanced = None;
+        }
+        Some(
+            v_flex()
+                .absolute()
+                .bottom_2()
+                .left_4()
+                .right_4()
+                .max_h_full()
+                .child(shown?.min_h_0()),
+        )
+    }
+
+    fn glance_card(&self, glance: Glance, agent: Agent, cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let glance = self.direct.glance?;
-        let agent = self.agent?;
         let inside = match glance {
             Glance::Usage => self.usage(cx),
             Glance::Context => self.filling(cx),
@@ -309,46 +336,43 @@ impl SessionTab {
         let settings = small_button("glance-settings", format!("{} settings", agent.name()))
             .ghost()
             .on_click(cx.listener(|this, _, _, cx| this.open_setup(Kind::Account, cx)));
-        Some(motion::rise(
-            "glance",
-            0,
-            v_flex()
-                .p_3()
-                .gap_3()
-                .rounded(corner(10.))
-                .border_1()
-                .border_color(ink.outline_strong)
-                .bg(ink.surface)
-                .text_size(px(12.5))
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(segments(
-                            &kinds,
-                            glance,
-                            cx,
-                            picks(cx, |this, glance, cx| this.glance_at(glance, cx)),
-                        ))
-                        .child(div().flex_1())
-                        .child(settings)
-                        .child(
-                            tool("glance-close", IconName::Close, "Close (Esc)").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.direct.glance = None;
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("glance-inside")
-                        .max_h(px(280.))
-                        .scrolls()
-                        .in_the_edge()
-                        .child(inside),
-                ),
-        ))
+        v_flex()
+            .p_3()
+            .gap_3()
+            .rounded(corner(10.))
+            .border_1()
+            .border_color(ink.outline_strong)
+            .bg(ink.surface)
+            .shadow_md()
+            .text_size(px(12.5))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(segments(
+                        &kinds,
+                        glance,
+                        cx,
+                        picks(cx, |this, glance, cx| this.glance_at(glance, cx)),
+                    ))
+                    .child(div().flex_1())
+                    .child(settings)
+                    .child(
+                        tool("glance-close", IconName::Close, "Close (Esc)").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.direct.glance = None;
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .child(
+                div()
+                    .id("glance-inside")
+                    .min_h_0()
+                    .scrolls()
+                    .in_the_edge()
+                    .child(inside),
+            )
     }
 }
 

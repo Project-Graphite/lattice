@@ -5,15 +5,17 @@
 ## Sessions
 
 - **One list for every agent.** Claude Code, Codex and Antigravity sessions appear together with their state, folder and branch.
-- **Search everything that was said.** Results show the words, who said them and when, and open the conversation at that message. You can also filter by agent or state. Jobs that another agent or a script started stay out of the list until you turn on **Delegated and headless runs** in that filter.
+- **Search everything that was said.** Results show the words, who said them and when, and open the conversation at that message. You can also filter by agent or state.
+- **Delegated jobs stay with their session.** A job that an agent started without a window, such as `claude -p`, `codex exec` or `agy -p`, stands under the session that started it. The arrow and the number beside a session unfold its jobs, and a folded session shows how many work and whether one needs you. Jobs follow their session through groups, search, filters and workspaces, unless you pin or archive a job on its own. Jobs whose starter is unknown or deleted are under **Other jobs** at the end. Claude Code writes down who started a job. For Codex and Antigravity, Lattice has to see the job run, so it can miss short ones and those from before. Turn off **Show delegated jobs** in the filter to hide them all.
 - **Organise.** Rename, pin, archive or delete sessions, one at a time or several with `Ctrl` or `Shift`. **Mark as unread** keeps a session in sight until you open it again. New names reach Claude Code and Codex too.
 - **Export.** **Copy or save** gives you the whole conversation as Markdown.
-- **Delete session…** deletes a session and its conversation. Claude Code sessions go to the recycle bin, Codex and Antigravity CLI use their own delete commands, and Antigravity app sessions are removed from Lattice only. Files the session changed stay untouched.
+- **Delete session…** deletes a session and its conversation. Its delegated jobs stay unless you choose to delete them too. Claude Code sessions go to the recycle bin, Codex and Antigravity CLI use their own delete commands, and Antigravity app sessions are removed from Lattice only. Files the session changed stay untouched.
 - **Pick up where you left off.** If the folder is now on another branch, or the session's worktree is gone, the conversation says so and has a button to fix it.
 - **Sessions go on after a restart.** When Lattice restarts, crashes or closes with the PC while an agent works, the session resumes the next time Lattice opens, two at a time, with its account, folder, model and permissions. The agent is told what stopped and checks what is already done before it goes on. A session that waited for you waits again until you press **Resume**. So does a session that was interrupted a third time in a row. If one can't go on, it says why above the message box: sign-in, folder, plan limit or the session itself. Unsent messages come back in the message box.
 - **Terminals come back empty.** Each one opens again in its folder. Lattice never runs your command a second time.
 - **Background sessions.** Run a Claude Code session in the background, in its own worktree if you like. It continues after you close its tab or Lattice.
 - **Close a tab without stopping the agent.** Lattice asks whether an agent at work should stop or continue. The list then says **Runs without a tab**.
+- **Close Lattice while something works.** Lattice names what still runs and asks once. **Keep running** hides it in the system tray, where it says what it is waiting for and closes by itself when nothing is left. **Stop and close** ends everything at once. An agent that needs an answer keeps Lattice open and notifies you, and a file with unsaved edits keeps it open too. Open Lattice again to end the wait. On Linux, and without a tray, the window is minimised instead and its title says what it is waiting for. [What keeps it open](install.md#close).
 - **Idle sessions sleep.** After an hour, an idle Claude Code session stops its process to free memory. Its tab stays open, and clicking, typing or sending a message wakes it. Sessions with active work, background work or an unsent message stay awake.
 - **What each agent is doing.** Every session says what it is doing or waiting for, with the time: `Thinking`, ``Running `cargo test` ``, `Waiting for 3 agents`, ``Allow `git push`? `` or `Finished`. The words and marks are the same in tabs, the session list, conversations and the floating pill.
 
@@ -41,7 +43,7 @@ Sessions open in the terminal by default. Under **Settings > Agents**, set **New
 - **Pictures.** Click one to enlarge or save it. The pictures you sent and the ones the agent viewed are browsed separately.
 - **Diagrams and files.** Mermaid flowcharts and sequence diagrams are drawn in your theme's colours. File names open the file, folder names open in the **Files** panel, and review findings open at their line.
 - **Right-click a message** to copy it, save an answer as Markdown, go back to it or copy the session up to it. With text selected, the menu copies the selection or adds it to your message.
-- **Answer requests in place.** Permissions, questions, plans and MCP forms wait above the message box. **Always allow…** lets you edit the rule for Claude Code first.
+- **Answer requests in place.** Permissions, questions, plans and MCP forms wait above the message box. **Always allow…** lets you edit the rule for Claude Code first. On a Claude Team or Enterprise account, your organisation's rule can turn these cards off. Claude Code then asks in its terminal, and the conversation shows that it waits, with the terminal's choices and **Show the terminal**.
 - **Edit a change before you allow it.** **Open the whole change** shows it in the full file. With Claude Code, you can remove parts or type over the text, and **Allow** applies your version once.
 - **Write notes to the agent.** Use the plus beside a line, or `Shift+Alt+K`, to comment on a file or a diff. Notes go with your next message. **Read the plan** opens a plan as a document, where you can comment before approving it.
 - **Follow background work.** The line below the message box counts plan steps, helpers and background commands. Click it to open a helper's conversation, watch a command's output or stop either one. Antigravity's helpers and commands are view-only.
@@ -58,9 +60,9 @@ Sessions open in the terminal by default. Under **Settings > Agents**, set **New
 - **Add context.** Type `@` for files, rules, terminals, web pages or earlier conversations. Paste, drop or attach images. Antigravity also accepts audio, video and PDFs up to 20 MB.
 - **Share the open file.** The agent is told which file and lines you are looking at. Click the eye to leave them out.
 - **Add your selection** from a file, conversation or terminal with `Alt+K`.
-- **Set the model, effort and permissions** below the text. The choices come from the agent you have installed.
-- **Use commands.** Type `/` for the agent's commands. `/usage`, `/context` and `/status` open a panel over the box, and commands such as `/mcp` and `/permissions` open that agent under **Settings > Agents**.
-- **Queue messages.** A message sent while the agent works waits for the turn to end. `Ctrl+Enter` or **Send now** sends it immediately. Drag waiting messages to reorder them, or edit them with the pencil.
+- **Set the model, effort and permissions** in the menus below the text. They open over the conversation. The choices come from the agent you have installed.
+- **Use commands.** Type `/` for the agent's commands. `/usage`, `/context` and `/status` open a panel over the conversation, and commands such as `/mcp` and `/permissions` open that agent under **Settings > Agents**.
+- **Queue messages.** A message sent while the agent works waits for the turn to end. `Ctrl+Enter` or **Send now** sends it right away. Claude Code then stops what it is writing and reads the message, and a command or helper that is running goes on in the background. This needs Claude Code 2.1.275 or later: an older one still queues the message, and Lattice says so. Codex and Antigravity take the message into the running turn. Drag waiting messages to reorder them, or edit them with the pencil.
 - **Stop at any time.** `Esc` stops the turn and puts waiting messages back in the box.
 - **Accept suggestions.** When Claude Code suggests your next message, `Tab` accepts it.
 - **Ask from anywhere.** Press `Ctrl+I` on a file, selection, diff, web page or terminal to ask a new or running session about it. Options that skip permission checks are marked in red and never remembered.
@@ -150,21 +152,22 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - **A floating pill** shows a mark for each session over any program, and names whoever needs you. Open it with `Ctrl+Alt+Space`, and place it under **Settings > Alerts** or by dragging. It remembers its place for each arrangement of your screens.
 - **Its panel** groups your sessions, answers requests, and opens a session with its plan, steps and a box for the next prompt. Type to filter, or use [its keys](shortcuts.md#floating-pill). Snooze one session or all of them, and hide what you are done with.
 - **Compact** makes the pill as small as it gets, with one line for each session in the panel. Right-click the pill to switch.
-- **Notifications** use [the shared Graphite cards](https://github.com/Project-Graphite/modules/tree/main/notifications) on Windows and your desktop's own on Linux. Drag a card to choose where they appear.
-- **Alerts after closing Lattice.** Turn on **When Lattice is closed** under **Settings > Alerts**. The menu of the tray icon can then snooze and acknowledge, and on Windows, pointing at the icon shows how many need you.
+- **Notifications** use [the shared Graphite cards](https://github.com/Project-Graphite/modules/tree/main/notifications) on Windows and your desktop's own on Linux. Drag a card to choose where they appear, or pick the screen in **Settings > Alerts**.
+- **Alerts after closing Lattice.** Turn on **When Lattice is closed** under **Settings > Alerts**. The menu of the tray icon can then snooze and acknowledge, and on Windows, pointing at the icon shows how many need you. If you only want to wait for the agents that work now, choose **Keep running** when you close Lattice.
 - **Codex and Antigravity** show their progress here and ask their questions in their own terminal or conversation.
 
 ## Usage and setup
 
 - **Usage.** See tokens by day, agent and model, remaining plan limits, extra usage spending on a Claude plan, and how long agents worked or waited for you.
 - **Agent setup.** Open an agent under **Settings > Agents** for its connection, extra arguments, MCP servers, plugins, skills, hooks, permissions, instructions, sandbox and account, for you and for a project. Turn items on or off, add or remove them, or open the file behind them.
+- **Trusted folders.** Agents ask once per folder whether to trust it. If you only work in projects you know, turn on **Trust folders automatically** under **Settings > Agents**. Code and commands a project brings along, such as its hooks, can then run without asking.
 - **Secrets stay hidden.** Lattice shows key names, never their values. Viewing the list never starts any servers or hooks.
 - **Settings.** Search all settings in your own words. In a wide window, the sections of Settings and Customise stand side by side in two or three columns. Less common options are in the [settings file](settings.md).
 
 ## Look and feel
 
-- **Themes.** Choose from nine colour themes, each with a dark and a light version, including true black for OLED screens. Or make your own from a background and an accent.
-- **Details.** Set the accent, message colours, corners, spacing, code font, icons and zoom.
+- **Themes.** Choose from 21 colour themes, each with a dark and a light version: calm ones, colourful ones, well-known palettes ([Catppuccin](https://github.com/catppuccin/palette), [Gruvbox](https://github.com/morhetz/gruvbox), [Nord](https://github.com/nordtheme/nord) and [Tokyo Night](https://github.com/tokyo-night/tokyo-night-vscode-theme)) and two that are easier to see. **Black**, **Void Cyan** and **Ember** are true black for OLED screens. **Signal** is made for people who can't tell red from green. Or make your own from a background and an accent.
+- **Details.** Set the accent, message colours with a live sample, corners, spacing, code font, icons and zoom.
 - **Motion.** Choose Off, Calm, Default or Lively. When your system requests reduced motion, Lattice disables animations.
 - **Round table.** Your agents appear as characters who type while they work, raise a hand when they need you and doze when idle. Click one to open its session, stroke it or throw it. Click the toy to switch between a paper ball, a paper plane, a rubber ball and a balloon. Set the table in a plain room, a library, a garden or space. Agents that another session started sit together as a council: the task crosses the table to them, their pages pile up while they work, and each answer goes to the lead's shelf as a book. A [mod](mods.md#tables-who-sits-together) can add tables of its own.
 - **Companions.** Under **Settings > Look**, let agents, bears, pups, cats, foxes, bunnies or penguins walk along the bottom of the window, one for each running session. Stroke them, throw them, give them a treat or throw the ball. Off by default.

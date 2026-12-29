@@ -26,35 +26,51 @@ pub enum Appearance {
     Light,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ThemeName {
-    Graphite,
-    #[default]
-    SoftGraphite,
-    Black,
-    Fog,
-    Lamplight,
-    Moss,
-    Dusk,
-    Workbench,
-    Patrol,
-    Own,
+macro_rules! themes {
+    ($($(#[$mark:meta])? $theme:ident $file:literal)+) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum ThemeName {
+            $($(#[$mark])? $theme,)+
+            Own,
+        }
+
+        impl ThemeName {
+            pub const ALL: [Self; Self::Own as usize + 1] = [$(Self::$theme,)+ Self::Own];
+
+            pub fn file(self) -> &'static str {
+                match self {
+                    $(Self::$theme => include_str!(concat!("../assets/themes/", $file)),)+
+                    Self::Own => Self::Graphite.file(),
+                }
+            }
+        }
+    };
 }
 
-impl ThemeName {
-    pub const ALL: [Self; 10] = [
-        Self::Graphite,
-        Self::SoftGraphite,
-        Self::Black,
-        Self::Fog,
-        Self::Lamplight,
-        Self::Moss,
-        Self::Dusk,
-        Self::Workbench,
-        Self::Patrol,
-        Self::Own,
-    ];
+themes! {
+    Graphite "graphite.json"
+    #[default]
+    SoftGraphite "soft_graphite.json"
+    Black "black.json"
+    Fog "fog.json"
+    Workbench "workbench.json"
+    Lamplight "lamplight.json"
+    Moss "moss.json"
+    Dusk "dusk.json"
+    Patrol "patrol.json"
+    Paper "paper.json"
+    VoidCyan "void_cyan.json"
+    Ember "ember.json"
+    Reef "reef.json"
+    Arcade "arcade.json"
+    Lime "lime.json"
+    Catppuccin "catppuccin.json"
+    Gruvbox "gruvbox.json"
+    Nord "nord.json"
+    TokyoNight "tokyo_night.json"
+    HighContrast "high_contrast.json"
+    Signal "signal.json"
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -670,6 +686,7 @@ pub struct Settings {
     pub strata_url: String,
     pub agent_args: BTreeMap<String, Vec<String>>,
     pub status_line: bool,
+    pub trust_folders: bool,
     pub open_started: bool,
     pub keep_closed: bool,
     pub sleep_after: SleepAfter,
@@ -777,6 +794,7 @@ impl Default for Settings {
             strata_url: "https://strata.project-graphite.com".to_owned(),
             agent_args: BTreeMap::new(),
             status_line: false,
+            trust_folders: false,
             open_started: false,
             keep_closed: false,
             sleep_after: SleepAfter::Hour,
@@ -987,6 +1005,7 @@ pub struct State {
     pub pinned_order: Vec<String>,
     pub session_order: Vec<String>,
     pub own_order: bool,
+    pub hides_jobs: bool,
     pub recent_files: Vec<PathBuf>,
     pub recent_commands: Vec<String>,
     pub reveal_off: bool,

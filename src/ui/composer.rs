@@ -1,11 +1,14 @@
 use super::asker::About;
 use super::drag::Dragged;
+use super::find_box::Placed;
+use super::floating::GAP;
 use super::handover::mentioned;
 use super::kinds::file_icon;
+use super::motion::comes;
 use super::nearby::{Nearby, What as Near, mixed, rules};
 use super::palette::Glyph;
 use super::parts::{HubExt, Pressed, after, tip};
-use super::picker::{self, Files, Found, Item, List, mention, named};
+use super::picker::{self, Files, Found, Item, List, Spot, mention, named, shut};
 use super::remarks::Remark;
 use super::saying::{Message, Piece};
 use super::session::{PROMPT, with_own};
@@ -18,14 +21,14 @@ use crate::setup::Place;
 use crate::theme::{corner, ink};
 use crate::wsl;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Placement;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
     IndentInline, InputEvent, MoveDown, MoveUp, OutdentInline, Textarea, TextareaState,
 };
-use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Disableable, ElementExt, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -120,8 +123,10 @@ pub struct Composer {
     remarks: Vec<(Entity<Remark>, Subscription)>,
     beside: Option<Beside>,
     left_out: Option<PathBuf>,
-    bounds: Rc<Cell<Bounds<Pixels>>>,
+    bounds: Placed,
+    pills: [Placed; 3],
     list: Option<List<Listing>>,
+    gone: Option<List<Listing>>,
     files: Entity<Files>,
     query: String,
     named: Option<Vec<Item>>,
@@ -321,7 +326,9 @@ impl Composer {
             beside: None,
             left_out: None,
             bounds: Rc::default(),
+            pills: Default::default(),
             list: None,
+            gone: None,
             files,
             query: String::new(),
             named: None,
@@ -453,7 +460,8 @@ impl Composer {
             let end = input.value().len();
             input.set_selected_range(end..end, cx);
         });
-        (self.list, self.sends, self.recalled) = (None, None, None);
+        self.shut();
+        (self.sends, self.recalled) = (None, None);
         cx.notify();
     }
 
@@ -657,7 +665,7 @@ impl Composer {
             list.fill(found, "No matching command", 0);
             self.list = Some(list);
         } else {
-            self.list = None;
+            self.shut();
         }
         self.changed(cx);
     }
@@ -759,9 +767,11 @@ impl Composer {
 
     fn offer(&mut self, of: Listing, cx: &mut Context<Self>) {
         cx.notify();
-        if self.list.take().is_some_and(|list| list.of == of) {
+        if self.list.as_ref().is_some_and(|list| list.of == of) {
+            self.shut();
             return;
         }
+        self.list = None;
         let Some(agent) = self.situation.agent else {
             return;
         };
@@ -908,6 +918,7 @@ impl Composer {
         let at = at.or_else(|| items.iter().position(is_named));
         let at = at.or_else(|| items.iter().position(is_kin));
         list.fill(items, none, at.unwrap_or(0));
+        list.chosen = at;
     }
 
     fn efforts(&self) -> Vec<Item> {
@@ -933,6 +944,62 @@ impl Composer {
         efforts.chain(ultracode).collect()
     }
 
+    fn shut(&mut self) -> bool {
+        shut(&mut self.list, &mut self.gone)
+    }
+
+    fn pill_of(&self, of: Listing) -> Option<&Placed> {
+        Some(match of {
+            Listing::Modes => &self.pills[0],
+            Listing::Models => &self.pills[1],
+            Listing::Efforts => &self.pills[2],
+            Listing::Files | Listing::Commands => return None,
+        })
+    }
+
+    fn click_past(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let own = self.list.as_ref().map(|list| match self.pill_of(list.of) {
+            Some(pill) => pill.get(),
+            None => self.bounds.get(),
+        });
+        if own.is_some_and(|own| !own.contains(&at)) && self.shut() {
+            cx.notify();
+        }
+    }
+
+    fn floating(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Deferred> {
+        let of = self.list.as_ref().or(self.gone.as_ref())?.of;
+        let pill = self.pill_of(of).map(|pill| pill.get());
+        let spot = match pill.filter(|pill| !pill.size.is_zero()) {
+            Some(pill) => {
+                let width = if of == Listing::Efforts { 240. } else { 620. };
+                Spot::at_button(of as usize, pill, Placement::Top, width, window)
+            }
+            None => Spot::along(of as usize, self.bounds.get(), Placement::Top, window),
+        };
+        let (chooses, leaves) = (cx.weak_entity(), cx.weak_entity());
+        picker::floats(
+            self.list.as_ref(),
+            &mut self.gone,
+            spot,
+            move |at, window, cx| {
+                chooses
+                    .update(cx, |this, cx| {
+                        if let Some(list) = &mut this.list {
+                            list.at = at;
+                            this.choose(window, cx);
+                        }
+                    })
+                    .ok();
+            },
+            move |at, cx| {
+                leaves.update(cx, |this, cx| this.click_past(at, cx)).ok();
+            },
+            window,
+            cx,
+        )
+    }
+
     fn step(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
         if self.list.as_mut().is_some_and(|list| list.step(by)) {
             cx.notify();
@@ -946,12 +1013,15 @@ impl Composer {
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let list = self.list.take();
-        let Some(mut list) = list.filter(|list| list.at < list.items.len()) else {
+        let picked = self.list.as_ref().and_then(|list| {
+            let item = list.items.get(list.at)?;
+            Some((list.of, list.at, item.value.clone()))
+        });
+        self.shut();
+        let Some((of, at, value)) = picked else {
             return;
         };
-        let value = list.items.swap_remove(list.at).value;
-        match list.of {
+        match of {
             Listing::Files => {
                 self.input.update(cx, |input, cx| {
                     if let Some(range) = mention(&input.value(), input.cursor()) {
@@ -959,7 +1029,7 @@ impl Composer {
                         input.replace(value, window, cx);
                     }
                 });
-                if let Some(near) = self.listed.swap_remove(list.at) {
+                if let Some(near) = self.listed.swap_remove(at) {
                     self.mention(&near, window, cx);
                 }
             }
@@ -986,7 +1056,7 @@ impl Composer {
         let now = with_ctrl && (!needs_ctrl || self.is_empty(cx));
         match &self.list {
             Some(list) if sends && is_whole(list, &self.input.read(cx).value()) => {
-                self.list = None;
+                self.shut();
                 self.send(now, cx);
             }
             Some(list) if !list.items.is_empty() => self.choose(window, cx),
@@ -1154,6 +1224,8 @@ impl Composer {
                     value: String,
                     danger: bool,
                     keys: &'static str| {
+            let placed = self.pill_of(of).cloned().unwrap_or_default();
+            let (is_open, this) = (open == Some(of), cx.weak_entity());
             h_flex()
                 .id(id)
                 .pressable(format!("{id}: {value}"), ink)
@@ -1165,7 +1237,15 @@ impl Composer {
                 .cursor_pointer()
                 .text_size(px(13.))
                 .text_color(if danger { ink.danger } else { ink.muted })
-                .when(open == Some(of), |this| this.bg(ink.overlay))
+                .relative()
+                .on_prepaint(move |place, _, cx| {
+                    if placed.replace(place) != place && is_open {
+                        cx.defer(move |cx| {
+                            this.update(cx, |_, cx| cx.notify()).ok();
+                        });
+                    }
+                })
+                .when(is_open, |this| this.bg(ink.overlay))
                 .hover(|style| style.bg(ink.raised).text_color(ink.text))
                 .children(glyph.map(|glyph| icon(glyph, 14.)))
                 .child(div().min_w_0().truncate().child(value))
@@ -1371,7 +1451,7 @@ impl Composer {
             .children(self.pictures.iter().enumerate().map(|(at, picture)| {
                 let path = picture.path.clone();
                 let name = files::name(&path);
-                div()
+                let shown = div()
                     .relative()
                     .child(
                         h_flex()
@@ -1408,7 +1488,8 @@ impl Composer {
                                     this.changed(cx);
                                 }),
                             )),
-                    )
+                    );
+                comes(("picture-in", at), GAP, shown)
             }))
     }
 
@@ -1453,7 +1534,7 @@ impl Render for Composer {
             true => self.proposal(cx).map(|_| "Tab accepts"),
             false => self.situation.hint,
         };
-        let composer = cx.weak_entity();
+        let floating = self.floating(window, cx);
         let pasted = cx.weak_entity();
         let bounds = self.bounds.clone();
         v_flex()
@@ -1484,7 +1565,7 @@ impl Render for Composer {
                 let alt = event.keystroke.modifiers == Modifiers::alt();
                 let has_settings = alt && this.situation.has_settings;
                 match event.keystroke.key.as_str() {
-                    "escape" if this.list.take().is_some() => cx.notify(),
+                    "escape" if this.shut() => cx.notify(),
                     "escape" if this.situation.can_stop => cx.emit(ComposerEvent::Stop),
                     "m" if has_settings => this.offer(Listing::Models, cx),
                     "p" if has_settings && this.situation.has_modes => {
@@ -1494,28 +1575,6 @@ impl Render for Composer {
                     _ => return,
                 }
                 cx.stop_propagation();
-            }))
-            .children(self.list.as_ref().map(|list| {
-                div()
-                    .p_1()
-                    .rounded(corner(10.))
-                    .border_1()
-                    .border_color(ink.outline_strong)
-                    .bg(ink.surface)
-                    .child(list.show(
-                        move |at, window, cx| {
-                            composer
-                                .update(cx, |this, cx| {
-                                    if let Some(list) = &mut this.list {
-                                        list.at = at;
-                                    }
-                                    this.choose(window, cx);
-                                })
-                                .ok();
-                        },
-                        window,
-                        cx,
-                    ))
             }))
             .child(
                 v_flex()
@@ -1567,6 +1626,9 @@ impl Render for Composer {
                             let remarks = self.remarks.iter().enumerate();
                             pieces
                                 .extend(remarks.map(|(at, (known, _))| self.remark(at, known, cx)));
+                            let pieces = pieces.into_iter().enumerate();
+                            let pieces =
+                                pieces.map(|(at, piece)| comes(("piece-in", at), GAP, piece));
                             this.child(h_flex().flex_wrap().gap_2().px_3().pt_3().children(pieces))
                         },
                     )
@@ -1627,7 +1689,8 @@ impl Render for Composer {
                                     .children(hint),
                             )
                             .child(self.buttons(cx).ml_auto()),
-                    ),
+                    )
+                    .children(floating),
             )
     }
 }
@@ -1636,9 +1699,11 @@ impl Render for Composer {
 mod tests {
     use super::*;
     use crate::direct::Offer;
+    use crate::settings::{Motion, WorkingMark};
+    use crate::ui::motion;
     use crate::ui::session::tests::Told;
     use gpui_kit::TestAppContext;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::prelude::v1::test;
     use std::rc::Rc;
 
@@ -1953,5 +2018,176 @@ mod tests {
         assert!(!weighing("notes.md", 10));
         assert!(!is_media(&folder.join("missing.wav")));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    struct Talk {
+        composer: Entity<Composer>,
+        chat: Placed,
+    }
+
+    impl Render for Talk {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let chat = self.chat.clone();
+            let chat = div()
+                .relative()
+                .flex_1()
+                .on_prepaint(move |place, _, _| chat.set(place));
+            let composer = self.composer.clone();
+            v_flex().size_full().child(chat).child(composer)
+        }
+    }
+
+    fn talk(told: &mut Told) -> (Entity<Composer>, Placed) {
+        let (hub, chat) = (told.hub.clone(), Placed::default());
+        let composer = told.cx.update(|window, cx| {
+            cx.new(|cx| {
+                let mut composer = Composer::new(hub, window, cx);
+                let model = |key: &str| Model {
+                    key: key.to_owned(),
+                    id: format!("claude-{key}-9"),
+                    name: format!("{} 9", spoken(key)),
+                    efforts: vec!["low".to_owned(), "high".to_owned()],
+                    ..Model::default()
+                };
+                let models = Some(vec![model("opus"), model("haiku")]);
+                let offers = Offers {
+                    models,
+                    ..Offers::default()
+                };
+                composer.know(offers, cx);
+                let situation = Situation {
+                    agent: Some(Agent::Claude),
+                    has_settings: true,
+                    has_modes: true,
+                    model: Some("claude-opus-9".to_owned()),
+                    model_name: Some("Opus 9".to_owned()),
+                    effort: Some("high".to_owned()),
+                    ..Situation::default()
+                };
+                composer.meet(situation, cx);
+                composer
+            })
+        });
+        let shown = told.cx.update(|_, cx| {
+            cx.new(|_| Talk {
+                composer: composer.clone(),
+                chat: chat.clone(),
+            })
+        });
+        told.show(&shown);
+        told.cx
+            .update(|window, cx| composer.update(cx, |composer, cx| composer.focus(window, cx)));
+        told.cx.run_until_parked();
+        (composer, chat)
+    }
+
+    #[gpui_kit::test]
+    fn an_option_opens_over_the_chat_and_moves_nothing(cx: &mut TestAppContext) {
+        let mut told = Told::new("options-float", cx);
+        let (composer, chat) = talk(&mut told);
+        let places = |told: &mut Told| {
+            told.cx.run_until_parked();
+            let own = composer.read_with(told.cx, |composer, _| composer.bounds.get());
+            (chat.get(), own)
+        };
+        let before = places(&mut told);
+        assert!(before.0.size.height > px(0.) && before.1.size.height > px(0.));
+        for keys in ["alt-m", "alt-e", "alt-p"] {
+            told.cx.simulate_keystrokes(keys);
+            assert_eq!(places(&mut told), before, "{keys}");
+            let is_open = composer.read_with(told.cx, |composer, _| composer.list.is_some());
+            assert!(is_open, "{keys}");
+            told.cx.simulate_keystrokes("escape");
+            assert_eq!(places(&mut told), before, "{keys}");
+        }
+        told.cx.simulate_input("/");
+        assert_eq!(places(&mut told), before);
+        drop(composer);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn an_open_option_follows_the_keys_and_the_mouse(cx: &mut TestAppContext) {
+        let mut told = Told::new("options-keys", cx);
+        let (composer, chat) = talk(&mut told);
+        let picked = Rc::<RefCell<Vec<_>>>::default();
+        let heard = picked.clone();
+        let hearing = told.cx.update(|_, cx| {
+            cx.subscribe(&composer, move |_, event, _| {
+                if let ComposerEvent::Effort(effort) = event {
+                    heard.borrow_mut().push(effort.clone());
+                }
+            })
+        });
+        let open = |told: &mut Told| {
+            told.cx.run_until_parked();
+            composer.read_with(told.cx, |composer, _| {
+                let list = composer.list.as_ref();
+                list.map(|list| (list.of, list.at, list.chosen))
+            })
+        };
+        let efforts = |at| Some((Listing::Efforts, at, Some(1)));
+
+        told.cx.simulate_keystrokes("alt-e");
+        assert_eq!(open(&mut told), efforts(1));
+        told.cx.simulate_keystrokes("up");
+        assert_eq!(open(&mut told), efforts(0));
+        told.cx.simulate_keystrokes("escape");
+        assert_eq!(open(&mut told), None);
+        told.cx.simulate_keystrokes("alt-e alt-e");
+        assert_eq!(open(&mut told), None);
+
+        let pill = composer.read_with(told.cx, |composer, _| composer.pills[2].get().center());
+        told.cx.simulate_click(pill, Modifiers::none());
+        assert!(open(&mut told).is_some());
+        told.cx.simulate_click(pill, Modifiers::none());
+        assert_eq!(open(&mut told), None);
+        told.cx.simulate_click(pill, Modifiers::none());
+        assert!(open(&mut told).is_some());
+        told.cx
+            .simulate_click(chat.get().origin + point(px(4.), px(4.)), Modifiers::none());
+        assert_eq!(open(&mut told), None);
+
+        told.cx
+            .update(|window, cx| composer.update(cx, |composer, cx| composer.focus(window, cx)));
+        told.cx.simulate_click(pill, Modifiers::none());
+        told.cx.simulate_input("Oil");
+        let text = composer.read_with(told.cx, |composer, cx| composer.text(cx));
+        assert_eq!(text, "Oil");
+        assert!(picked.borrow().is_empty());
+
+        assert_eq!(open(&mut told), None);
+        told.cx.simulate_keystrokes("alt-e");
+        assert_eq!(open(&mut told), efforts(1));
+        told.cx.simulate_keystrokes("up enter");
+        assert_eq!(open(&mut told), None);
+        assert_eq!(*picked.borrow(), ["low"]);
+        drop((composer, hearing));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn without_motion_an_option_is_there_at_once_and_asks_for_no_frames(cx: &mut TestAppContext) {
+        let mut told = Told::new("options-still", cx);
+        let (composer, _) = talk(&mut told);
+        let frames = |told: &mut Told, keys: &str| {
+            told.cx.simulate_keystrokes(keys);
+            told.cx.run_until_parked();
+            told.cx.update(|window, cx| window.simulate_next_frame(cx))
+        };
+        assert!(frames(&mut told, "alt-e") > 0);
+        told.cx
+            .update(|_, cx| motion::set(Motion::Off, WorkingMark::Lap, cx));
+        told.cx.simulate_keystrokes("escape");
+        for _ in 0..3 {
+            told.cx.run_until_parked();
+            told.cx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        for keys in ["alt-e", "up", "escape", "alt-m", "alt-m"] {
+            assert_eq!(frames(&mut told, keys), 0, "{keys}");
+        }
+        assert!(composer.read_with(told.cx, |composer, _| composer.gone.is_none()));
+        drop(composer);
+        told.end();
     }
 }

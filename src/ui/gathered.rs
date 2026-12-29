@@ -1,4 +1,5 @@
 use super::Hub;
+use crate::agents::Origin;
 use crate::councils::{self, Councils};
 use crate::live::LiveSession;
 use crate::mods::{self, Failure, Gathering, Table};
@@ -9,6 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const COUNCILS_EVERY: Duration = Duration::from_secs(3);
+const JOBS_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub struct Called {
@@ -67,9 +69,7 @@ impl Hub {
     }
 
     pub(super) fn follow_called(&mut self, cx: &mut Context<Self>) {
-        if !self.on("table") {
-            self.called = Called::default();
-        } else if self.called._following.is_none() {
+        if self.called._following.is_none() {
             self.called._following = Some(follow_councils(false, cx));
         }
     }
@@ -83,7 +83,9 @@ impl Hub {
 
     pub fn gatherings<'a>(&'a self, sight: Sight<'a>) -> impl Iterator<Item = &'a Gathering> {
         let given = self.gathered.iter().flat_map(|one| &one.found);
-        once_each(given, self.called.councils.gatherings()).filter(move |gathering| {
+        let called = self.called.councils.gatherings();
+        let called = called.filter(|_| self.on("table"));
+        once_each(given, called).filter(move |gathering| {
             gathering.sitters().next().is_some_and(|first| {
                 let id = first.session.as_deref().unwrap_or_default();
                 sight.has(id, self.cwd_of(id).or(first.folder.as_deref()))
@@ -91,9 +93,39 @@ impl Hub {
         })
     }
 
-    fn looks_for_guests(&self, sit: bool, cx: &App) -> bool {
+    fn has_guests(&self, sit: bool) -> bool {
         let works = |session: &LiveSession| session.activity.goes_on();
-        cx.active_window().is_some() && (sit || self.live.sessions.iter().any(works))
+        sit || self.live.sessions.iter().any(works)
+    }
+
+    fn looks_for_guests(&self, sit: bool, cx: &App) -> bool {
+        cx.active_window().is_some() && self.has_guests(sit)
+    }
+
+    pub(super) fn remember_jobs(&self) {
+        let given = self.gathered.iter().flat_map(|one| &one.found);
+        let given = given.flat_map(|gathering| {
+            let head = gathering.head.as_ref();
+            let head = head.and_then(|head| head.session.as_deref());
+            let guests = gathering.guests.iter();
+            guests.filter_map(move |guest| Some((guest.session.as_deref()?, head?)))
+        });
+        let started = self
+            .called
+            .councils
+            .started()
+            .chain(given)
+            .filter(|(job, starter)| {
+                job != starter
+                    && self.session(job).is_some_and(|job| {
+                        job.origin == Origin::Headless && job.tally.started_by.is_none()
+                    })
+            })
+            .map(|(job, starter)| (job.to_owned(), starter.to_owned()))
+            .collect::<Vec<_>>();
+        if !started.is_empty() {
+            self.indexer.remember(started);
+        }
     }
 }
 
@@ -113,9 +145,11 @@ fn once_each<'a>(
 fn follow_councils(mut asked: bool, cx: &mut Context<Hub>) -> Task<()> {
     cx.spawn(async move |this, cx| {
         loop {
-            let Ok((wanted, home)) = this.update(cx, |this, cx| {
-                let wanted = this.looks_for_guests(this.called.councils.sit(), cx);
-                (wanted, this.paths.home.clone())
+            let Ok((wanted, every, home)) = this.update(cx, |this, cx| {
+                let is_shown = this.on("table") && cx.active_window().is_some();
+                let every = if is_shown { COUNCILS_EVERY } else { JOBS_EVERY };
+                let wanted = this.has_guests(this.called.councils.sit());
+                (wanted, every, this.paths.home.clone())
             }) else {
                 break;
             };
@@ -128,12 +162,13 @@ fn follow_councils(mut asked: bool, cx: &mut Context<Hub>) -> Task<()> {
                     if this.called.councils.follow(jobs, live, records) {
                         cx.notify();
                     }
+                    this.remember_jobs();
                 });
                 if kept.is_err() {
                     break;
                 }
             }
-            cx.background_executor().timer(COUNCILS_EVERY).await;
+            cx.background_executor().timer(every).await;
         }
     })
 }
@@ -166,6 +201,7 @@ fn gather(
                     if let Some(one) = this.gathered.get_mut(at)
                         && one.takes(found)
                     {
+                        this.remember_jobs();
                         cx.notify();
                     }
                 });

@@ -131,20 +131,25 @@ pub fn beacon_is_installed() -> bool {
 }
 
 pub fn registry_text(root: HKEY, path: &str, name: Option<&str>) -> Option<String> {
-    let mut text = [0u16; 1024];
-    let mut size = size_of_val(&text) as u32;
-    let name = name.map(wide);
-    let read = unsafe {
+    let (path, name) = (wide(path), name.map(wide));
+    let read = |into: *mut u16, size: &mut u32| unsafe {
         RegGetValueW(
             root,
-            wide(path).as_ptr(),
+            path.as_ptr(),
             name.as_ref().map_or(std::ptr::null(), |name| name.as_ptr()),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
-            text.as_mut_ptr().cast(),
-            &mut size,
+            into.cast(),
+            size,
         )
     };
+    let mut size = 0;
+    if read(std::ptr::null_mut(), &mut size) != ERROR_SUCCESS {
+        return None;
+    }
+    let mut text = vec![0u16; size as usize / 2 + 1];
+    size = size_of_val(&*text) as u32;
+    let read = read(text.as_mut_ptr(), &mut size);
     (read == ERROR_SUCCESS).then(|| {
         String::from_utf16_lossy(&text[..(size as usize / 2).saturating_sub(1)]).to_owned()
     })

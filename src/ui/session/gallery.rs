@@ -2,11 +2,14 @@ use super::SessionTab;
 use super::entries::image_of;
 use crate::agents::steps::Picture;
 use crate::agents::transcript::Entry;
+use crate::system::WINDOW_BUTTONS;
 use crate::theme::{corner, ink};
 use crate::ui::composer::ending;
+use crate::ui::motion::fade;
 use crate::ui::parts::{HubExt, Pressed, after};
 use crate::ui::scroll::Scrolls;
 use crate::ui::viewer::media;
+use crate::ui::workspace::window_controls;
 use crate::ui::{Hub, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{VirtualListScrollHandle, virtual_list};
@@ -66,7 +69,11 @@ impl SessionTab {
         self.open_large(pictures, at, Arc::new(image_of(picture)), window, cx);
     }
 
-    pub(super) fn open_large(
+    pub fn shows_a_picture(&self) -> bool {
+        self.gallery.is_some()
+    }
+
+    pub(in crate::ui) fn open_large(
         &mut self,
         pictures: Vec<Picture>,
         at: usize,
@@ -222,36 +229,45 @@ impl Render for Gallery {
         let ink = ink(cx);
         let is_tall = self.hub.read(cx).is_tall(window);
         let count = self.pictures.len();
-        v_flex()
+        let whole = window.viewport_size();
+        let content = v_flex()
             .id("gallery")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .occlude()
-            .absolute()
-            .inset_0()
+            .w(whole.width)
+            .h(whole.height)
             .bg(ink.background)
             .child(
                 h_flex()
+                    .relative()
                     .h(px(37.))
                     .flex_shrink_0()
-                    .px_4()
+                    .pl_4()
+                    .pr(px(WINDOW_BUTTONS + 8.))
                     .gap_2()
                     .border_b_1()
                     .border_color(ink.outline)
                     .text_size(px(13.))
                     .text_color(ink.muted)
+                    .child(window_controls().absolute().top_0().left_0().w_full())
                     .child(
                         div()
                             .flex_1()
                             .children((count > 1).then(|| format!("{} of {count}", self.at + 1))),
                     )
                     .child(
-                        tool("save-picture", IconName::Save, "Save picture")
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    )
-                    .child(
-                        tool("close-picture", IconName::Close, "Close it. Esc")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                        h_flex()
+                            .occlude()
+                            .gap_2()
+                            .child(
+                                tool("save-picture", IconName::Save, "Save picture")
+                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                            )
+                            .child(
+                                tool("close-picture", IconName::Close, "Close it. Esc")
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                            ),
                     ),
             )
             .child(
@@ -262,7 +278,13 @@ impl Render for Gallery {
                     .min_h_0()
                     .child(div().flex_1().min_w_0().min_h_0().child(self.large.clone()))
                     .when(count > 1, |this| this.child(self.others(is_tall, cx))),
-            )
+            );
+        deferred(
+            anchored()
+                .position(Point::default())
+                .child(fade("gallery-in", content)),
+        )
+        .with_priority(1)
     }
 }
 

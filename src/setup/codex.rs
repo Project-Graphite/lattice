@@ -36,7 +36,18 @@ const SUMMARIES: [(&str, &str); 4] = [
 ];
 
 fn ask(place: &Place, asked: &[(&str, Value)]) -> Result<Vec<Result<Value, String>>, String> {
-    let mut talk = Talk::start(place.call(&["app-server"], &[])?)?;
+    ask_with(place, &[], asked)
+}
+
+fn ask_with(
+    place: &Place,
+    args: &[String],
+    asked: &[(&str, Value)],
+) -> Result<Vec<Result<Value, String>>, String> {
+    let args = ["app-server"]
+        .into_iter()
+        .chain(args.iter().map(String::as_str));
+    let mut talk = Talk::start(place.call(&args.collect::<Vec<_>>(), &[])?)?;
     talk.say(&json!({"id": 0, "method": "initialize", "params": {
         "clientInfo": {"name": "lattice", "title": "Lattice", "version": env!("CARGO_PKG_VERSION")},
         "capabilities": {"experimentalApi": true}
@@ -558,14 +569,39 @@ fn untrusted(hooks: &Value, helper: &Path) -> Result<Map<String, Value>, String>
     if own.is_empty() {
         return Err("Codex does not list the added hooks".to_owned());
     }
-    Ok(own
-        .into_iter()
+    Ok(waiting(own.into_iter()))
+}
+
+fn waiting<'a>(hooks: impl Iterator<Item = &'a Value>) -> Map<String, Value> {
+    hooks
         .filter(|hook| matches!(text(&hook["trustStatus"]), "untrusted" | "modified"))
         .map(|hook| {
             let state = json!({"trusted_hash": hook["currentHash"]});
             (text(&hook["key"]).to_owned(), state)
         })
-        .collect())
+        .collect()
+}
+
+fn of_the_project(hooks: &Value) -> Map<String, Value> {
+    let hooks = list(&hooks["data"]).flat_map(|entry| list(&entry["hooks"]));
+    waiting(hooks.filter(|hook| hook["source"] == "project" && hook["isManaged"] != true))
+}
+
+pub fn trust_project(place: &Place, args: &[String]) -> Result<(), String> {
+    let folder = wsl::shown(&place.folder);
+    let asked = [
+        ("config/read", json!({"includeLayers": true, "cwd": folder})),
+        ("hooks/list", json!({"cwds": [folder]})),
+        ("configRequirements/read", json!({})),
+    ];
+    let [_, config, hooks, rules] = <[_; 4]>::try_from(ask_with(place, args, &asked)?)
+        .map_err(|_| "Codex did not answer".to_owned())?;
+    let is_decided =
+        rules.is_ok_and(|rules| rules["requirements"]["allowManagedHooksOnly"] == true);
+    if is_decided {
+        return Ok(());
+    }
+    keep(place, &config?, of_the_project(&hooks?))
 }
 
 pub fn trust(place: &Place, helper: &Path) -> Result<(), String> {
@@ -577,10 +613,13 @@ pub fn trust(place: &Place, helper: &Path) -> Result<(), String> {
     let [_, config, hooks] =
         <[_; 3]>::try_from(ask(place, &asked)?).map_err(|_| "Codex did not answer".to_owned())?;
     let waiting = untrusted(&hooks?, helper)?;
+    keep(place, &config?, waiting)
+}
+
+fn keep(place: &Place, config: &Value, waiting: Map<String, Value>) -> Result<(), String> {
     if waiting.is_empty() {
         return Ok(());
     }
-    let config = config?;
     let own = list(&config["layers"])
         .find(|layer| layer["name"]["type"] == "user" && layer["name"]["profile"].is_null());
     let row = Row {
@@ -673,6 +712,27 @@ mod tests {
         let trusts = rows.iter().map(|row| row.acts.contains(&Act::Trust));
         assert_eq!(trusts.collect::<Vec<_>>(), [true, true, false, false]);
         assert!(rows[3].acts.is_empty() && rows[3].on.is_none());
+    }
+
+    #[test]
+    fn a_trusted_project_brings_its_own_hooks_and_no_others() {
+        let hook = |key: &str, source: &str, trust: &str, is_managed: bool| {
+            json!({"key": key, "source": source, "trustStatus": trust, "isManaged": is_managed,
+                "currentHash": format!("hash of {key}")})
+        };
+        let hooks = json!({"data": [{"hooks": [
+            hook("new", "project", "untrusted", false),
+            hook("changed", "project", "modified", false),
+            hook("known", "project", "trusted", false),
+            hook("yours", "user", "untrusted", false),
+            hook("plugin", "plugin", "untrusted", false),
+            hook("company", "project", "untrusted", true)
+        ]}]});
+        assert_eq!(
+            Value::from(of_the_project(&hooks)),
+            json!({"new": {"trusted_hash": "hash of new"},
+                "changed": {"trusted_hash": "hash of changed"}})
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 {
   "name": "Patrol",
+  "group": "calm",
   "dark": {
     "about": "Soft navy with a badge-yellow line",
     "background": "#0F1626",
@@ -57,7 +58,7 @@
     "line_number": "#7D8CAD",
     "accent": "#2563C9",
     "accent_hover": "#1D51A8",
-    "accent_pressed": "#3D77D6",
+    "accent_pressed": "#3972D1",
     "on_accent": "#FFFFFF",
     "link": "#1F55AF",
     "mark": "#A87900",
@@ -82,8 +83,8 @@
     "attribute": "#705300",
     "tag": "#B21D36",
     "terminal": [
-      "#10203F", "#B21D36", "#156F38", "#7A5500", "#2456A8", "#77409A", "#14697A", "#4A5C82",
-      "#5B6D94", "#C6324A", "#207F46", "#90660A", "#386CC2", "#8D55AF", "#21798C", "#1C2C4C"
+      "#10203F", "#B21D36", "#156F38", "#7A5500", "#2456A8", "#77409A", "#046A73", "#4A5C82",
+      "#5B6D94", "#C6324A", "#207F46", "#90660A", "#386CC2", "#8D55AF", "#037C86", "#1C2C4C"
     ]
   }
 }

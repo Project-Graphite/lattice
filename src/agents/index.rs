@@ -18,6 +18,7 @@ const WORKERS: usize = 4;
 const PROJECTS: &str = "projects";
 const REPORT_EVERY: Duration = Duration::from_millis(250);
 const READ_BUFFER: usize = 1 << 20;
+const STARTED_KEPT: i64 = 5_000;
 const LISTENS: Duration = Duration::from_secs(1);
 const LISTENS_FIRST: Duration = Duration::from_millis(100);
 
@@ -76,6 +77,7 @@ pub struct Index {
 struct Look {
     agents: Vec<Agent>,
     open: Option<PathBuf>,
+    started: Vec<(String, String)>,
 }
 
 pub struct Indexer {
@@ -96,7 +98,19 @@ impl Indexer {
 
     fn look(&self, agents: &[Agent], open: Option<PathBuf>) {
         let agents = agents.to_vec();
-        let _ = self.requests.send(Look { agents, open });
+        let _ = self.requests.send(Look {
+            agents,
+            open,
+            started: Vec::new(),
+        });
+    }
+
+    pub fn remember(&self, started: Vec<(String, String)>) {
+        let _ = self.requests.send(Look {
+            agents: Vec::new(),
+            open: None,
+            started,
+        });
     }
 
     pub fn refresh(&self) {
@@ -138,14 +152,16 @@ fn run(home: &Path, database: &Path, left: Left, inbox: &Receiver<Look>, outbox:
             break;
         }
         let more = std::iter::from_fn(|| inbox.try_recv().ok());
-        let mut agents = Vec::new();
+        let (mut agents, mut started) = (Vec::new(), Vec::new());
         for look in asked.iter().cloned().chain(more) {
             agents.extend(look.agents);
+            started.extend(look.started);
             look.open.into_iter().for_each(bring_up_to_date);
         }
         let mut next = if asked.is_ok() {
             library
-                .refresh(&agents, outbox)
+                .remember(started)
+                .and_then(|()| library.refresh(&agents, outbox))
                 .unwrap_or_else(|error| Index {
                     problem: Some(error.to_string()),
                     ..last.clone()
@@ -194,6 +210,7 @@ struct Library {
     shares: BTreeMap<String, Share>,
     connection: Connection,
     files: HashMap<PathBuf, FileState>,
+    started: HashMap<String, String>,
     codex_limits: Option<Limits>,
     listener: Listener,
     left: Left,
@@ -221,6 +238,7 @@ impl Library {
                  cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL,
                  PRIMARY KEY (hour, agent, model)
              ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS started (job TEXT PRIMARY KEY, starter TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS codex_limits (at_ms INTEGER NOT NULL, windows TEXT NOT NULL);",
         )?;
         let files = connection
@@ -239,6 +257,8 @@ impl Library {
                     let mut head = serde_json::from_str::<claude::Head>(&text).ok()?;
                     head.lacks_own_title = head.named && !text.contains(r#""own_title":"#);
                     let agent = Agent::from_key(&agent)?;
+                    head.lacks_starter = (agent == Agent::Codex || head.is_headless())
+                        && !text.contains(r#""started_by":"#);
                     Some(Ok((
                         path,
                         FileState {
@@ -251,6 +271,10 @@ impl Library {
                 }
                 Err(error) => Some(Err(error)),
             })
+            .collect::<rusqlite::Result<_>>()?;
+        let started = connection
+            .prepare("SELECT job, starter FROM started")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let codex_limits = connection
             .query_row("SELECT at_ms, windows FROM codex_limits", [], |row| {
@@ -267,10 +291,29 @@ impl Library {
             shares: BTreeMap::new(),
             connection,
             files,
+            started,
             codex_limits,
             listener,
             left,
         })
+    }
+
+    fn remember(&mut self, started: Vec<(String, String)>) -> rusqlite::Result<()> {
+        for (job, starter) in started {
+            if self.started.contains_key(&job) {
+                continue;
+            }
+            self.connection.execute(
+                "INSERT OR IGNORE INTO started (job, starter) VALUES (?1, ?2)",
+                [&job, &starter],
+            )?;
+            self.connection.execute(
+                "DELETE FROM started WHERE rowid <= (SELECT max(rowid) FROM started) - ?1",
+                [STARTED_KEPT],
+            )?;
+            self.started.insert(job, starter);
+        }
+        Ok(())
     }
 
     fn listen(&mut self, index: &mut Index, asked: bool) {
@@ -353,7 +396,7 @@ impl Library {
                 self.files.get(&file.path).is_none_or(|known| {
                     known.modified != file.modified
                         || file.size != known.offset
-                        || known.head.lacks_own_title
+                        || known.head.is_outdated()
                 })
             })
             .collect::<Vec<_>>();
@@ -368,7 +411,7 @@ impl Library {
                 let known = self.files.get(&file.path);
                 let offset = known.map_or(0, |known| known.offset);
                 let restart =
-                    file.size < offset || known.is_some_and(|known| known.head.lacks_own_title);
+                    file.size < offset || known.is_some_and(|known| known.head.is_outdated());
                 (
                     if restart { 0 } else { offset },
                     known
@@ -594,6 +637,9 @@ impl Library {
                     own_title: session.tally.own_title.take(),
                     ..file.head.tally.clone()
                 };
+            }
+            if session.tally.started_by.is_none() {
+                session.tally.started_by = self.started.get(&session.id).cloned();
             }
         }
         sessions.sort_by(|a, b| {
@@ -915,6 +961,63 @@ mod tests {
         assert!(library.files.values().all(|file| file.head.lacks_own_title));
         assert_eq!(index(library), whole);
         assert!(!open().files.values().any(|file| file.head.lacks_own_title));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn who_started_a_job_is_read_once_more_and_remembered() {
+        let home = std::env::temp_dir().join(format!("lattice-started-{}", std::process::id()));
+        let project = home.join(".claude").join("projects").join("C--orchard");
+        fs::create_dir_all(&project).unwrap();
+        let line = r#"{"type":"user","cwd":"C:\\orchard","entrypoint":"sdk-cli","message":{"content":"Prune"}}"#;
+        let named = r#"{"type":"derived-from","v":1,"sessionId":"named","sessions":[{"type":"claude_code_session","id":"lead","via":"subprocess","started":"named"}]}"#;
+        fs::write(project.join("named.jsonl"), format!("{named}\n{line}\n")).unwrap();
+        fs::write(project.join("seen.jsonl"), format!("{line}\n")).unwrap();
+        let database = home.join("index.db");
+        let open = || Library::open(home.clone(), &database, Left::default()).unwrap();
+        let starters = |library: &mut Library| {
+            let index = library.refresh(&Agent::ALL, &Mailbox::new()).unwrap();
+            let sessions = index.sessions.into_iter();
+            let starters = sessions.map(|session| (session.id, session.tally.started_by));
+            starters.collect::<BTreeMap<_, _>>()
+        };
+        let known = |seen: Option<&str>| {
+            let named = ("named".to_owned(), Some("lead".to_owned()));
+            BTreeMap::from([named, ("seen".to_owned(), seen.map(str::to_owned))])
+        };
+        assert_eq!(starters(&mut open()), known(None));
+
+        let library = open();
+        for (path, file) in &library.files {
+            let mut head = serde_json::to_value(&file.head).unwrap();
+            head["tally"].as_object_mut().unwrap().remove("started_by");
+            let head = [head.to_string(), path.to_string_lossy().into_owned()];
+            library
+                .connection
+                .execute("UPDATE file SET head = ?1 WHERE path = ?2", head)
+                .unwrap();
+        }
+        drop(library);
+        let mut library = open();
+        assert!(library.files.values().all(|file| file.head.is_outdated()));
+        let pair = |starter: &str| vec![("seen".to_owned(), starter.to_owned())];
+        library.remember(pair("lead")).unwrap();
+        library.remember(pair("another")).unwrap();
+        assert_eq!(starters(&mut library), known(Some("lead")));
+        drop(library);
+        let mut library = open();
+        assert!(!library.files.values().any(|file| file.head.is_outdated()));
+        assert_eq!(starters(&mut library), known(Some("lead")));
+
+        library.connection.execute_batch("BEGIN").unwrap();
+        let many = (0..STARTED_KEPT).map(|at| (format!("job {at}"), "lead".to_owned()));
+        library.remember(many.collect()).unwrap();
+        library.connection.execute_batch("COMMIT").unwrap();
+        drop(library);
+        let library = open();
+        assert_eq!(library.started.len(), STARTED_KEPT as usize);
+        assert!(!library.started.contains_key("seen"));
+        drop(library);
         fs::remove_dir_all(home).unwrap();
     }
 

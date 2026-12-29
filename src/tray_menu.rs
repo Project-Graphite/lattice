@@ -12,6 +12,7 @@ pub enum Chosen {
     Sounds,
     Settings,
     Quit,
+    StopAndClose,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -25,6 +26,7 @@ pub struct Told {
     pub needs_you: bool,
     pub finishes: bool,
     pub sounds: bool,
+    pub closes: Option<String>,
 }
 
 pub struct Choice {
@@ -51,11 +53,15 @@ impl Told {
             needs_you: settings.notify_needs_you,
             finishes: settings.notify_finished,
             sounds: settings.sounds,
+            closes: None,
         }
     }
 
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub fn tip(&self) -> String {
+        if let Some(closes) = &self.closes {
+            return closes.clone();
+        }
         let needs = if self.waiting == 1 { "needs" } else { "need" };
         let parts = [
             (self.waiting, format!("{} {needs} you", self.waiting)),
@@ -116,7 +122,10 @@ impl Told {
             ],
             vec![
                 choice("Settings", Chosen::Settings),
-                choice("Quit", Chosen::Quit),
+                match self.closes {
+                    Some(_) => choice("Stop and close", Chosen::StopAndClose),
+                    None => choice("Quit", Chosen::Quit),
+                },
             ],
         ];
         groups.retain(|group| !group.is_empty());
@@ -151,5 +160,22 @@ mod tests {
         let labels = labels(&told);
         assert!(labels.contains(&"Acknowledge finished (1)".to_owned()));
         assert!(labels.contains(&"End snooze (14:30)".to_owned()));
+    }
+
+    #[test]
+    fn a_tray_that_waits_to_close_says_so_and_offers_to_stop() {
+        let quiet = Told::default();
+        assert!(labels(&quiet).contains(&"Quit".to_owned()));
+        let says = "Closes when idle · 2 agents working, 1 command running";
+        let waits = Told {
+            closes: Some(says.to_owned()),
+            working: 2,
+            ..Told::default()
+        };
+        assert_eq!(waits.tip(), says);
+        let labels = labels(&waits);
+        assert_eq!(labels.first().unwrap(), "Open Lattice");
+        assert_eq!(labels.last().unwrap(), "Stop and close");
+        assert!(!labels.contains(&"Quit".to_owned()));
     }
 }

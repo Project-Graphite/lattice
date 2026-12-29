@@ -3,7 +3,7 @@ use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::vte::ansi::Color;
+use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use gpui_kit::{ClipboardItem, Context, Keystroke};
 use std::ops::Range;
 
@@ -117,7 +117,10 @@ impl Draft {
         let waits = cursor.line.0 == top && cursor.column.0 == INDENT;
         let written = grid[Line(top)][Column(0)].fg;
         let is_faint = |cell: &Cell| {
-            let is_grey = matches!(cell.fg, Color::Spec(ink) if ink.r == ink.g && ink.g == ink.b);
+            let is_grey = match cell.fg {
+                Color::Spec(ink) => ink.r == ink.g && ink.g == ink.b,
+                ink => ink == Color::Named(NamedColor::BrightBlack),
+            };
             cell.flags.contains(Flags::DIM) || is_grey && cell.fg != written
         };
         if waits && hints.into_iter().any(is_faint) {
@@ -465,6 +468,7 @@ mod tests {
             "\x1b[2mTry \"fix the gate\"",
             "\x1b[7mT\x1b[0m\x1b[2mry \"fix the gate\"",
             "\x1b[38;2;95;95;95mTry \"fix the gate\"",
+            "\x1b[90mTry \"fix the gate\"",
         ] {
             let empty = format!("{RULE}\n❯ {hint}\x1b[0m\n{RULE}");
             let empty = shown(&empty, (1, 2), cx);

@@ -18,6 +18,7 @@ pub mod proposal;
 pub mod review;
 pub mod said;
 pub mod saved;
+pub mod send_now;
 pub mod steps;
 pub mod terminal_state;
 pub mod text;
@@ -44,6 +45,8 @@ pub struct Tally {
     #[serde(default)]
     pub own_title: Option<String>,
     pub started_ms: Option<u64>,
+    #[serde(default)]
+    pub started_by: Option<String>,
 }
 
 use crate::wsl;

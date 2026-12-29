@@ -6,6 +6,7 @@ use crate::settings::Settings;
 use crate::standing::Doing;
 use crate::system::{Quietly, is_running};
 use crate::terminal::Launch;
+use crate::trusting;
 use crate::{files, wsl};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -329,7 +330,9 @@ pub fn start(home: &Path, start: &Start, settings: &Settings) -> Result<Option<J
             .picks
             .over(Agent::Claude, own.map_or(&[], Vec::as_slice)),
     );
-    let said = run(home, &start.cwd, start.account.as_deref(), &args)?;
+    let account = start.account.as_deref();
+    let cwd = trusting::in_claude(start.cwd.clone(), account, settings.trust_folders, home);
+    let said = run(home, &cwd, account, &args)?;
     let id = started(&said).ok_or_else(|| said.clone())?;
     let jobs = match wsl::split(&start.cwd).and_then(|(distro, _)| wsl::home_of(&distro)) {
         Some((distro, home)) => read_in_wsl(&distro, &home),

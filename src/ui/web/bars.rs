@@ -3,12 +3,13 @@ use crate::browsers::is_web;
 use crate::engine::{self, TAKES_PICTURES};
 use crate::theme::ink;
 use crate::ui::browser_links::{labelled, targets};
+use crate::ui::floating::DropdownMenu;
 use crate::ui::parts::{HubExt, entry, one_line};
 use crate::ui::{Open, icon, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Sizable, h_flex};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::{Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -47,24 +48,28 @@ fn zoom_row(tab: &Entity<WebTab>, cx: &App) -> Div {
 }
 
 impl WebTab {
-    pub(super) fn open_in_strip(&self, cx: &mut Context<Self>) -> Div {
-        let found = targets(&self.browsing.read(cx).browsers);
-        let url = self.url.clone();
-        bar(cx)
-            .border_b_1()
-            .child(div().px_1().child("Open in"))
-            .children(found.into_iter().enumerate().map(|(at, target)| {
-                let (url, links) = (url.clone(), target.links.clone());
-                Button::new(("open-in", at))
-                    .small()
-                    .child(labelled(&target))
-                    .disabled(!is_web(&url))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.opens_elsewhere = false;
-                        this.hub.update(cx, |hub, cx| hub.open_in(&links, &url, cx));
-                        cx.notify();
-                    }))
-            }))
+    pub(super) fn open_in_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        tool("web-out", IconName::ExternalLink, "Open in another browser")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let tab = this.read(cx);
+                let is_web = is_web(&tab.url);
+                let found = targets(&tab.browsing.read(cx).browsers).into_iter();
+                found.fold(menu.label("Open in"), |menu, target| {
+                    let (this, links) = (this.clone(), target.links.clone());
+                    let name = target.label.clone();
+                    menu.item(
+                        PopupMenuItem::element(move |_, _| labelled(&target))
+                            .accessibility_label(name)
+                            .disabled(!is_web)
+                            .on_click(move |_, _, cx| {
+                                let tab = this.read(cx);
+                                let (hub, url) = (tab.hub.clone(), tab.url.clone());
+                                hub.update(cx, |hub, cx| hub.open_in(&links, &url, cx));
+                            }),
+                    )
+                })
+            })
     }
 
     fn screenshot(&mut self, cx: &mut Context<Self>) {

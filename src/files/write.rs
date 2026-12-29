@@ -88,6 +88,22 @@ pub fn swap_when<T>(
     swapped
 }
 
+pub fn swap_whole(path: &Path, from: &[u8], to: &[u8]) -> io::Result<bool> {
+    let temporary = beside(path, to)?;
+    let swap = || {
+        fs::set_permissions(&temporary, fs::metadata(path)?.permissions())?;
+        if fs::read(path)? != from {
+            return Ok(false);
+        }
+        fs::rename(&temporary, path).map(|()| true)
+    };
+    let swapped = swap();
+    if !matches!(swapped, Ok(true)) {
+        fs::remove_file(&temporary).ok();
+    }
+    swapped
+}
+
 fn put(path: &Path, from: Option<&[u8]>, to: &[u8]) -> io::Result<bool> {
     let mut options = fs::File::options();
     options.read(true).write(true).create_new(from.is_none());

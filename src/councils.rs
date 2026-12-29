@@ -19,18 +19,21 @@ const AGENTS: [Known; 3] = [
         program: "claude",
         session: "CLAUDE_CODE_SESSION_ID",
         runs: &["-p", "--print"],
+        resumes: &["-c", "--continue", "-r", "--resume"],
     },
     Known {
         agent: Agent::Codex,
         program: "codex",
         session: "CODEX_THREAD_ID",
         runs: &["exec", "e", "review"],
+        resumes: &["resume"],
     },
     Known {
         agent: Agent::Antigravity,
         program: "agy",
         session: "ANTIGRAVITY_CONVERSATION_ID",
         runs: &["-p", "--print", "--prompt"],
+        resumes: &["-c", "--continue", "-r", "--resume", "--conversation"],
     },
 ];
 
@@ -39,6 +42,7 @@ struct Known {
     program: &'static str,
     session: &'static str,
     runs: &'static [&'static str],
+    resumes: &'static [&'static str],
 }
 
 impl Known {
@@ -68,6 +72,16 @@ pub struct Job {
 impl Job {
     fn is(&self, other: &Self) -> bool {
         (self.pid, self.started_ms) == (other.pid, other.started_ms)
+    }
+
+    fn is_resumed(&self) -> bool {
+        let known = AGENTS.iter().find(|known| known.agent == self.agent);
+        let mut words = self.words.iter().filter_map(|word| word.split('=').next());
+        known.is_some_and(|known| words.any(|word| known.resumes.contains(&word)))
+    }
+
+    fn told(&self) -> impl Iterator<Item = &str> {
+        self.words.iter().filter_map(|word| word.rsplit('=').next())
     }
 
     fn sitter(&self) -> Sitter {
@@ -111,8 +125,10 @@ impl Job {
             .chain(recorded)
             .filter(|(_, agent, ..)| *agent == self.agent)
             .collect::<Vec<_>>();
-        let mut told = self.words.iter().filter_map(|word| word.rsplit('=').next());
-        if let Some(id) = told.find(|word| sessions.iter().any(|(id, ..)| id == word)) {
+        if let Some(id) = self
+            .told()
+            .find(|word| sessions.iter().any(|(id, ..)| id == word))
+        {
             return Some(id.to_owned());
         }
         let from = self.started_ms.saturating_sub(SLACK_MS);
@@ -133,7 +149,10 @@ impl Job {
 }
 
 #[derive(Default)]
-pub struct Councils(Vec<Council>);
+pub struct Councils {
+    seated: Vec<Council>,
+    strangers: Vec<Job>,
+}
 
 struct Council {
     jobs: Vec<Job>,
@@ -146,7 +165,13 @@ impl Councils {
     }
 
     pub fn gatherings(&self) -> impl Iterator<Item = &Gathering> {
-        self.0.iter().map(|council| &council.gathering)
+        self.seated.iter().map(|council| &council.gathering)
+    }
+
+    pub fn started(&self) -> impl Iterator<Item = (&str, &str)> {
+        let jobs = self.seated.iter().flat_map(|council| &council.jobs);
+        jobs.filter(|job| !job.is_resumed())
+            .filter_map(|job| Some((job.session.as_deref()?, job.caller.as_str())))
     }
 
     pub fn follow(
@@ -156,7 +181,7 @@ impl Councils {
         records: &[SessionRecord],
     ) -> bool {
         let before = self.gatherings().cloned().collect::<Vec<_>>();
-        for council in &mut self.0 {
+        for council in &mut self.seated {
             for job in &mut council.jobs {
                 match running.iter().find(|now| now.is(job)) {
                     Some(now) => job.session = job.session.take().or(now.session.clone()),
@@ -165,12 +190,21 @@ impl Councils {
             }
             council.gathering.over = council.jobs.iter().all(|job| job.done);
         }
+        let waits = self.seated.iter().flat_map(|council| &council.jobs);
+        let waits = waits.filter(|job| job.session.is_none());
+        let waits = waits.map(|job| job.started_ms).collect::<Vec<_>>();
+        self.strangers.retain(|stranger| {
+            running.iter().any(|now| now.is(stranger))
+                || waits
+                    .iter()
+                    .any(|ms| ms.abs_diff(stranger.started_ms) <= BEGINS_IN_MS)
+        });
         for job in running {
             self.seat(job, live, records);
         }
         self.name(live, records);
         let mut over = 0;
-        self.0.retain_mut(|council| {
+        self.seated.retain_mut(|council| {
             council.gathering.guests = council.jobs.iter().map(Job::sitter).collect();
             over += usize::from(council.gathering.over);
             !council.gathering.over || over <= OVER_KEPT
@@ -178,14 +212,24 @@ impl Councils {
         !self.gatherings().eq(&before)
     }
 
-    fn seat(&mut self, job: Job, live: &[LiveSession], records: &[SessionRecord]) {
+    fn seat(&mut self, mut job: Job, live: &[LiveSession], records: &[SessionRecord]) {
         let known = live.iter().any(|session| session.id == job.caller)
             || records.iter().any(|record| record.id == job.caller);
-        let mut seated = self.0.iter().flat_map(|council| &council.jobs);
-        if !known || seated.any(|other| other.is(&job)) {
+        let mut seated = self.seated.iter().flat_map(|council| &council.jobs);
+        if seated.any(|other| other.is(&job)) {
             return;
         }
-        let sitting = self.0.iter_mut().find(|council| {
+        let stranger = self.strangers.iter().position(|other| other.is(&job));
+        match stranger {
+            Some(at) if known => {
+                let session = self.strangers.remove(at).session;
+                job.session = job.session.or(session);
+            }
+            None if !known => return self.strangers.push(job),
+            Some(_) => return,
+            None => {}
+        }
+        let sitting = self.seated.iter_mut().find(|council| {
             !council.gathering.over && council.jobs.iter().all(|other| other.caller == job.caller)
         });
         if let Some(council) = sitting {
@@ -205,20 +249,22 @@ impl Councils {
                 over: false,
             },
         };
-        self.0.insert(0, council);
+        self.seated.insert(0, council);
     }
 
     fn name(&mut self, live: &[LiveSession], records: &[SessionRecord]) {
         let taken = self
-            .0
+            .seated
             .iter()
             .flat_map(|council| &council.jobs)
+            .chain(&self.strangers)
             .filter_map(|job| job.session.clone())
             .collect::<HashSet<_>>();
         let mut unnamed = self
-            .0
+            .seated
             .iter_mut()
             .flat_map(|council| &mut council.jobs)
+            .chain(&mut self.strangers)
             .filter(|job| job.session.is_none())
             .collect::<Vec<_>>();
         let only = unnamed
@@ -252,6 +298,9 @@ fn agent_named(name: &str) -> Option<&'static Known> {
 fn job(home: &Path, lineage: &[(u32, String)]) -> Option<Job> {
     let (pid, name) = lineage.first()?;
     let known = agent_named(name)?;
+    if lineage.get(1).is_some_and(|(_, above)| above == name) {
+        return None;
+    }
     let process = Process::open(*pid)?;
     let words = process.words()?;
     if !known.runs_a_job(&words) {
@@ -261,13 +310,13 @@ fn job(home: &Path, lineage: &[(u32, String)]) -> Option<Job> {
     let caller = caller(lineage, session_of, |pid| {
         let environment = Process::open(pid).and_then(|process| process.environment());
         sessions_in(&environment.unwrap_or_default())
-    })?;
+    });
     Some(Job {
         pid: *pid,
         started_ms: process.started_ms()?,
         agent: known.agent,
         folder: process.folder()?,
-        caller,
+        caller: caller.unwrap_or_default(),
         session: session_of(*pid).filter(|_| known.agent == Agent::Claude),
         words,
         done: false,
@@ -498,5 +547,51 @@ mod tests {
         let mut alone = Councils::default();
         alone.follow(running, &[], &records);
         assert_eq!(guests(&alone), [Some("one".to_owned())]);
+    }
+
+    #[test]
+    fn who_started_a_job_is_told_only_when_no_other_job_fits() {
+        let records = [
+            lead(),
+            record("early", Agent::Codex, "/orchard", Some(NOW - 90_000)),
+            record("one", Agent::Codex, "/orchard", Some(NOW + 300)),
+        ];
+        let started = |running: Vec<Job>| {
+            let mut councils = Councils::default();
+            councils.follow(running, &[], &records);
+            let told = councils.started();
+            told.map(|(job, starter)| (job.to_owned(), starter.to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let own = job(1, Agent::Codex, "lead");
+        let told = [("one".to_owned(), "lead".to_owned())];
+        assert_eq!(started(vec![own.clone()]), told);
+        for caller in ["", "someone gone"] {
+            let stranger = job(2, Agent::Codex, caller);
+            assert!(started(vec![own.clone(), stranger]).is_empty());
+        }
+        for line in ["codex exec resume early", "codex exec resume --last"] {
+            let mut resumed = own.clone();
+            resumed.words = words(line);
+            assert!(started(vec![resumed]).is_empty(), "{line}");
+        }
+        let mut set = own;
+        set.words = words("codex exec -c model=x");
+        assert_eq!(started(vec![set]), told);
+    }
+
+    #[test]
+    fn a_job_is_seated_once_its_caller_is_known() {
+        let records = [
+            record("one", Agent::Codex, "/orchard", Some(NOW + 300)),
+            lead(),
+        ];
+        let mut councils = Councils::default();
+        let running = || vec![job(1, Agent::Codex, "lead")];
+        councils.follow(running(), &[], &records[..1]);
+        assert_eq!(councils.started().count(), 0);
+        councils.follow(running(), &[], &records);
+        assert!(councils.strangers.is_empty());
+        assert_eq!(councils.started().collect::<Vec<_>>(), [("one", "lead")]);
     }
 }

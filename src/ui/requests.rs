@@ -792,7 +792,7 @@ impl RequestCard {
         div()
             .font_family(mono(cx))
             .text_size(px(if self.here.is_some() { 13. } else { 12. }))
-            .opacity(0.8)
+            .opacity(0.9)
             .child(key)
     }
 

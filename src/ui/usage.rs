@@ -4,7 +4,7 @@ use super::work::work;
 use super::{Hub, agent_icon, ago, heading, meter, tokens, tool, until};
 use crate::agents::limits::Limits;
 use crate::agents::{Agent, Usage, UsageRow};
-use crate::theme::{Ink, corner, ink, mono};
+use crate::theme::{corner, ink, mono};
 use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -88,14 +88,6 @@ pub(super) fn summarise(rows: &[UsageRow], today: i64, days: i64, only: Option<A
         bars,
         agents,
         models,
-    }
-}
-
-fn shade(at: usize, ink: &Ink) -> Hsla {
-    match at {
-        0 => ink.text,
-        1 => ink.muted,
-        _ => ink.text.opacity(0.24),
     }
 }
 
@@ -203,7 +195,7 @@ impl UsageTab {
                                             .flex_shrink_0()
                                             .min_h(px(1.))
                                             .h(px(height * count as f32 / highest as f32))
-                                            .bg(shade(at, ink))
+                                            .bg(ink.chart[at.min(2)])
                                     }),
                             )
                             .tooltip(move |window, cx| {
@@ -473,7 +465,7 @@ impl Render for UsageTab {
                                                     div()
                                                         .size(px(9.))
                                                         .rounded(px(2.))
-                                                        .bg(shade(at, ink)),
+                                                        .bg(ink.chart[at.min(2)]),
                                                 )
                                                 .child(agent.name()),
                                         )

@@ -133,7 +133,7 @@ impl SessionsPanel {
         self.picking.cursor.as_ref().or(self.selected.as_ref())
     }
 
-    fn targets(&self, cx: &App) -> Vec<String> {
+    pub(super) fn targets(&self, cx: &App) -> Vec<String> {
         let ids = self.rows(cx).into_iter().map(|(_, id)| id);
         ids.filter(|id| self.is_lit(id)).collect()
     }
@@ -185,6 +185,21 @@ impl SessionsPanel {
         self.scroll
             .scroll_to_item(rows[to].0, ScrollStrategy::Nearest);
         cx.notify();
+    }
+
+    fn step(&mut self, id: &str, at: isize, inward: bool, cx: &mut Context<Self>) {
+        let rows = self.rows(cx);
+        let kin = &self.kin[rows[at as usize].0];
+        if kin.jobs.count > 0 && kin.open != inward {
+            return self.turn(id, inward, cx);
+        }
+        if inward {
+            if kin.open {
+                self.move_to(at + 1, false, cx);
+            }
+        } else if let Some(starter) = place_of(&rows, kin.starter.as_ref()) {
+            self.move_to(starter as isize, false, cx);
+        }
     }
 
     pub(super) fn press(
@@ -276,6 +291,11 @@ impl SessionsPanel {
                 let chosen = chosen.cloned().collect();
                 deleting::confirm(&self.hub, chosen, window, cx);
             }
+            (way @ ("left" | "right"), false, false, false) => {
+                if let Some(id) = current {
+                    self.step(&id, at, way == "right", cx);
+                }
+            }
             ("escape", false, false, false) => {
                 self.picking = Picking::default();
                 cx.notify();
@@ -288,7 +308,7 @@ impl SessionsPanel {
                 if let Some(id) = current {
                     let list = self.scroll.base_handle();
                     let line = self.rows(cx)[at as usize].0;
-                    let below = self.tops[line] + self.row_height + list.offset().y;
+                    let below = self.tops[line] + self.sizes[line].height + list.offset().y;
                     let place = list.bounds().origin + point(px(24.), below);
                     let menu = self.menu_at(&id, window, cx);
                     cx.emit(SessionsEvent::Menu(place, menu));
@@ -373,7 +393,8 @@ impl SessionsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<PopupMenu> {
-        let (this, shows, headless) = (cx.entity(), self.shows, self.headless);
+        let (this, hub, shows) = (cx.entity(), self.hub.clone(), self.shows);
+        let hides_jobs = hub.read(cx).state.hides_jobs;
         PopupMenu::build(window, cx, move |menu, _, _| {
             let menu = Show::ALL.into_iter().fold(menu, |menu, show| {
                 let is_on = shows == Some(show);
@@ -386,11 +407,12 @@ impl SessionsPanel {
                     });
                 }))
             });
-            let item = PopupMenuItem::new("Delegated and headless runs").checked(headless);
+            let item = PopupMenuItem::new("Show delegated jobs").checked(!hides_jobs);
             menu.separator().item(item.on_click(move |_, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.headless = !headless;
-                    this.changed(cx);
+                hub.update(cx, |hub, cx| {
+                    hub.state.hides_jobs = !hides_jobs;
+                    hub.save_state(cx);
+                    cx.notify();
                 });
             }))
         })

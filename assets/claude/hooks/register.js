@@ -8,6 +8,7 @@ const SHELLS = ['PowerShell', 'Bash']
 const OF_A_CALL = /\bcall\b|microphone|speaker|voice service/i
 const ON_BOARD = 'mcp__lattice__board'
 const ON_SCRIPT = 'mcp__lattice__page_script'
+const DENIED = /^Permission for this action was denied by the Claude Code auto mode classifier\. Reason: (\[[^\]]*\])?/
 const CLOSES_ITS_OWN = ['mcp__lattice__use_page', 'mcp__lattice__use_terminal']
 
 async function asShell($, e, verdict) {
@@ -33,6 +34,8 @@ const asking = new Map()
 const questions = new Map()
 const comments = new Map()
 const answers = new Map()
+const tasks = new Map()
+const wakes = new Map()
 let address = ''
 let program = ''
 let helper = ''
@@ -51,6 +54,10 @@ let running = ''
 let status = ''
 let mode = ''
 let isMuted = false
+let isCompacting = false
+let isRuled = false
+let hasFailed = false
+let left
 
 const exactly = (tool, input) => JSON.stringify([tool, ...Object.entries(tool.startsWith('mcp__') ? input : { ...input, description: undefined }).sort()])
 
@@ -88,6 +95,61 @@ function chunk(e, piece) {
   if (piece.kind === 'stop') tell({ k: 'stop', at: step, reason: piece.stopReason }, e.agentId)
 }
 
+function obeys(rule) {
+  if (rule !== isRuled) tell({ k: 'ruled', on: (isRuled = rule) })
+}
+
+function compacts(on) {
+  if (on === isCompacting) return
+  tell({ k: 'compacts', on: (isCompacting = on) })
+  if (!on) tell({ k: 'saved' })
+}
+
+function finished(text) {
+  const notes = [...text.matchAll(/<task-notification>\s*<task-id>([^<]+)<\/task-id>.*?<\/task-notification>/gs)]
+  const ids = notes.filter(([note]) => /<status>| stream ended<\/summary>|<event>\[Monitor expired after /.test(note)).map(([, id]) => id)
+  for (const id of ids) tasks.delete(id)
+  return ids
+}
+
+function follow({ tool, agentId, command, cron }, { result } = {}) {
+  if (!result || agentId !== undefined) return
+  if (result.backgroundTaskId) tasks.set(result.backgroundTaskId, { id: result.backgroundTaskId, type: 'shell', name: command })
+  if (tool === 'Monitor') tasks.set(result.taskId, { id: result.taskId, type: 'monitor', name: command })
+  if (tool === 'Workflow') tasks.set(result.taskId, { id: result.taskId, type: 'workflow', name: result.workflowName })
+  if (tool === 'TaskStop') tasks.delete(result.task_id)
+  if (tool === 'CronCreate') wakes.set(result.id, { id: result.id, schedule: cron, recurring: result.recurring, at: result.nextFireAt })
+  if (tool === 'CronDelete') wakes.delete(result.id)
+  if (tool !== 'ScheduleWakeup') return
+  const at = new Date(result.scheduledFor)
+  if (result.stopped) wakes.delete(tool)
+  else wakes.set(tool, { id: tool, schedule: `${at.getMinutes()} ${at.getHours()} ${at.getDate()} ${at.getMonth() + 1} *`, recurring: false, at: result.scheduledFor })
+}
+
+async function remains($) {
+  const agents = await $.agent.list().catch(() => undefined)
+  if (!agents) return {}
+  if (tasks.size) {
+    const messages = await $.session.messages({ as: 'api' }).catch(() => [])
+    finished(messages.flatMap(({ content }) => (typeof content === 'string' ? content : content.map(({ text }) => text))).join('\n'))
+  }
+  const working = agents.filter(({ status }) => status === 'running' || status === 'waiting')
+  const now = await $.clock.now()
+  for (const [id, { recurring, at }] of wakes) if (!recurring && at <= now) wakes.delete(id)
+  return {
+    tasks: [...tasks.values(), ...working.map(({ id, type }) => ({ id, type: 'subagent', name: type }))],
+    wakes: [...wakes.values()].map(({ id, schedule, recurring }) => ({ id, schedule, recurring })),
+  }
+}
+
+async function blame($) {
+  const { rateLimits = [] } = await $.session.usage()
+  const details = (await $.session.messages({ last: 1 })).at(-1)?.text
+  const spent = rateLimits.find(({ percentUsed }) => percentUsed >= 100)
+  const why = spent ? 'rate_limit' : /\/login\b/.test(details) ? 'authentication_failed' : undefined
+  tell({ k: 'failed', why, details, resets: spent?.resetsAt })
+}
+
 async function measure($) {
   const { context, cost } = await $.session.usage()
   tell({ k: 'usage', tokens: context.tokens, window: context.window, usd: cost?.usd })
@@ -106,6 +168,7 @@ async function introduce($) {
   tell({ k: 'session', id: await $.session.id(), model: await $.session.model(), mode })
   if (running) tell({ k: 'turn' })
   if (status) tell({ k: 'state', status })
+  if (isRuled) tell({ k: 'ruled', on: true })
   tell({ k: 'commands', list: (await $.command.list()).map(({ name, description, source }) => ({ name, description, source })) })
   await measure($)
   for (const { why, reads, asks, runs, always, ...tool } of TOOLS) {
@@ -171,8 +234,10 @@ async function write($, mine) {
 }
 
 async function halt($, id) {
-  const { deny, isError } = await $.tool.call({ tool: 'TaskStop', task_id: id }).catch((error) => ({ deny: error.message }))
-  tell(deny || isError ? { k: 'kept', why: deny } : { k: 'ended', id })
+  const { deny, isError, text } = await $.tool.call({ tool: 'TaskStop', task_id: id }).catch((error) => ({ deny: error.message }))
+  const hasEnded = (!deny && !isError) || /^No task found|is not running/.test(deny ?? text)
+  if (hasEnded) tasks.delete(id)
+  tell(hasEnded ? { k: 'ended', id } : { k: 'kept', why: deny })
 }
 
 async function comment($, { id, text, about }) {
@@ -296,6 +361,11 @@ export function register(on) {
     return entered
   })
 
+  on('prompt.submit', { origin: { kind: 'task-notification' } }, ($, e, next) => {
+    for (const id of finished(e.text)) tell({ k: 'over', id })
+    return next(e)
+  })
+
   on('prompt.suggest', async ($, e, next) => {
     const suggested = await next(e)
     if (suggested.isShown && e.origin.kind === 'suggestion') tell({ k: 'suggest', text: e.text })
@@ -305,6 +375,8 @@ export function register(on) {
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) {
       running = e.turnId
+      hasFailed = false
+      left = undefined
       release(e.text, true)
       tell({ k: 'turn' })
     }
@@ -313,6 +385,7 @@ export function register(on) {
 
   on('turn.step', async function* ($, e, next) {
     tell({ k: 'step', model: e.model, effort: e.effort }, e.agentId)
+    tell({ k: 'saved' }, e.agentId)
     const pieces = next(e)
     while (true) {
       const { done, value } = await pieces.next()
@@ -326,6 +399,13 @@ export function register(on) {
     const completed = await next(e)
     if (e.agentId === undefined) {
       running = ''
+      compacts(false)
+      if (e.reason === 'answer') {
+        obeys(!left)
+        const { tasks, wakes } = left ?? (await remains($))
+        tell({ k: 'left', ...(tasks && wakes && { count: tasks.length + wakes.length, running: tasks.length, tasks, wakes }) })
+      }
+      if (e.reason === 'error' && !hasFailed) await blame($).catch(() => {})
       for (const [words, retry] of retried) {
         if (retry.isLast && e.reason !== 'error') retried.delete(words)
         else if (retry.isGranted) Object.assign(retry, { isGranted: false, isLast: true })
@@ -338,49 +418,25 @@ export function register(on) {
 
   on('classic.Stop', async ($, e, next) => {
     const stopped = await next(e)
-    if (e.background_tasks && e.session_crons) {
-      const tasks = e.background_tasks.map(({ id, type, command, agent_type, name, description }) => ({ id, type, name: command ?? agent_type ?? name ?? description }))
-      const wakes = e.session_crons.map(({ id, schedule, recurring }) => ({ id, schedule, recurring }))
-      tell({ k: 'left', count: tasks.length + wakes.length, running: tasks.length, tasks, wakes })
+    left = {
+      tasks: e.background_tasks?.map(({ id, type, command, agent_type, name, description }) => ({ id, type, name: command ?? agent_type ?? name ?? description })),
+      wakes: e.session_crons?.map(({ id, schedule, recurring }) => ({ id, schedule, recurring })),
     }
     return stopped
   })
 
   on('classic.StopFailure', async ($, e, next) => {
+    hasFailed ||= e.agent_id === undefined
     const stopped = await next(e)
     const limits = e.error === 'rate_limit' ? (await $.session.usage().catch(() => ({}))).rateLimits : []
     tell({ k: 'failed', why: e.error, details: e.error_details, resets: limits?.find(({ percentUsed }) => percentUsed >= 100)?.resetsAt }, e.agent_id)
     return stopped
   })
 
-  on('session.compact', async ($, e, next) => {
-    if (e.trigger === 'precompute') return next(e)
-    tell({ k: 'compacts', on: true }, e.agentId)
-    try {
-      return await next(e)
-    } finally {
-      tell({ k: 'compacts', on: false }, e.agentId)
-    }
+  on('ui.render', { component: 'Spinner' }, ($, e, next) => {
+    compacts(/^Compacting\b/.test(e.props.message))
+    return next(e)
   })
-
-  for (const door of ['delivery', 'queue', 'attachment']) {
-    on('session.append', { door }, ($, e, next) => {
-      for (const { text } of e.message.content) {
-        const id = text?.match(/<task-notification>\s*<task-id>([^<]+)<\/task-id>/)?.[1]
-        if (id) tell({ k: 'over', id }, e.agentId)
-      }
-      return next(e)
-    })
-  }
-
-  for (const door of ['prompt', 'response', 'tool-result', 'command', 'delivery', 'compaction']) {
-    on('session.append', { door }, async ($, e, next) => {
-      const kept = await next(e)
-      if (e.agentId === undefined) tell({ k: 'saved' })
-      if (door === 'command') tell({ k: 'left' }, e.agentId)
-      return kept
-    })
-  }
 
   for (const door of ['command', 'notice']) {
     on('session.append', { door }, ($, e, next) => {
@@ -391,6 +447,13 @@ export function register(on) {
       return next(e)
     })
   }
+
+  on('command.run', async ($, e, next) => {
+    tell({ k: 'left' })
+    const ran = await next(e)
+    tell({ k: 'saved' })
+    return ran
+  })
 
   on('command.run', { command: 'voice' }, async ($, e, next) => {
     const asked = e.args.trim()
@@ -414,6 +477,7 @@ export function register(on) {
 
   on('session.state', ($, e, next) => {
     status = e.status
+    if (status === 'idle') compacts(false)
     tell({ k: 'state', status })
     return next(e)
   })
@@ -506,7 +570,14 @@ export function register(on) {
   on('tool.call', async ($, e, next) => {
     if (e.tool === 'Agent') tell({ k: 'helper', id: e.tool_use_id, name: e.subagent_type }, e.agentId)
     try {
-      return await next(e)
+      const ran = await next(e)
+      follow(e, ran)
+      const denied = blocked.has(e.tool_use_id) ? undefined : (ran?.deny ?? (ran?.isError ? ran.text : undefined))?.match(DENIED)
+      if (denied) {
+        obeys(true)
+        tell({ k: 'blocked', id: e.tool_use_id, why: denied[1] ?? '' }, e.agentId)
+      }
+      return ran
     } finally {
       tell({ k: 'through', id: e.tool_use_id }, e.agentId)
       decided(e.tool_use_id)

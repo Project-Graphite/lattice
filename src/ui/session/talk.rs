@@ -12,7 +12,9 @@ use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::cast::model_name;
 use crate::ui::composer::{Adding, Beside, Composer, ComposerEvent, Situation, place, quoted};
 use crate::ui::context::{self, Fill};
+use crate::ui::floating::GAP;
 use crate::ui::links::on_link;
+use crate::ui::motion::comes;
 use crate::ui::nearby::Nearby;
 use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::resuming::is_ours;
@@ -87,6 +89,7 @@ impl SessionTab {
                     } else if this.problem.is_none() && !this.can_take_over(cx) {
                         this.wake(cx);
                     }
+                    this.get_ahead(cx);
                     this.keep_draft(cx);
                     cx.emit(SessionEvent::Changed);
                 }
@@ -215,12 +218,19 @@ impl SessionTab {
                 self.deliver(message.clone(), cx);
                 Ok(false)
             }
-            (None, Some(terminal)) | (Some(_), Some(terminal)) if now || self.id.is_none() => {
-                type_into(&terminal, &message, cx).map(|()| {
+            (id, Some(terminal)) if now => {
+                let typed = self.hub.update(cx, |hub, cx| {
+                    hub.type_now(id.as_deref(), &terminal, &message, cx)
+                });
+                typed.map(|()| {
                     self.show_said(&message);
                     false
                 })
             }
+            (None, Some(terminal)) => type_into(&terminal, &message, cx).map(|()| {
+                self.show_said(&message);
+                false
+            }),
             (Some(id), _) => {
                 let id = id.clone();
                 self.hub
@@ -590,13 +600,13 @@ impl SessionTab {
                 .label(choice.words.clone())
                 .when(!choice.more.is_empty(), |this| {
                     let more = choice.more.clone();
-                    this.child(div().min_w_0().truncate().opacity(0.8).child(more.clone()))
+                    this.child(div().min_w_0().truncate().opacity(0.9).child(more.clone()))
                         .tooltip(format!("{} {more}", choice.words))
                 })
                 .child(
                     div()
                         .font_family(mono(cx))
-                        .opacity(0.8)
+                        .opacity(0.9)
                         .child(format!("Alt+{}", at + 1)),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.choose_in_terminal(at, cx)))
@@ -783,7 +793,7 @@ impl SessionTab {
                             }),
                         ),
                     );
-                div().child(row.id(("waits", number)).when(can_move, |this| {
+                let row = div().child(row.id(("waits", number)).when(can_move, |this| {
                     this.rounded(corner(6.))
                         .cursor_grab()
                         .on_drag(carried, |carried, _, _, cx| cx.new(|_| carried.clone()))
@@ -795,7 +805,8 @@ impl SessionTab {
                                 });
                             }
                         }))
-                }))
+                }));
+                div().child(comes(("waits-in", number), GAP, row))
             })
             .collect::<Vec<_>>();
         let beacon = self.in_beacon(cx).cloned();
@@ -884,10 +895,7 @@ impl SessionTab {
             return now(Doing::Asleep);
         }
         if direct.is_moving() {
-            return now(match direct.link {
-                Some(_) => Doing::OpeningTerminal,
-                None => Doing::MovingHere(self.agent.map_or("the session", Agent::name)),
-            });
+            return now(direct.moves(self.agent));
         }
         let live = self.live(cx);
         let live = live.map(|live| self.hub.read(cx).standing_of(live, cx));
@@ -1080,7 +1088,6 @@ impl SessionTab {
                         .pt_3()
                         .pb_2()
                         .gap_1p5()
-                        .children(self.glance(cx))
                         .children(self.above(cx))
                         .child(self.composer.clone())
                         .child(self.status_line(cx)),

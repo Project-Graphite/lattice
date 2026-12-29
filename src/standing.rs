@@ -528,7 +528,15 @@ impl Shown {
             _ => now_ms,
         };
         let lasted = now_ms.saturating_sub(first_ms);
-        if stays_busy && shown.doing != Doing::Working && lasted < SETTLES {
+        let gives_way = matches!(
+            shown.doing,
+            Doing::Working
+                | Doing::Starting
+                | Doing::Waking
+                | Doing::OpeningTerminal
+                | Doing::MovingHere(_)
+        );
+        if stays_busy && !gives_way && lasted < SETTLES {
             self.next = Some((told.doing.clone(), first_ms));
             return Some(SETTLES - lasted);
         }
@@ -740,6 +748,8 @@ mod tests {
 
         assert_eq!(shown.follow(&told(Doing::Question, 3_100), 3_100), None);
         assert_eq!(shown.standing, told(Doing::Question, 3_100));
+        let moving = told(Doing::MovingHere("Codex"), 3_150);
+        assert_eq!(shown.follow(&moving, 3_150), None);
         assert_eq!(shown.follow(&reads, 3_200), None);
         assert_eq!(shown.standing.doing, reads.doing);
         let waits = |count| told(Doing::ForAgents(vec![String::new(); count]), 3_300);

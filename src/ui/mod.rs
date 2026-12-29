@@ -28,6 +28,7 @@ mod export;
 mod file_history;
 mod filing;
 pub mod find_box;
+pub mod floating;
 mod gathered;
 mod groups;
 mod handover;
@@ -323,6 +324,7 @@ pub enum HubEvent {
     Reviewed(String),
     PagesKept,
     Restart,
+    Close,
 }
 
 pub struct Hub {
@@ -547,6 +549,7 @@ impl Hub {
                     this.keep_names(cx);
                     this.leave_archive_to_codex(cx);
                     this.know_copies();
+                    this.remember_jobs();
                     if let Some(problem) = this.index.problem.clone() {
                         this.fail(format!("Session history: {problem}"), cx);
                     }

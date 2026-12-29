@@ -85,7 +85,7 @@ fn project<'a>(config: &'a Value, folder: &Path) -> &'a Value {
         .map_or(&Value::Null, |(_, project)| project)
 }
 
-fn main_checkout(root: &Path) -> Option<PathBuf> {
+pub fn main_checkout(root: &Path) -> Option<PathBuf> {
     let [own, shared] = <[PathBuf; 2]>::try_from(combine::folders(root)).ok()?;
     let told = fs::read_to_string(own.join("gitdir")).ok()?;
     let [told, link] = [own.join(told.trim()), root.join(".git")]

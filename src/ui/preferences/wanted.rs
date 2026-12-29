@@ -1,4 +1,5 @@
 use super::Page;
+use crate::theme;
 use gpui_kit::{App, Global};
 use std::sync::LazyLock;
 
@@ -6,7 +7,7 @@ struct Known {
     page: Page,
     section: &'static str,
     name: &'static str,
-    words: &'static str,
+    words: String,
     key: Option<&'static str>,
 }
 
@@ -17,6 +18,7 @@ impl Known {
             (
                 _,
                 "Notification position"
+                | "Notification screen"
                 | "Minimum display time"
                 | "Over full-screen games and videos"
                 | "Extensions"
@@ -79,9 +81,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
     (
         Page::Look,
         "Themes",
-        &[
-            "Themes: colours colors dark light graphite fog lamplight moss dusk workbench patrol eyes comfort black oled",
-        ],
+        &["Themes: colours colors dark light eyes comfort oled"],
     ),
     (
         Page::Look,
@@ -198,6 +198,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         "Sessions",
         &[
             "Status line: claude terminal model context limits percent",
+            "Trust folders automatically: workspace ask again question external imports hooks allow always claude codex antigravity",
             "Started elsewhere: open tab automatically session vs code terminal",
             "Closing its tab: close tab keep running stop agent ask",
             "Put idle sessions to sleep: sleep wake memory hour claude end program",
@@ -219,6 +220,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Notify me: notifications sound finishes needs me",
             "From other workspaces: notifications pill needs me all none",
             "When Lattice is closed: notifications background tray start automatically sign in",
+            "Notification screen: notifications cards monitor display which follow window",
             "Notification position: notifications cards place location corner screen top bottom left right",
             "Minimum display time: notifications cards stay seconds time long",
             "Over full-screen games and videos: notifications cards gaming film",
@@ -322,11 +324,16 @@ static KNOWN: LazyLock<Vec<Known>> = LazyLock::new(|| {
         .flat_map(|&(page, section, settings)| {
             settings.iter().map(move |setting| {
                 let mut parts = setting.split(": ");
+                let name = parts.next().unwrap_or_default();
+                let mut words = parts.next().unwrap_or_default().to_owned();
+                if name == "Themes" {
+                    words.extend(theme::described().map(|theme| format!(" {theme}")));
+                }
                 Known {
                     page,
                     section,
-                    name: parts.next().unwrap_or_default(),
-                    words: parts.next().unwrap_or_default(),
+                    name,
+                    words,
                     key: parts.next(),
                 }
             })

@@ -149,6 +149,7 @@ pub struct SessionTab {
     is_working: bool,
     rested: Option<Instant>,
     gallery: Option<(Entity<Gallery>, Subscription)>,
+    glanced: Option<glance::Glance>,
     rows: Vec<Row>,
     keys: Vec<String>,
     search: Option<Search>,
@@ -277,6 +278,7 @@ impl SessionTab {
             is_working: false,
             rested: None,
             gallery: None,
+            glanced: None,
             rows: Vec::new(),
             keys: Vec::new(),
             search: None,
@@ -349,7 +351,9 @@ impl SessionTab {
         self.cards.clear();
         self.unfolded.clear();
         self.details = None;
-        self.gallery = None;
+        if self.gallery.take().is_some() {
+            cx.notify();
+        }
         self.listen(window, cx);
         self.go_on_moving(cx);
     }
@@ -1331,6 +1335,12 @@ impl SessionTab {
                 if this.transcript(cx).is_none_or(|(_, now, _)| now != path) {
                     return this.read_again(cx);
                 }
+                if let Ok(read) = &read
+                    && this.direct.is_ruled
+                    && !read.from_the_start
+                {
+                    this.hear_commands(&read.command_output, cx);
+                }
                 let same = read.as_ref().is_ok_and(|read| !read.has_news())
                     && !this.conversation.is_live();
                 match read {
@@ -1776,6 +1786,7 @@ impl Render for SessionTab {
         let asking = self.asking();
         let is_low = window.viewport_size().height < px(640.);
         let talk = self.talk(cx);
+        let glance = self.glance(window, cx).filter(|_| talk.is_some());
         let nap = self.nap(cx);
         let is_asleep = nap.is_some();
         let ending = match nap {
@@ -1966,6 +1977,7 @@ impl Render for SessionTab {
                         this.child(screen.when(is_asleep, |this| this.opacity(0.6)))
                     })
                 });
+                let main = main.relative().children(glance);
                 let side = self.side(is_over, cx);
                 let row = div().flex().flex_1().min_h_0();
                 let row = row.on_drag_move(cx.listener(Self::pull_edge));

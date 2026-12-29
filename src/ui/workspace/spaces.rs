@@ -1174,6 +1174,25 @@ pub(super) mod tests {
             }
         });
         window.run_until_parked();
+        window.cx.update(|cx| {
+            let open = cx.windows();
+            if !open.iter().any(|window| shows_a_workspace(window, cx)) {
+                for left in open {
+                    left.update(cx, |_, window, _| window.remove_window())
+                        .unwrap();
+                }
+            }
+        });
+        window.run_until_parked();
+    }
+
+    fn shows_a_workspace(window: &AnyWindowHandle, cx: &mut App) -> bool {
+        window
+            .update(cx, |root, _, cx| {
+                let root = root.downcast::<Root>().unwrap();
+                root.read(cx).view().clone().downcast::<Workspace>().is_ok()
+            })
+            .unwrap()
     }
 
     pub fn names(this: &Workspace) -> Vec<String> {

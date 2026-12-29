@@ -12,12 +12,32 @@ pub struct Head {
     pub own_title: Option<String>,
     #[serde(skip)]
     pub lacks_own_title: bool,
+    #[serde(skip)]
+    pub lacks_starter: bool,
     pub prompt: Option<String>,
     pub cwd: Option<String>,
     pub branch: Option<String>,
     pub model: Option<String>,
     pub entrypoint: Option<String>,
     pub tally: Tally,
+}
+
+impl Head {
+    pub fn is_outdated(&self) -> bool {
+        self.lacks_own_title || self.lacks_starter
+    }
+
+    pub fn is_headless(&self) -> bool {
+        let entrypoint = self.entrypoint.as_ref();
+        entrypoint.is_some_and(|entry| entry.starts_with("sdk"))
+    }
+}
+
+#[derive(Deserialize)]
+struct Origins {
+    id: String,
+    via: String,
+    started: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +63,9 @@ struct Line {
     pr_url: Option<String>,
     ai_title: Option<String>,
     custom_title: Option<String>,
+    session_id: Option<String>,
+    #[serde(default)]
+    sessions: Vec<Origins>,
     message: Option<Message>,
 }
 
@@ -77,6 +100,7 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
         || line.contains(r#""subtype":"compact_boundary""#)
         || line.contains(r#""type":"cost-state""#)
         || line.contains(r#""type":"pr-link""#)
+        || line.contains(r#""type":"derived-from""#)
         || (head.prompt.is_none() && line.contains(r#""type":"user""#));
     if !wanted {
         return None;
@@ -105,6 +129,16 @@ pub fn read_line(line: &str, head: &mut Head) -> Option<UsageEntry> {
         }
         "pr-link" => {
             head.tally.pull_request = line.pr_number.zip(line.pr_url);
+        }
+        "derived-from" if head.tally.started_by.is_none() => {
+            let own = line.session_id;
+            let starter = line.sessions.into_iter().find(|from| {
+                from.via == "subprocess"
+                    && from.started.is_some()
+                    && from.started == own
+                    && from.started.as_ref() != Some(&from.id)
+            });
+            head.tally.started_by = starter.map(|from| from.id);
         }
         "user" | "assistant" => {
             head.cwd = line.cwd.or(head.cwd.take());
@@ -184,7 +218,7 @@ pub fn record(path: &Path, updated_ms: u64, head: &Head) -> Option<SessionRecord
         origin: match head.entrypoint.as_deref() {
             Some("claude-vscode") => Origin::Editor,
             Some("claude-desktop") => Origin::App,
-            Some(entry) if entry.starts_with("sdk") => Origin::Headless,
+            _ if head.is_headless() => Origin::Headless,
             _ => Origin::Terminal,
         },
         archived: false,
@@ -273,6 +307,38 @@ mod tests {
             ("abc", "Repair login", Origin::Terminal)
         );
         assert_eq!(head.prompt.as_deref(), Some("Fix the login page"));
+    }
+
+    #[test]
+    fn a_job_names_the_session_that_started_it_and_nothing_else_does() {
+        let starter = |sessions: &str| {
+            let mut head = Head::default();
+            let line = format!(
+                r#"{{"type":"derived-from","v":1,"sessionId":"job","sessions":[{sessions}]}}"#
+            );
+            read_line(&line, &mut head);
+            read_line(
+                r#"{"type":"derived-from","v":1,"sessionId":"job","sessions":[{"type":"claude_code_session","id":"job","via":"compact"}]}"#,
+                &mut head,
+            );
+            head.tally.started_by
+        };
+        let subprocess =
+            r#"{"type":"claude_code_session","id":"lead","via":"subprocess","started":"job"}"#;
+        let compact = r#"{"type":"claude_code_session","id":"job","via":"compact"}"#;
+        assert_eq!(starter(subprocess).as_deref(), Some("lead"));
+        let both = format!("{compact},{subprocess}");
+        assert_eq!(starter(&both).as_deref(), Some("lead"));
+        for other in [
+            compact,
+            r#"{"type":"claude_code_session","id":"job","via":"resume"}"#,
+            r#"{"type":"claude_code_session","id":"lead","via":"fork"}"#,
+            r#"{"type":"claude_code_session","id":"lead","via":"subprocess","started":"another"}"#,
+            r#"{"type":"claude_code_session","id":"job","via":"subprocess","started":"job"}"#,
+            r#"{"type":"claude_code_session","id":"lead","via":"subprocess"}"#,
+        ] {
+            assert_eq!(starter(other), None, "{other}");
+        }
     }
 
     #[test]

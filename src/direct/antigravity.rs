@@ -21,6 +21,7 @@ const GO_AHEAD: &str = "The plan is approved. Go ahead.";
 
 enum Waits {
     Hello,
+    List,
     Resume,
     Setting(Setting),
 }
@@ -53,6 +54,7 @@ pub struct Antigravity {
     variants: Vec<String>,
     usual_mode: String,
     applied: Option<bool>,
+    is_ahead: bool,
     is_ready: bool,
     waits: Option<(u64, Waits)>,
     settings: VecDeque<Setting>,
@@ -269,6 +271,11 @@ impl Antigravity {
         self
     }
 
+    pub fn ahead(mut self) -> Self {
+        self.is_ahead = true;
+        self
+    }
+
     fn is_unchecked(&self) -> bool {
         self.known.mode.as_deref() == Some(UNCHECKED)
     }
@@ -276,13 +283,20 @@ impl Antigravity {
     fn met(&mut self, message: &Value, out: &mut Out) {
         if let Some(problem) = outdated(message) {
             out.tell(Event::Gone(Some(problem)));
+        } else if self.is_ahead {
+            let call = out.ask("session/list", json!({"cwd": self.folder}));
+            self.waits = Some((call, Waits::List));
         } else {
-            let call = out.ask(
-                "session/resume",
-                json!({"sessionId": self.id, "cwd": self.folder, "mcpServers": self.servers}),
-            );
-            self.waits = Some((call, Waits::Resume));
+            self.resume(out);
         }
+    }
+
+    fn resume(&mut self, out: &mut Out) {
+        let call = out.ask(
+            "session/resume",
+            json!({"sessionId": self.id, "cwd": self.folder, "mcpServers": self.servers}),
+        );
+        self.waits = Some((call, Waits::Resume));
     }
 
     fn resumed(&mut self, message: &Value, out: &mut Out) {
@@ -905,6 +919,8 @@ impl Protocol for Antigravity {
                         out.tell(Event::Gone(Some(trouble(&message["error"]))));
                     }
                     Some((_, Waits::Hello)) => self.met(&message, out),
+                    Some((_, Waits::List)) if self.is_ahead => {}
+                    Some((_, Waits::List)) => self.resume(out),
                     Some((_, Waits::Resume)) => self.resumed(&message, out),
                     Some((_, Waits::Setting(setting))) => self.set(setting, &message, out),
                     None => {}
@@ -913,8 +929,19 @@ impl Protocol for Antigravity {
         }
     }
 
+    fn is_idle(&self) -> bool {
+        self.is_ahead && self.waits.is_none()
+    }
+
     fn obey(&mut self, command: Command, out: &mut Out) {
         match command {
+            Command::Join { servers, known } => {
+                (self.servers, self.known) = (servers, known);
+                self.is_ahead = false;
+                if self.waits.is_none() {
+                    self.resume(out);
+                }
+            }
             Command::Send { .. } | Command::Set(_) if self.waits.is_some() => {
                 self.later.push_back(command);
             }
@@ -1211,6 +1238,58 @@ mod tests {
         assert_eq!(offers.modes.as_ref().unwrap()[1].name, "Accept edits");
         assert_eq!(events[3], Event::Began);
         assert_eq!(talk.lines()[0]["method"], "session/prompt");
+    }
+
+    #[test]
+    fn a_program_started_ahead_opens_the_session_only_once_you_send() {
+        let hello = json!({"id": 1, "result": {"agentInfo": {"version": "1.6.4"}}});
+        let listed = json!({"id": 2, "error": {"code": -32601, "message": "Unknown"}});
+        let ahead = || {
+            let agent = Antigravity::new("s1".to_owned(), "work".to_owned(), Status::default());
+            let mut talk = Talk {
+                agent: agent.ahead(),
+                out: Out::default(),
+            };
+            talk.agent.begin(&mut talk.out);
+            talk
+        };
+        let join = || Command::Join {
+            servers: vec![json!({"name": "lattice"})],
+            known: mode("plan"),
+        };
+        let resumes = |id: u64| {
+            json!({"id": id, "method": "session/resume", "params":
+                {"sessionId": "s1", "cwd": "work", "mcpServers": [{"name": "lattice"}]}})
+        };
+
+        let mut talk = ahead();
+        talk.lines();
+        assert_eq!(talk.hear(hello.clone()), []);
+        let lists = json!({"id": 2, "method": "session/list", "params": {"cwd": "work"}});
+        assert_eq!(talk.lines(), [lists]);
+        assert!(!talk.agent.is_idle());
+        assert_eq!(talk.hear(listed.clone()), []);
+        assert!(talk.lines().is_empty() && talk.agent.is_idle());
+        talk.obey(join());
+        assert_eq!(talk.lines(), [resumes(3)]);
+        assert!(!talk.agent.is_idle());
+        talk.hear(json!({"id": 3, "result":
+            {"configOptions": configured("gemini-4-neon", "low", "default")}}));
+        assert_eq!(talk.lines()[0]["params"]["value"], "plan");
+
+        let mut talk = ahead();
+        talk.hear(hello.clone());
+        talk.lines();
+        talk.obey(join());
+        assert!(talk.lines().is_empty());
+        talk.hear(listed);
+        assert_eq!(talk.lines(), [resumes(3)]);
+
+        let mut talk = ahead();
+        talk.obey(join());
+        talk.lines();
+        talk.hear(hello);
+        assert_eq!(talk.lines(), [resumes(2)]);
     }
 
     #[test]

@@ -17,14 +17,21 @@ Lattice reads the session files each agent already keeps and never writes to the
 `%LOCALAPPDATA%\Lattice` (`~/.local/share/lattice` on Linux) makes later starts and searches fast. The conversations
 themselves stay in the agents' own files.
 
+Claude Code writes the session that started a delegated job into the job's own file, and Codex does the same for its helper
+threads. Other Codex and Antigravity jobs name no starter. While an agent works, Lattice therefore looks every few seconds
+at which agents run and which session started them, and keeps the pair of job and starter in its index, up to 5,000 pairs.
+When more than one job could be the right one, it keeps nothing.
+
 ## Conversations
 
 Conversation view also connects directly to the agent. For Claude Code, Lattice loads a small session plugin that streams
 output as it is written and sends your responses back over a local connection restricted to your user account.
 
-Codex and Antigravity connect through `codex app-server` and `agy acp` in conversation view. All three run the agent
-binaries already installed on your PC using your existing sign-ins. Turn off **Live conversations** under
-**Settings > Agents** to disconnect conversation view from the agents, which also takes away the tools below.
+Codex and Antigravity connect through `codex app-server` and `agy acp` in conversation view. Antigravity takes a moment to
+start, so Lattice starts `agy acp` when you begin to write the message that moves a session here. It opens the session only
+once you send, and ends a minute after your last key if you don't. All three run the agent binaries already installed on
+your PC using your existing sign-ins. Turn off **Live conversations** under **Settings > Agents** to disconnect
+conversation view from the agents, which also takes away the tools below.
 
 ## What agents can do in Lattice
 
@@ -53,6 +60,12 @@ the tab and a stop button appears in the address bar.
 The plugin also tells Lattice when a voice call starts, is muted or ends. Claude Code runs the call itself: it uses the
 microphone and speakers, and Lattice never handles the sound.
 
+On a Claude Team or Enterprise account, a rule of your organisation passes some events over the plugin, and Claude Code
+may say so in the session. Lattice respects the rule: you answer permission questions in the terminal, a blocked step has
+no **Allow one more try**, and Claude isn't reminded of its board. Lattice still shows what the session does, what it
+waits for and what it leaves running. A command you stop yourself in Claude Code's `/tasks` stays listed until your next
+message.
+
 On Windows, pages opened by [Playwright's MCP server](https://github.com/microsoft/playwright-mcp) open in Lattice when
 Claude Code uses it. They share a **Playwright** layout (which closes with the last page) and an isolated profile without
 your sign-ins. When Claude Code closes Playwright's browser, all pages of that session close. Standalone test runs that launch their own browser, such as `npx playwright test`, continue to open that
@@ -74,3 +87,7 @@ token that changes at every start. See [Connecting another program](connection.m
 
 Lattice is one process written in Rust and drawn on the GPU with [GPUI](https://www.gpui.rs). Animations stop while the
 window is minimised.
+
+Agents and commands started in Lattice are its child processes and end with it, except Claude Code's background sessions.
+That is why Lattice asks before it closes while they work, and can
+[stay in the tray until they are done](install.md#close).

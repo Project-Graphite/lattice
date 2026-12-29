@@ -696,6 +696,11 @@ impl Preferences {
             }))
             .child(
                 self.hub
+                    .switch("Trust folders automatically", |now| &mut now.trust_folders, cx)
+                    .about("Code and commands a project brings along, such as its hooks, can run without asking. Folders trusted this way stay trusted when you turn this off"),
+            )
+            .child(
+                self.hub
                     .switch("Started elsewhere", |now| &mut now.open_started, cx)
                     .about("Open a session as a tab when it starts outside Lattice"),
             )

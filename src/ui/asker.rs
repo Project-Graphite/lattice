@@ -1,10 +1,11 @@
 use super::desk::Desk;
+use super::find_box::Placed;
 use super::handover::hand_over;
 use super::parts::{HubExt, Pressed, after, button, quiet, spawn_then, tip};
 
 use super::list::counted_problems;
 use super::palette::{Act, Glyph, PaletteEvent};
-use super::picker::{self, Files, Found, Item, List, MOST_ROWS, NO_FILE, ROW, mention};
+use super::picker::{self, Files, Found, Item, List, MOST_ROWS, NO_FILE, ROW, Spot, mention, shut};
 use super::saying::as_a_prompt;
 use super::session::PROMPT;
 use super::workspace::SetUpAgents;
@@ -20,11 +21,12 @@ use crate::theme::{DISPLAY_FONT, corner, ink};
 use crate::wsl;
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Placement;
 use gpui_kit::component::input::{
     Enter, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, OutdentInline, Textarea,
     TextareaState,
 };
-use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, ElementExt, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashMap;
@@ -202,6 +204,8 @@ pub struct Asker {
     account: Option<PathBuf>,
     name: Entity<InputState>,
     list: Option<List<Listing>>,
+    gone: Option<List<Listing>>,
+    places: [Placed; 3],
     files: Entity<Files>,
     picks: HashMap<Agent, Picks>,
     continues: Option<SessionRecord>,
@@ -291,6 +295,8 @@ impl Asker {
             account: None,
             name,
             list: None,
+            gone: None,
+            places: Default::default(),
             files,
             picks,
             continues: None,
@@ -372,7 +378,9 @@ impl Asker {
         let text = input.value();
         match mention(&text, input.cursor()) {
             Some(range) => self.find(text[range.start + 1..range.end].to_owned(), cx),
-            None => self.list = None,
+            None => {
+                self.shut();
+            }
         }
         cx.notify();
     }
@@ -406,7 +414,8 @@ impl Asker {
             return;
         };
         let of = Listing::Options(what);
-        if self.list.take().is_some_and(|list| list.of == of) {
+        if self.list.as_ref().is_some_and(|list| list.of == of) {
+            self.shut();
             return cx.notify();
         }
         let home = self.hub.read(cx).paths.home.clone();
@@ -471,6 +480,7 @@ impl Asker {
         .collect();
         if let Some(list) = &mut self.list {
             list.fill(items, "", at);
+            list.chosen = Some(at);
             cx.notify();
         }
     }
@@ -484,11 +494,15 @@ impl Asker {
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut list) = self.list.take() else {
+        let picked = self.list.as_ref().and_then(|list| {
+            let item = list.items.get(list.at)?;
+            Some((list.of, item.value.clone()))
+        });
+        self.shut();
+        let Some((of, value)) = picked else {
             return;
         };
-        let value = list.items.swap_remove(list.at).value;
-        match (list.of, self.starts()) {
+        match (of, self.starts()) {
             (Listing::Files, _) => self.input.update(cx, |input, cx| {
                 if let Some(range) = mention(&input.value(), input.cursor()) {
                     input.set_selected_range(range, cx);
@@ -517,8 +531,59 @@ impl Asker {
         }
     }
 
+    fn shut(&mut self) -> bool {
+        shut(&mut self.list, &mut self.gone)
+    }
+
+    fn place_of(&self, of: Listing) -> &Placed {
+        &self.places[match of {
+            Listing::Files => 0,
+            Listing::Options(What::Model) => 1,
+            Listing::Options(What::Permissions) => 2,
+        }]
+    }
+
+    fn click_past(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let own = self.list.as_ref().map(|list| self.place_of(list.of).get());
+        if own.is_some_and(|own| !own.contains(&at)) && self.shut() {
+            cx.notify();
+        }
+    }
+
+    fn floating(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Deferred> {
+        let of = self.list.as_ref().or(self.gone.as_ref())?.of;
+        let place = self.place_of(of).get();
+        let spot = match of {
+            Listing::Files => Spot::along(0, place, Placement::Bottom, window),
+            Listing::Options(what) => {
+                Spot::at_button(1 + what as usize, place, Placement::Bottom, 560., window)
+            }
+        };
+        let (chooses, leaves) = (cx.weak_entity(), cx.weak_entity());
+        picker::floats(
+            self.list.as_ref(),
+            &mut self.gone,
+            spot,
+            move |at, window, cx| {
+                chooses
+                    .update(cx, |this, cx| {
+                        if let Some(list) = &mut this.list {
+                            list.at = at;
+                            this.choose(window, cx);
+                        }
+                    })
+                    .ok();
+            },
+            move |at, cx| {
+                leaves.update(cx, |this, cx| this.click_past(at, cx)).ok();
+            },
+            window,
+            cx,
+        )
+    }
+
     fn turn(&mut self, by: isize, cx: &mut Context<Self>) {
-        self.list = None;
+        self.shut();
         if !self.targets.is_empty() {
             self.chosen =
                 (self.chosen as isize + by).rem_euclid(self.targets.len() as isize) as usize;
@@ -660,7 +725,10 @@ impl Asker {
         let model = picks.model.unwrap_or_else(|| "Default".to_owned());
         let open = self.list.as_ref().map(|list| list.of);
         let pick = |id, label, value: String, unchecked: bool, keys, what: What| {
+            let placed = self.place_of(Listing::Options(what)).clone();
             pill(id, open == Some(Listing::Options(what)), cx)
+                .relative()
+                .on_prepaint(move |place, _, _| placed.set(place))
                 .pressable(format!("{label}: {value}"), ink)
                 .min_w_0()
                 .child(label)
@@ -776,6 +844,8 @@ impl Render for Asker {
         let ink = ink(cx);
         let targets = self.targets.clone();
         let starts = self.starts();
+        let floating = self.floating(window, cx);
+        let written = self.place_of(Listing::Files).clone();
         v_flex()
             .key_context(PROMPT)
             .w(px(WIDTH))
@@ -816,7 +886,7 @@ impl Render for Asker {
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 match event.keystroke.key.as_str() {
-                    "escape" if this.list.take().is_some() => cx.notify(),
+                    "escape" if this.shut() => cx.notify(),
                     "escape" => cx.emit(PaletteEvent::Closed),
                     "m" if event.keystroke.modifiers == Modifiers::alt() => {
                         this.offer(What::Model, cx);
@@ -854,30 +924,18 @@ impl Render for Asker {
                         )
                     }),
             )
-            .child(Textarea::new(&self.input))
+            .child(
+                div()
+                    .relative()
+                    .on_prepaint(move |place, _, _| written.set(place))
+                    .child(Textarea::new(&self.input)),
+            )
             .when(
                 !self.about.text.is_empty() && self.about.request.is_empty(),
                 |this| this.child(self.ready(cx)),
             )
-            .map(|this| match &self.list {
-                Some(list) => {
-                    let asker = cx.weak_entity();
-                    this.child(list.show(
-                        move |at, window, cx| {
-                            asker
-                                .update(cx, |this, cx| {
-                                    if let Some(list) = &mut this.list {
-                                        list.at = at;
-                                    }
-                                    this.choose(window, cx);
-                                })
-                                .ok();
-                        },
-                        window,
-                        cx,
-                    ))
-                }
-                None if targets.is_empty() => this.child(
+            .map(|this| match targets.is_empty() {
+                true => this.child(
                     h_flex()
                         .gap_3()
                         .child(quiet(13., "Install or turn on an agent to continue", cx))
@@ -889,7 +947,7 @@ impl Render for Asker {
                             }),
                         )),
                 ),
-                None => this.child(
+                false => this.child(
                     v_flex().children(
                         targets
                             .iter()
@@ -919,6 +977,7 @@ impl Render for Asker {
                         _ => "Tab Switch recipient    @ Name a file    Enter Send    Shift+Enter New line",
                     }),
             )
+            .children(floating)
     }
 }
 

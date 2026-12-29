@@ -1,4 +1,5 @@
 mod picking;
+mod tree;
 
 use super::background;
 use super::changes::review;
@@ -11,7 +12,9 @@ use super::groups::add_menu;
 use super::handover::continue_elsewhere;
 use super::motion::glide;
 use super::naming::{Naming, rename_entry};
-use super::parts::{HubExt, Pressed, chevron, choice_button, entry, grows, one_line, quiet, tip};
+use super::parts::{
+    HubExt, Pressed, chevron, choice_button, entry, grows, one_line, plural, quiet, tip,
+};
 use super::session::call_item;
 use super::standing::{self, Look, Words, drawn_mark};
 use super::{
@@ -25,7 +28,7 @@ use crate::agents::{Agent, Origin, SessionRecord};
 use crate::custom;
 use crate::files;
 use crate::handed::SESSION;
-use crate::live::{Activity, LiveSession};
+use crate::live::Activity;
 use crate::settings::State;
 use crate::standing::{Mark, Standing};
 use crate::terminal::Launch;
@@ -41,21 +44,23 @@ use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use picking::{ARCHIVED, Picking, Show, UNREAD, both_ways};
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
+use tree::{Folds, Jobs, Kin, Node, Tree, branches, indent, marks};
 
 const HEADER_HEIGHT: Pixels = px(30.);
 const SESSION_HEIGHT: Pixels = px(46.);
 const COMPACT_HEIGHT: Pixels = px(30.);
 const SAID_HEIGHT: Pixels = px(80.);
+const MORE_HEIGHT: Pixels = px(26.);
 const TYPING_RESTS: Duration = Duration::from_millis(120);
 const LETTERS_NEEDED: usize = 2;
 const DAY_MS: u64 = 86_400_000;
-const FOLDED: [&str; 2] = ["Hidden", "Archived"];
+const OTHER_JOBS: &str = "Other jobs";
+const FOLDED: [&str; 3] = ["Hidden", "Archived", OTHER_JOBS];
 
 #[derive(Clone, Copy, PartialEq)]
 enum List {
@@ -69,7 +74,7 @@ fn list_of(state: &State, session: &SessionRecord) -> Option<List> {
     } else if state.pinned.contains(&session.id) {
         Some(List::Pinned)
     } else {
-        state.own_order.then_some(List::Own)
+        (state.own_order && session.origin != Origin::Headless).then_some(List::Own)
     }
 }
 
@@ -179,6 +184,7 @@ enum Line {
     Past(usize),
     Job(usize),
     Said(usize),
+    More(usize),
 }
 
 pub struct SessionsPanel {
@@ -186,12 +192,13 @@ pub struct SessionsPanel {
     desk: Entity<Desk>,
     search: Entity<InputState>,
     away: usize,
-    headless: bool,
     agent: Option<Agent>,
     unfolded: HashSet<&'static str>,
     alerts_open: bool,
     stale: bool,
     lines: Vec<Line>,
+    kin: Vec<Kin>,
+    folds: Folds,
     sizes: Rc<Vec<Size<Pixels>>>,
     tops: Vec<Pixels>,
     row_height: Pixels,
@@ -238,12 +245,13 @@ impl SessionsPanel {
             desk,
             search,
             away: 0,
-            headless: false,
             agent: None,
             unfolded: HashSet::new(),
             alerts_open: false,
             stale: true,
             lines: Vec::new(),
+            kin: Vec::new(),
+            folds: Folds::default(),
             sizes: Rc::default(),
             tops: Vec::new(),
             row_height: SESSION_HEIGHT,
@@ -264,6 +272,10 @@ impl SessionsPanel {
         cx.notify();
     }
 
+    fn is_looking(&self, cx: &App) -> bool {
+        self.shows.is_some() || !self.search.read(cx).value().is_empty()
+    }
+
     fn listen(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().trim().to_owned();
         if query.chars().count() < LETTERS_NEEDED {
@@ -274,22 +286,26 @@ impl SessionsPanel {
         }
         let hub = self.hub.read(cx);
         let sight = self.desk.read(cx).sight(hub);
+        let records = hub.records();
         let sessions = hub
             .index
             .sessions
             .iter()
             .filter(|session| self.agent.is_none_or(|agent| agent == session.agent))
-            .filter(|session| self.headless || session.origin != Origin::Headless)
+            .filter(|session| !hub.state.hides_jobs || session.origin != Origin::Headless)
             .filter(|session| {
                 let id = &session.id;
                 self.shows
                     .is_none_or(|show| show.takes(hub, id, hub.shown_of(id)))
             })
-            .map(|session| Within {
-                session: session.id.clone(),
-                agent: session.agent,
-                transcript: session.transcript.clone(),
-                here: sight.has(&session.id, session.cwd.as_deref()),
+            .map(|session| {
+                let lead = hub.lead_of(session, &records);
+                Within {
+                    session: session.id.clone(),
+                    agent: session.agent,
+                    transcript: session.transcript.clone(),
+                    here: sight.has(&lead.id, lead.cwd.as_deref()),
+                }
             })
             .collect::<Vec<_>>();
         let asked = (query, hub.index.said.edition, sessions);
@@ -321,134 +337,165 @@ impl SessionsPanel {
         self.agent = self.agent.filter(|agent| hub.on(agent.key()));
         let search = self.search.read(cx).value().to_lowercase();
         let sight = self.desk.read(cx).sight(hub);
-        let away = RefCell::new(self.found.elsewhere.iter().cloned().collect::<HashSet<_>>());
+        let mut away = self.found.elsewhere.iter().cloned().collect::<HashSet<_>>();
         let matches = |id: &str,
                        title: &str,
                        cwd: Option<&Path>,
                        agent: Option<Agent>,
                        activity: Option<Activity>| {
-            let wanted = self.agent.is_none_or(|wanted| agent == Some(wanted))
+            self.agent.is_none_or(|wanted| agent == Some(wanted))
                 && self.shows.is_none_or(|show| show.takes(hub, id, activity))
                 && (search.is_empty()
                     || title.to_lowercase().contains(&search)
                     || cwd
-                        .is_some_and(|cwd| cwd.to_string_lossy().to_lowercase().contains(&search)));
-            let here = sight.has(id, cwd);
-            if wanted && !here {
-                away.borrow_mut().insert(id.to_owned());
+                        .is_some_and(|cwd| cwd.to_string_lossy().to_lowercase().contains(&search)))
+        };
+        let records = hub.records();
+        let mut nodes = Vec::new();
+        for (group, sessions, line) in [
+            (0, &hub.live.sessions, Line::Live as fn(usize) -> Line),
+            (1, &hub.live.hidden, Line::Hidden),
+        ] {
+            nodes.extend(sessions.iter().enumerate().map(|(at, session)| {
+                let id = session.id.as_str();
+                let record = records.get(id).copied();
+                let is_job = session.headless
+                    || record.is_some_and(|record| record.origin == Origin::Headless)
+                        && !hub.runs_here(id, cx);
+                let cwd = session.cwd.as_deref();
+                let (agent, activity) = (session.agent, Some(session.activity));
+                Node {
+                    line: line(at),
+                    id,
+                    cwd,
+                    activity,
+                    is_job,
+                    starter: record.and_then(|record| record.tally.started_by.as_deref()),
+                    is_hit: matches(id, &session.title, cwd, agent, activity),
+                    group,
+                }
+            }));
+        }
+        let running = nodes.iter().map(|node| node.id).collect::<HashSet<_>>();
+        let jobs = hub.jobs.iter().enumerate().filter(|(_, job)| {
+            !running.contains(job.session_id.as_str())
+                && !hub.state.archived.contains(&job.session_id)
+        });
+        nodes.extend(jobs.map(|(at, job)| {
+            let (id, cwd) = (job.session_id.as_str(), Some(job.cwd.as_path()));
+            let (agent, activity) = (Some(Agent::Claude), Some(hub.job_activity(job)));
+            Node {
+                line: Line::Job(at),
+                id,
+                cwd,
+                activity,
+                is_job: false,
+                starter: None,
+                is_hit: matches(id, hub.job_name(job), cwd, agent, activity),
+                group: 2,
             }
-            wanted && here
-        };
-        let of = |sessions: &[LiveSession], line: fn(usize) -> Line| {
-            sessions
-                .iter()
-                .enumerate()
-                .filter(|(_, session)| {
-                    (self.headless || !session.headless)
-                        && matches(
-                            &session.id,
-                            &session.title,
-                            session.cwd.as_deref(),
-                            session.agent,
-                            Some(session.activity),
-                        )
-                })
-                .map(|(index, _)| line(index))
-                .collect::<Vec<_>>()
-        };
-        let live = of(&hub.live.sessions, Line::Live);
-        let hidden = of(&hub.live.hidden, Line::Hidden);
-        let running = hub
-            .live
-            .sessions
-            .iter()
-            .chain(&hub.live.hidden)
-            .map(|session| session.id.as_str())
-            .collect::<HashSet<_>>();
+        }));
         let now = super::now_ms();
-        let mut groups = [
-            ("Now", live),
-            ("Hidden", hidden),
-            ("Pinned", Vec::new()),
-            ("Last 24 hours", Vec::new()),
-            ("Last 7 days", Vec::new()),
-            ("Last 30 days", Vec::new()),
-            ("Older", Vec::new()),
-            ("My order", Vec::new()),
-            ("Archived", Vec::new()),
-        ];
-        let jobs = hub
-            .jobs
-            .iter()
-            .enumerate()
-            .filter(|(_, job)| {
-                !running.contains(job.session_id.as_str())
-                    && !hub.state.archived.contains(&job.session_id)
-                    && matches(
-                        &job.session_id,
-                        hub.job_name(job),
-                        Some(&job.cwd),
-                        Some(Agent::Claude),
-                        Some(hub.job_activity(job)),
-                    )
-            })
-            .map(|(index, _)| Line::Job(index))
-            .collect::<Vec<_>>();
         for (index, session) in hub.index.sessions.iter().enumerate() {
-            if running.contains(session.id.as_str())
-                || (hub.job(&session.id).is_some() && !hub.state.archived.contains(&session.id))
-                || (!self.headless && session.origin == Origin::Headless)
-                || !matches(
-                    &session.id,
-                    &session.title,
-                    session.cwd.as_deref(),
-                    Some(session.agent),
-                    None,
-                )
-            {
+            let id = session.id.as_str();
+            if running.contains(id) || (hub.job(id).is_some() && !hub.state.archived.contains(id)) {
                 continue;
             }
             let age = now.saturating_sub(session.updated_ms);
             let group = if hub.is_archived(session) {
-                8
-            } else if hub.state.pinned.contains(&session.id) {
-                2
-            } else if hub.state.own_order {
-                7
-            } else if age < DAY_MS {
+                9
+            } else if hub.state.pinned.contains(id) {
                 3
-            } else if age < 7 * DAY_MS {
+            } else if hub.state.own_order {
+                8
+            } else if age < DAY_MS {
                 4
-            } else if age < 30 * DAY_MS {
+            } else if age < 7 * DAY_MS {
                 5
-            } else {
+            } else if age < 30 * DAY_MS {
                 6
+            } else {
+                7
             };
-            groups[group].1.push(Line::Past(index));
+            let (cwd, agent) = (session.cwd.as_deref(), Some(session.agent));
+            nodes.push(Node {
+                line: Line::Past(index),
+                id,
+                cwd,
+                activity: None,
+                is_job: session.origin == Origin::Headless,
+                starter: session.tally.started_by.as_deref(),
+                is_hit: matches(id, &session.title, cwd, agent, None),
+                group,
+            });
         }
-        for (group, saved) in [(2, &hub.state.pinned_order), (7, &hub.state.session_order)] {
-            let lines = &mut groups[group].1;
-            let id = |line: &Line| match line {
-                Line::Past(at) => hub.index.sessions[*at].id.as_str(),
-                _ => "",
-            };
-            let order = custom::arranged(lines.iter().map(id).collect(), saved)
+        if hub.state.hides_jobs {
+            nodes.retain(|node| !node.is_job);
+        }
+        for node in &mut nodes {
+            let record = records.get(node.id);
+            let is_archived = record.is_some_and(|record| hub.is_archived(record));
+            if !node.is_job || is_archived || hub.state.pinned.contains(node.id) {
+                node.starter = None;
+            } else {
+                node.group = 10;
+            }
+        }
+        let looks = !search.is_empty() || self.shows.is_some();
+        let tree = Tree::grow(nodes, looks);
+        let mut groups = [
+            "Now",
+            "Hidden",
+            "Background",
+            "Pinned",
+            "Last 24 hours",
+            "Last 7 days",
+            "Last 30 days",
+            "Older",
+            "My order",
+            "Archived",
+            OTHER_JOBS,
+        ]
+        .map(|name| (name, Vec::new()));
+        for top in tree.tops() {
+            let node = &tree.nodes[top];
+            if sight.has(node.id, node.cwd) {
+                groups[node.group].1.push(top);
+            } else {
+                away.insert(node.id.to_owned());
+            }
+        }
+        for (group, saved) in [(3, &hub.state.pinned_order), (8, &hub.state.session_order)] {
+            let tops = &mut groups[group].1;
+            let ids = tops.iter().map(|top| tree.nodes[*top].id);
+            let order = custom::arranged(ids.collect(), saved)
                 .into_iter()
                 .enumerate()
                 .map(|(at, id)| (id, at))
                 .collect::<HashMap<_, _>>();
-            lines.sort_by_key(|line| order.get(id(line)).copied());
+            tops.sort_by_key(|top| order.get(tree.nodes[*top].id).copied());
         }
-        self.away = away.into_inner().len();
-        let unfolds = !search.is_empty() || self.shows.is_some();
+        self.away = away.len();
         self.lines.clear();
-        let mut groups = Vec::from(groups);
-        groups.insert(2, ("Background", jobs));
-        for (name, lines) in groups {
-            if !lines.is_empty() {
-                self.lines.push(Line::Header(name, lines.len()));
-                if !FOLDED.contains(&name) || self.unfolded.contains(name) || unfolds {
-                    self.lines.extend(lines);
+        self.kin.clear();
+        for (name, tops) in groups {
+            if tops.is_empty() {
+                continue;
+            }
+            let open = !FOLDED.contains(&name) || self.unfolded.contains(name) || looks;
+            self.lines.push(Line::Header(name, tops.len()));
+            self.kin.push(Kin {
+                jobs: if name == OTHER_JOBS {
+                    tree.gathered(&tops)
+                } else {
+                    Jobs::default()
+                },
+                open,
+                ..Kin::default()
+            });
+            if open {
+                for top in tops {
+                    tree.list(top, 0, &self.folds, &mut self.lines, &mut self.kin);
                 }
             }
         }
@@ -458,16 +505,23 @@ impl SessionsPanel {
             self.lines
                 .extend((0..self.found.hits.len()).map(Line::Said));
         }
+        self.kin.resize_with(self.lines.len(), Kin::default);
         self.row_height = if hub.look().compact == Some(true) {
             COMPACT_HEIGHT
         } else {
             SESSION_HEIGHT
         };
-        let heights = self.lines.iter().map(|line| match line {
-            Line::Header(..) => HEADER_HEIGHT,
-            Line::Said(_) => SAID_HEIGHT,
-            _ => self.row_height,
-        });
+        let heights = self
+            .lines
+            .iter()
+            .zip(&self.kin)
+            .map(|(line, kin)| match line {
+                Line::Header(..) => HEADER_HEIGHT,
+                Line::Said(_) => SAID_HEIGHT,
+                Line::More(_) => MORE_HEIGHT,
+                _ if kin.depth > 0 => COMPACT_HEIGHT,
+                _ => self.row_height,
+            });
         self.tops = heights
             .clone()
             .scan(px(0.), |bottom, height| {
@@ -487,7 +541,7 @@ impl SessionsPanel {
             Line::Hidden(at) => Some(&hub.live.hidden.get(at)?.id),
             Line::Job(at) => Some(&hub.jobs.get(at)?.session_id),
             Line::Past(at) => Some(&hub.index.sessions.get(at)?.id),
-            Line::Header(..) | Line::Said(_) => None,
+            Line::Header(..) | Line::Said(_) | Line::More(_) => None,
         }
     }
 
@@ -512,6 +566,7 @@ impl SessionsPanel {
     fn is_divided(&self, index: usize) -> bool {
         let pair = self.lines.get(index..index + 2);
         pair.is_some_and(|pair| !pair.iter().any(|line| matches!(line, Line::Header(..))))
+            && !self.kin.get(index + 1).is_some_and(|below| below.depth > 0)
     }
 
     fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -527,10 +582,15 @@ impl SessionsPanel {
                 .child(quiet(11.5, count.to_string(), cx))
                 .when(FOLDED.contains(&name), |this| {
                     let open = self.unfolded.contains(name);
-                    this.named(name)
+                    let Kin { jobs, .. } = self.kin[index];
+                    let told = (jobs.count > 0).then(|| format!("{name}, {}", jobs.told()));
+                    this.named(told.unwrap_or_else(|| name.to_owned()))
                         .aria_expanded(open)
                         .cursor_pointer()
                         .child(chevron("unfolded", open, 12.).text_color(ink(cx).muted))
+                        .when(!self.kin[index].open, |this| {
+                            this.child(quiet(11.5, marks(jobs, cx), cx))
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.unfolded.remove(name) {
                                 this.unfolded.insert(name);
@@ -561,6 +621,7 @@ impl SessionsPanel {
                     told,
                 ]);
                 self.session_row(
+                    index,
                     session.id.clone(),
                     Some((standing::look(session), hub.words_of(session, cx))),
                     session.title.clone(),
@@ -574,6 +635,7 @@ impl SessionsPanel {
                 Some(hit) => self.said_row(hit, cx),
                 None => div().into_any_element(),
             },
+            Line::More(count) => self.more(index, count, cx),
             Line::Job(at) => {
                 let Some(job) = hub.jobs.get(at) else {
                     return div().into_any_element();
@@ -581,6 +643,7 @@ impl SessionsPanel {
                 let is_new = hub.job_activity(job) == Activity::Finished;
                 let doing = job.state.doing();
                 self.session_row(
+                    index,
                     job.session_id.clone(),
                     Some(((doing.mark(), is_new), hub.words(Standing::new(doing, 0)))),
                     hub.job_name(job).clone(),
@@ -600,6 +663,7 @@ impl SessionsPanel {
                     session.branch.clone(),
                 ]);
                 self.session_row(
+                    index,
                     session.id.clone(),
                     None,
                     session.title.clone(),
@@ -643,6 +707,8 @@ impl SessionsPanel {
         } else {
             session.agent.name()
         };
+        let hub = self.hub.read(cx);
+        let starter = hub.starter_of(session).and_then(|id| hub.session(id));
         row(
             SharedString::from(format!("said-{}", hit.session)),
             false,
@@ -687,6 +753,9 @@ impl SessionsPanel {
                         } else {
                             who.to_owned()
                         }))
+                        .children(
+                            starter.map(|starter| one_line(format!("Job of {}", starter.title))),
+                        )
                         .children(hit.at_ms.map(ago)),
                 ),
         )
@@ -704,6 +773,7 @@ impl SessionsPanel {
     #[allow(clippy::too_many_arguments)]
     fn session_row(
         &self,
+        index: usize,
         id: String,
         told: Option<(Look, Words)>,
         title: String,
@@ -713,6 +783,15 @@ impl SessionsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ink = ink(cx);
+        let Kin { depth, jobs, .. } = self.kin[index];
+        let fold = (jobs.count > 0).then(|| self.fold(index, &id, cx));
+        let spoken = match (depth, jobs.count) {
+            (0, 0) => title.clone(),
+            (0, _) => format!("{title}, {}", jobs.told()),
+            (_, 0) => format!("Job: {title}"),
+            _ => format!("Job: {title}, {}", jobs.told()),
+        };
+        let height = self.sizes[index].height;
         let is_lit = self.is_lit(&id);
         let pressed = id.clone();
         let kept = id.clone();
@@ -759,8 +838,13 @@ impl SessionsPanel {
         };
         let marks = takes.clone();
         let row = row(SharedString::from(id), is_lit, cx)
-            .named(title)
-            .h(self.row_height)
+            .named(spoken)
+            .h(height)
+            .when(depth > 0, |row| {
+                row.aria_level(depth + 1)
+                    .pl(indent(depth))
+                    .children(branches(depth, cx))
+            })
             .drag_over::<Dragged>(move |style, dragged, _, cx| {
                 let Some(carried) = marks(dragged, &over, cx) else {
                     return style;
@@ -780,7 +864,7 @@ impl SessionsPanel {
                 }
             }))
             .cursor_pointer()
-            .child(if self.row_height == COMPACT_HEIGHT {
+            .child(if height == COMPACT_HEIGHT {
                 h_flex()
                     .flex_1()
                     .min_w_0()
@@ -792,12 +876,13 @@ impl SessionsPanel {
                         Some(words) => quiet(11.5, words.short(), cx),
                         None => quiet(11.5, when, cx),
                     })
+                    .children(fold)
             } else {
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap(px(1.))
-                    .child(h_flex().gap_2().child(name).child(mark))
+                    .child(h_flex().gap_2().child(name).child(mark).children(fold))
                     .child(
                         h_flex()
                             .gap_1p5()
@@ -837,6 +922,8 @@ impl SessionsPanel {
     fn menu(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<PopupMenu> {
         let hub = self.hub.clone();
         let record: Option<SessionRecord> = hub.read(cx).session(id).cloned();
+        let own = record.as_slice();
+        let under = hub.read(cx).jobs_under(own);
         let id = id.to_owned();
         let pinned = hub.read(cx).state.pinned.contains(&id);
         let archived = match &record {
@@ -1089,15 +1176,20 @@ impl SessionsPanel {
             copy_menu(menu, &hub, texts, record.clone(), window, cx).when_some(
                 record,
                 |menu, record| {
-                    let delete = entry(
-                        &this,
-                        "Delete session…",
-                        IconName::Trash,
-                        move |this, window, cx| {
-                            deleting::confirm(&this.hub, vec![record.clone()], window, cx);
-                        },
-                    );
-                    menu.separator().item(delete.danger())
+                    let whole = [vec![record.clone()], under.clone()].concat();
+                    let delete = |label: String, chosen: Vec<SessionRecord>| {
+                        let delete =
+                            entry(&this, label, IconName::Trash, move |this, window, cx| {
+                                deleting::confirm(&this.hub, chosen.clone(), window, cx);
+                            });
+                        delete.danger()
+                    };
+                    menu.separator()
+                        .item(delete("Delete session…".to_owned(), vec![record]))
+                        .when(!under.is_empty(), |menu| {
+                            let jobs = plural(under.len(), "job");
+                            menu.item(delete(format!("Delete session and {jobs}…"), whole))
+                        })
                 },
             )
         })
@@ -1254,6 +1346,9 @@ impl SessionsPanel {
 impl Render for SessionsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.stale) {
+            if !self.is_looking(cx) {
+                self.forget_found_folds();
+            }
             self.listen(cx);
             self.arrange(cx);
         }
@@ -1268,7 +1363,7 @@ impl Render for SessionsPanel {
         let reading = hub.index.reading;
         let unread = hub.index.said.unread;
         let searching = self.asked.is_some();
-        let looking = self.shows.is_some() || !self.search.read(cx).value().is_empty();
+        let looking = self.is_looking(cx);
         let own_order = hub.state.own_order;
         let agents = Agent::ALL
             .into_iter()
@@ -1351,7 +1446,7 @@ impl Render for SessionsPanel {
                                 }))
                         }))
                         .child(
-                            filter("state", self.shows.is_some() || self.headless, cx)
+                            filter("state", self.shows.is_some(), cx)
                                 .flex_shrink_0()
                                 .child(match self.shows {
                                     Some(show) => show.label().into_any_element(),
@@ -1471,6 +1566,7 @@ mod tests {
     use crate::ui::HubEvent;
     use crate::ui::session::tests::Told;
     use gpui_kit::TestAppContext;
+    use std::cell::RefCell;
     use std::prelude::v1::test;
 
     #[gpui_kit::test]

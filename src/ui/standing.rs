@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const MARK: f32 = 14.;
 const PULSE: Duration = Duration::from_millis(1_200);
@@ -155,6 +155,7 @@ impl Words {
 
 struct Told {
     words: Words,
+    was: Option<(Standing, Instant)>,
     _ticks: Option<Task<()>>,
     _follows: Subscription,
 }
@@ -164,14 +165,30 @@ impl Told {
         let follows = cx.observe(&words.standings, |this, standings, cx| {
             let shown = standings.read(cx).shown.get(&this.words.id);
             if let Some(shown) = shown.filter(|shown| shown.standing != this.words.standing) {
-                this.words.standing = shown.standing.clone();
+                this.follow(
+                    Words {
+                        standing: shown.standing.clone(),
+                        ..this.words.clone()
+                    },
+                    cx,
+                );
                 cx.notify();
             }
         });
         Self {
             words,
+            was: None,
             _ticks: None,
             _follows: follows,
+        }
+    }
+
+    fn follow(&mut self, words: Words, cx: &App) {
+        let was = std::mem::replace(&mut self.words, words);
+        if was.id != self.words.id {
+            self.was = None;
+        } else if was.standing.doing.mark() != self.words.standing.doing.mark() {
+            self.was = Some((was.standing, cx.background_executor().now()));
         }
     }
 }
@@ -199,7 +216,12 @@ pub fn drawn(line: Line) -> Div {
 }
 
 impl Render for Told {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let was = self.was.take().and_then(|(was, since)| {
+            let shown = motion::changed(since, window, cx);
+            (shown < 1.).then_some((was, since, shown))
+        });
+        let shown = was.as_ref().map_or(1., |(.., shown)| *shown);
         let Words {
             standing,
             is_short,
@@ -215,13 +237,26 @@ impl Render for Told {
                 after(ticks, cx, |_, (), cx| cx.notify())
             });
         let sentence = standing.sentence(now);
+        let told = |standing: &Standing| match is_short {
+            true => div().child(standing.doing.short()),
+            false => drawn(standing.line(now)),
+        };
+        let before = was.as_ref().map(|(was, ..)| {
+            told(was)
+                .absolute()
+                .left_0()
+                .top_0()
+                .whitespace_nowrap()
+                .opacity(1. - shown)
+        });
+        self.was = was.map(|(was, since, _)| (was, since));
         div()
             .id("standing")
+            .relative()
             .min_w_0()
-            .map(|this| match is_short {
-                true => this.flex_shrink_0().child(standing.doing.short()),
-                false => this.child(drawn(standing.line(now))),
-            })
+            .when(*is_short, Styled::flex_shrink_0)
+            .children(before)
+            .child(told(standing).opacity(shown))
             .when(*is_spoken, |this| {
                 let told = match standing.doing.activity() {
                     Activity::Working => Doing::Working.short(),
@@ -246,7 +281,7 @@ impl RenderOnce for Words {
                     Some(told) => {
                         let words = &told.read(cx).words;
                         if *words != self {
-                            told.update(cx, |told, _| told.words = self);
+                            told.update(cx, |told, cx| told.follow(self, cx));
                         }
                         told
                     }

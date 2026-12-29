@@ -1,5 +1,6 @@
 {
   "name": "Moss",
+  "group": "calm",
   "dark": {
     "about": "Quiet green-grey",
     "background": "#1D2320",
@@ -10,7 +11,7 @@
     "outline_strong": "#4B5850",
     "text": "#CCD6CD",
     "muted": "#A2B0A5",
-    "faint": "#99A89D",
+    "faint": "#9DACA1",
     "line_number": "#67766C",
     "accent": "#93C29B",
     "accent_hover": "#AED3B4",
@@ -18,11 +19,11 @@
     "on_accent": "#1D2320",
     "link": "#AED3B4",
     "mark": "#93C29B",
-    "yours": "#655C40",
+    "yours": "#355A3E",
     "yours_text": "#FBF7EA",
     "positive": "#7FCB95",
     "warning": "#D9B568",
-    "danger": "#ECA296",
+    "danger": "#F69B98",
     "on_fill": "$background",
     "shade": "#000000B3",
     "code_text": "#C3CEC5",
@@ -35,12 +36,12 @@
     "constant": "#E0B283",
     "type": "#83C9BC",
     "function": "#C2D08A",
-    "property": "#AFC9C6",
+    "property": "#A9C3C0",
     "attribute": "#D6C27E",
     "tag": "#E8A199",
     "terminal": [
-      "#3E4942", "#DF9086", "#86C495", "#D2AE62", "#97B4C4", "#C0A8CB", "#88BFB4", "#C1CBC3",
-      "#84938A", "#ECA296", "#A2D7AE", "#E3C684", "#B3CBD8", "#D5C2DD", "#A7D5CB", "#EAF0EA"
+      "#3E4942", "#DF9086", "#71C986", "#D2AE62", "#8DB3D5", "#C7A4CD", "#6EC3BD", "#C1CBC3",
+      "#84938A", "#ECA296", "#92DCA1", "#E3C684", "#AACBE8", "#DABFDE", "#82DDD7", "#EAF0EA"
     ]
   },
   "light": {
@@ -57,11 +58,11 @@
     "line_number": "#7E8B7F",
     "accent": "#35693F",
     "accent_hover": "#28542F",
-    "accent_pressed": "#4C8056",
+    "accent_pressed": "#497D53",
     "on_accent": "#F9FCF7",
     "link": "#28592F",
-    "mark": "#4C8056",
-    "yours": "#5F563A",
+    "mark": "#497D53",
+    "yours": "#2E5A41",
     "yours_text": "#FFFDF4",
     "positive": "#23693A",
     "warning": "#745000",
@@ -78,12 +79,12 @@
     "constant": "#86470D",
     "type": "#0E6157",
     "function": "#54600B",
-    "property": "#35595A",
+    "property": "#35595D",
     "attribute": "#6B5200",
     "tag": "#A03024",
     "terminal": [
-      "#222B24", "#A03024", "#23693A", "#745000", "#345E78", "#754383", "#1C675B", "#4F5D52",
-      "#5F6E62", "#B3402F", "#2F7946", "#886108", "#42708C", "#895696", "#28776A", "#2C362E"
+      "#222B24", "#A03024", "#1E6A36", "#745000", "#355D7C", "#754383", "#006864", "#4F5D52",
+      "#5F6E62", "#B3402F", "#2A7A42", "#886108", "#436F90", "#895696", "#087873", "#2C362E"
     ]
   }
 }

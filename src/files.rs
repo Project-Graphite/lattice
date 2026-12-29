@@ -12,7 +12,7 @@ use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
 use std::io;
 use std::path::{Component, MAIN_SEPARATOR, Path, PathBuf};
 use std::time::{Duration, SystemTime};
-pub use write::{discard, swap, swap_when, write};
+pub use write::{discard, swap, swap_when, swap_whole, write};
 
 const HUBS: [&str; 2] = [".agents", ".archive"];
 pub const MARKS: [&str; 4] = [".hg", ".svn", "node_modules", "target"];

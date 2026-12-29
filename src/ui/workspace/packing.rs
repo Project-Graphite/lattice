@@ -72,6 +72,9 @@ impl From<SavedSpace> for Packed {
 
 pub struct ForYou {
     pub has_unsaved: bool,
+    pub has_unsaved_files: bool,
+    pub has_dialog: bool,
+    pub downloads: usize,
     pub is_in_a_page: bool,
     pub watched: Vec<Subscription>,
 }
@@ -825,12 +828,15 @@ impl Workspace {
         });
         let loading = pages.filter(|page| page.read(cx).is_downloading());
         let loading = loading.cloned().collect::<Vec<_>>();
-        let has_unsaved =
-            self.notes.read(cx).unsaved(cx) || !loading.is_empty() || window.has_active_dialog(cx);
         let page = matches!(self.active_view(), Some(View::Web(_) | View::Strata(_)));
+        let unsaved = self.unsaved_files(cx).collect::<Vec<_>>();
+        watched.extend(unsaved.iter().map(|file| looks_again(file, &self.hub, cx)));
         watched.extend(loading.iter().map(|page| looks_again(page, &self.hub, cx)));
         ForYou {
-            has_unsaved,
+            has_unsaved: self.notes.read(cx).unsaved(cx),
+            has_unsaved_files: !unsaved.is_empty(),
+            has_dialog: window.has_active_dialog(cx),
+            downloads: loading.len(),
             is_in_a_page: page && window.is_window_active() && idle_for() < rests,
             watched,
         }
@@ -848,6 +854,13 @@ impl Workspace {
             View::File(view) => Some(view.clone()),
             _ => None,
         })
+    }
+
+    pub(super) fn unsaved_files<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl Iterator<Item = Entity<FileTab>> + 'a {
+        self.open_files().filter(|file| file.read(cx).unsaved)
     }
 
     pub(super) fn open_twice(&self, everywhere: bool, cx: &App) -> BTreeSet<String> {

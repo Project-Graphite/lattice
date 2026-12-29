@@ -12,7 +12,8 @@ file** with **Open settings.json**.
   update (or defaults if none exists).
 
 Restarting has no setting. You choose between **Restart when idle** and **Restart now** in the
-[update banner](install.md#update).
+[update banner](install.md#update). The same goes for closing: while something works, you choose between
+**Keep running** and **Stop and close** [when you close Lattice](install.md#close).
 
 ## Only in the file
 
@@ -44,10 +45,10 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `appearance` | `"system"` | `"system"`, `"dark"` or `"light"` |
-| `theme` | `"soft_graphite"` | Colour theme: `"graphite"`, `"soft_graphite"`, `"black"` (true black for OLED screens), `"fog"`, `"lamplight"`, `"moss"`, `"dusk"`, `"workbench"`, `"patrol"` or `"own"` (custom). Each has dark and light versions |
+| `theme` | `"soft_graphite"` | Colour theme: `"graphite"`, `"soft_graphite"`, `"black"` (true black for OLED screens), `"fog"`, `"workbench"`, `"lamplight"`, `"moss"`, `"dusk"`, `"patrol"`, `"paper"`, `"void_cyan"`, `"ember"` (both true black too), `"reef"`, `"arcade"`, `"lime"`, `"catppuccin"`, `"gruvbox"`, `"nord"`, `"tokyo_night"`, `"high_contrast"`, `"signal"` (for red-green colour blindness) or `"own"` (custom). Each has dark and light versions |
 | `own_theme` | `{ "dark": { "background": "#11161D", "accent": "#7FB4D8" }, "light": { "background": "#F2F5F8", "accent": "#2A5C80" } }` | Background and accent colours for your custom theme; Lattice derives all other colours from them |
-| `your_messages` | `null` | Background colour for your messages, such as `"#50505A"`. `null` uses the theme default |
-| `your_words` | `null` | Text colour for your messages. `null` picks the highest-contrast colour automatically; low-contrast colours are adjusted |
+| `your_messages` | `null` | Background colour for your messages, such as `"#50505A"`. `null` uses the theme default. A colour that neither light nor dark text can be read on is shown a little lighter or darker |
+| `your_words` | `null` | Text colour for your messages. `null` picks a readable colour automatically. A colour that is hard to read on the background is shown lighter or darker, and **Settings > Look** says so. Links, quotes, lists and tables in your messages follow it |
 | `accent` | `"of_the_theme"` | Accent colour for buttons, links, highlights and your messages: `"of_the_theme"`, `"graphite"`, `"frost"`, `"sage"`, `"steel"`, `"iris"`, `"rose"`, `"clay"` or `"amber"` |
 | `corners` | `"usual"` | Corner style: `"sharp"`, `"usual"` or `"round"` |
 | `icons` | `"lucide"` | Side bar icon set: `"lucide"` or `"material"` (Google Material Symbols) |
@@ -80,9 +81,10 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `language.inlay_hints` | `false` | Shows types and parameter names in the code |
 | `language.code_lens` | `false` | Shows how often each item is used |
 | `agent_args` | `{}` | Extra arguments for `"claude"`, `"codex"` and `"antigravity"`, each a list |
+| `trust_folders` | `false` | Answers yes when Claude Code, Codex or Antigravity asks whether to trust the folder a session starts in, for every account and in WSL. It also allows files that `CLAUDE.md` imports from outside the folder and trusts the project's own hooks in Codex, so code and commands a project brings along can run without asking. Permissions during a session stay as they are. Rules of your organization and folders you declined stay as they are, and Claude Code still asks in your home folder and at the top of a drive. Turning it off takes back nothing that Claude Code or Codex saved |
 | `status_line` | `false` | Shows the model, context and plan limits under the prompt of Claude Code sessions started in Lattice. Your own status line, in Claude Code's or the project's settings, takes priority |
 | `open_started` | `false` | Opens Claude Code and Codex sessions started outside Lattice in a background tab |
-| `keep_closed` | `false` | Keeps working agents and their tasks running without asking when you close a tab. They stop when you close Lattice |
+| `keep_closed` | `false` | Keeps working agents and their tasks running without asking when you close a tab. When you close Lattice, it asks whether to wait for them |
 | `keep_awake` | `false` | Prevents the PC from sleeping while an agent or its tasks are running. The display can still turn off |
 | `sleep_after` | `"hour"` | Puts idle Claude Code sessions to sleep while keeping their tabs: `"never"`, `"half_hour"`, `"hour"` or `"three_hours"`. Requires `live_view`. Sessions with pending work or a scheduled wake-up stay awake |
 | `companions` | `"nobody"` | Animated companions along the bottom of the window while sessions run: `"nobody"`, `"characters"` (round table agents), `"bears"`, `"pups"`, `"cats"`, `"foxes"`, `"bunnies"`, `"penguins"` or `"mixed"` |
@@ -106,7 +108,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `pill_over_games` | `false` | Shows the pill over full-screen apps |
 | `pill_avoids` | `[]` | Screens where the pill is not placed |
 | `shortcut` | `"ctrl-alt-space"` | The global shortcut that opens the pill. `null` turns it off |
-| `keep_running` | `false` | Keeps Lattice in the tray when you close the window |
+| `keep_running` | `false` | Keeps Lattice in the tray every time you close the window, without asking. When off, Lattice [asks while something works](install.md#close) |
 | `links_in` | `"lattice"` | Where links open: `"lattice"`, `"windows"` (your default browser), or a browser chosen under **Settings > Web** |
 | `start_page` | `true` | Shows the start page in new web tabs instead of your home page |
 | `home_page` | `"https://www.google.com"` | Home page URL |
@@ -148,7 +150,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 
 ## Shared with the other Graphite apps
 
-On Windows, Lattice, Beacon, Duet and Slate share the position and display time of notifications. The settings are in `%LOCALAPPDATA%\Graphite\notifications.json`, and [the notifications page](https://github.com/Project-Graphite/modules/tree/main/notifications#settings) describes it.
+On Windows, Lattice, Beacon, Duet and Slate share the screen, position and display time of notifications. The settings are in `%LOCALAPPDATA%\Graphite\notifications.json`, and [the notifications page](https://github.com/Project-Graphite/modules/tree/main/notifications#settings) describes it.
 
 ## Language servers
 

@@ -87,13 +87,38 @@ While agents work, **Restart when idle** waits for them and then restarts by its
 - an agent's question, for up to five minutes
 - typing, unsaved files, notes or messages, downloads, calls and open dialogs
 
-Then it counts down five seconds, and goes back to waiting if work starts. Closing Lattice ends the wait. If you restart at
+Then it counts down five seconds, and goes back to waiting if work starts. [Closing Lattice](#close) ends the wait. If you restart at
 once, sessions that were interrupted [go on by themselves](features.md#sessions).
 
 Under **Settings > About**, you can choose **Check for updates** or turn off **Check automatically**.
 
 **What's new** in the banner opens the changelog in **Settings > About**, with the release notes of each version. Once
 loaded, you can read them offline.
+
+## Close
+
+With nothing at work, closing the window closes Lattice. While something works, Lattice asks:
+
+- **Keep running** hides Lattice in the system tray until nothing is left, then closes it after a countdown of five
+  seconds. The icon says, for example, **Closes when idle · 2 agents working, 1 command running**. Its menu has
+  **Open Lattice**, which ends the wait, and **Stop and close**.
+- **Stop and close** ends agents and commands and closes at once. Interrupted sessions
+  [go on by themselves](features.md#sessions) when you open Lattice again.
+- **Cancel** changes nothing.
+
+Lattice waits for the same work as **Restart when idle**, with these differences:
+
+- An agent's question keeps Lattice open until you answer it. Lattice notifies you, also with the Beacon module off,
+  unless you turned off **Notify when an agent needs me**.
+- Files with unsaved edits, unsaved notes and downloads keep it open.
+- A call ends when the window hides. The question says so.
+- A command that never ends, such as a development server, keeps Lattice open until you stop it.
+- A prompt or message you have not sent doesn't keep it open.
+
+On Linux, or when Windows shows no tray, the window is minimised instead, and its title says what Lattice is waiting for.
+
+To hide Lattice in the tray every time you close it, turn on **When I close Lattice** under **Settings > General**. It
+then stays there without asking until you choose **Quit**.
 
 ## Remove
 
