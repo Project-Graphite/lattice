@@ -3,6 +3,7 @@ use crate::agents::Agent;
 use crate::connecting::{self, Who};
 use crate::theme::{corner, ink};
 use crate::ui::connect::plan_box;
+use crate::ui::controls::Card;
 use crate::ui::missing::Stage;
 use crate::ui::parts::{HubExt, after, ask_for_folders, button, quiet};
 use crate::ui::workspace::SetUp;
@@ -184,33 +185,34 @@ impl SetupPage {
         }))
     }
 
-    pub(super) fn copilot(&self, cx: &mut Context<Self>) -> Vec<Div> {
+    pub(super) fn copilot(&self, cx: &mut Context<Self>) -> Vec<Card> {
         let known = self.known(None, "GitHub Copilot", cx).into_iter();
         known
             .map(|(at, name)| {
                 let (about, ..) = standing(&self.connect.read(cx).agents[at]);
-                v_flex()
+                let row = settings_row(cx)
                     .child(
-                        settings_row(cx)
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_3()
+                            .child(div().w(px(14.)))
+                            .child(agent_icon(None, 16.))
                             .child(
-                                h_flex()
+                                v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap_3()
-                                    .child(div().w(px(14.)))
-                                    .child(agent_icon(None, 16.))
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap_0p5()
-                                            .child(name)
-                                            .child(quiet(12., about, cx)),
-                                    ),
-                            )
-                            .child(self.connector(at, cx)),
+                                    .gap_0p5()
+                                    .child(name.clone())
+                                    .child(quiet(12., about, cx)),
+                            ),
                     )
-                    .children(self.plan(at, cx))
+                    .child(self.connector(at, cx));
+                Card {
+                    name,
+                    row,
+                    opened: self.plan(at, cx),
+                }
             })
             .collect()
     }

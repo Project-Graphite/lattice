@@ -64,10 +64,10 @@ pub fn follow_width<V: 'static>(
     follow_size(panel, move |size| size.width >= least, wide, cx)
 }
 
-pub fn follow_size<V: 'static>(
+pub fn follow_size<T: Copy + PartialEq + 'static, V: 'static>(
     panel: Div,
-    fits: impl Fn(Size<Pixels>) -> bool + 'static,
-    held: &Rc<Cell<bool>>,
+    fits: impl Fn(Size<Pixels>) -> T + 'static,
+    held: &Rc<Cell<T>>,
     cx: &Context<V>,
 ) -> Div {
     let (held, owner) = (held.clone(), cx.entity_id());

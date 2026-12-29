@@ -1,11 +1,13 @@
 mod added;
 
-use super::controls::{PAGES_FIT, page_list, sections, ticks, toggle};
+use super::controls::{
+    Card, Room, cards, page, page_list, sections, stacked, ticks, toggle, tracks,
+};
 use super::customised::{Item, ModPart, mod_icon};
 use super::motion::fade;
 use super::parts::{
-    HubExt, ask_for_folders, button, confirm, dispatches, follow_width, one_line, picks, quiet,
-    small_button, spawn_then, tinted,
+    HubExt, ask_for_folders, button, confirm, dispatches, one_line, picks, quiet, small_button,
+    spawn_then, tinted,
 };
 use super::preferences::look::LookSettings;
 use super::preferences::wanted;
@@ -151,7 +153,7 @@ impl Found {
 pub struct Customise {
     hub: Entity<Hub>,
     section: Section,
-    wide: Rc<Cell<bool>>,
+    room: Rc<Cell<Room>>,
     look: Entity<LookSettings>,
     landing: Option<(ElementId, bool)>,
     open: HashSet<String>,
@@ -243,7 +245,7 @@ impl Customise {
             look: cx.new(|cx| LookSettings::new(hub.clone(), window, cx)),
             hub,
             section: Section::Look,
-            wide: Rc::new(Cell::new(true)),
+            room: Rc::new(Cell::new(Room::of(window.viewport_size().width))),
             landing: None,
             open: HashSet::new(),
             found: None,
@@ -390,7 +392,7 @@ impl Customise {
         )
     }
 
-    fn feature(&self, feature: &'static Feature, cx: &mut Context<Self>) -> Div {
+    fn feature(&self, feature: &'static Feature, cx: &mut Context<Self>) -> Card {
         let ink = ink(cx);
         let on = self.hub.read(cx).settings.custom.on(feature.id);
         let state = self.standing(feature, cx);
@@ -407,6 +409,7 @@ impl Customise {
                     .update(cx, |hub, cx| hub.switch_feature(feature.id, on, cx));
             }));
         line(
+            self.room.get().columns,
             Line {
                 id: format!("feature {}", feature.id).into(),
                 icon: feature.icon,
@@ -444,8 +447,8 @@ impl Customise {
         cx.notify();
     }
 
-    fn rows(&self, wanted: fn(&Feature) -> bool, cx: &mut Context<Self>) -> Vec<Div> {
-        FEATURES
+    fn rows(&self, wanted: fn(&Feature) -> bool, cx: &mut Context<Self>) -> Div {
+        let rows = FEATURES
             .iter()
             .filter(|feature| {
                 wanted(feature)
@@ -453,7 +456,8 @@ impl Customise {
                         || !matches!(feature.check, Check::Slate | Check::Duet))
             })
             .map(|feature| self.feature(feature, cx))
-            .collect()
+            .collect::<Vec<_>>();
+        cards(self.room.get().columns, rows, cx)
     }
 
     fn on_discord(&self, cx: &mut Context<Self>) -> Div {
@@ -573,11 +577,11 @@ impl Customise {
                 "Turning off a feature immediately removes its controls, shortcuts and commands and stops its background tasks.",
                 cx,
             )
-            .children(self.rows(
+            .child(self.rows(
                 |feature| !feature.is_mod && !matches!(feature.check, Check::Agent(_)),
                 cx,
             )),
-            settings_section("Agents", cx).children(self.rows(|feature| matches!(feature.check, Check::Agent(_)), cx)),
+            settings_section("Agents", cx).child(self.rows(|feature| matches!(feature.check, Check::Agent(_)), cx)),
         ]
     }
 
@@ -765,12 +769,14 @@ impl Customise {
                     })
             })
             .collect::<Vec<_>>();
+        let stands = [[0, 0], [0, 1], [1, 2], [1, 2], [1, 2]];
+        let places = stands.into_iter().zip(places);
         titled(
             "Side bar",
             "Drag icons to rearrange or right-click to hide. Settings stays visible and opens here if Customise is hidden.",
             cx,
         )
-            .child(v_flex().gap_3().children(places))
+            .child(stacked(self.room.get().columns, px(12.), places))
             .child(
                 h_flex().pt_3().child(
                     button("reset-layout", "Reset the layout")
@@ -934,7 +940,7 @@ impl Customise {
                 let clash = clash(&action, &label, &keys);
                 let altered = changed.contains_key(action.as_ref());
                 let (change, reset) = (action.clone(), action.clone());
-                v_flex()
+                let row = v_flex()
                     .py_1()
                     .border_b_1()
                     .border_color(ink.outline)
@@ -981,25 +987,33 @@ impl Customise {
                                     })),
                             ),
                     )
-                    .children(clash.map(|clash| tinted(12., ink.warning, clash)))
+                    .children(clash.map(|clash| tinted(12., ink.warning, clash)));
+                Card {
+                    name: label,
+                    row,
+                    opened: None,
+                }
             });
         let lines = lines.collect::<Vec<_>>();
+        let columns = self.room.get().columns;
         titled(
             "Shortcuts",
             "Terminals handle Ctrl+letter shortcuts. Add Shift or Alt to use a Lattice shortcut in a terminal.",
             cx,
         )
-            .child(
-                Input::new(&self.find)
-                    .mb_2()
-                    .cleanable(true)
-                    .prefix(icon(IconName::Search, 14.).text_color(ink.muted)),
-            )
+            .child(tracks(
+                columns,
+                [div().pb_2().child(
+                    Input::new(&self.find)
+                        .cleanable(true)
+                        .prefix(icon(IconName::Search, 14.).text_color(ink.muted)),
+                )],
+            ))
             .map(|this| {
                 if lines.is_empty() {
                     this.child(note("No matches. Search by command name or shortcut.", cx))
                 } else {
-                    this.child(v_flex().children(lines))
+                    this.child(cards(columns, lines, cx))
                 }
             })
             .child(
@@ -1183,7 +1197,7 @@ impl Customise {
             )
     }
 
-    fn one_mod(&self, at: usize, found: &Mod, cx: &mut Context<Self>) -> Div {
+    fn one_mod(&self, at: usize, found: &Mod, cx: &mut Context<Self>) -> Card {
         let ink = ink(cx);
         let consents = &self.hub.read(cx).settings.custom.mods;
         let on = found.active(consents).is_some();
@@ -1280,13 +1294,14 @@ impl Customise {
                 .map(IntoElement::into_any_element)
                 .collect(),
         };
-        line(shown, cx)
+        line(self.room.get().columns, shown, cx)
     }
 
     fn mods(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let found = self.hub.read(cx).mods.clone();
         let folder = self.hub.read(cx).mods_folder();
-        let mut added = self.added.update(cx, |added, cx| added.lines(cx));
+        let columns = self.room.get().columns;
+        let mut added = self.added.update(cx, |added, cx| added.lines(columns, cx));
         added.extend(
             found
                 .iter()
@@ -1345,10 +1360,10 @@ impl Customise {
                 "Review what a mod may do before turning it on.",
                 cx,
             )
-            .children(added)
+            .child(cards(columns, added, cx))
         });
         let built_in =
-            settings_section("Built in", cx).children(self.rows(|feature| feature.is_mod, cx));
+            settings_section("Built in", cx).child(self.rows(|feature| feature.is_mod, cx));
         let more = is_shared.then(|| {
             titled(
                 "Add a mod",
@@ -1357,12 +1372,9 @@ impl Customise {
             )
             .child(self.added.update(cx, |added, cx| added.more(cx)))
         });
-        added
-            .into_iter()
-            .chain([built_in])
-            .chain(more)
-            .chain([own])
-            .collect()
+        let more = more.map(|more| ([0, 0], more));
+        let adding = sections(columns, more.into_iter().chain([([1, 1], own)]));
+        added.into_iter().chain([built_in, adding]).collect()
     }
 
     fn chosen_agent(&self, cx: &App) -> Option<Agent> {
@@ -1603,31 +1615,33 @@ impl Customise {
                             ),
                     )
                     .when(!self.ready, |this| this.child(note("No newer build yet", cx).pt_2()));
-        vec![request, version]
+        vec![sections(
+            self.room.get().columns,
+            [([0, 0], request), ([1, 1], version)],
+        )]
     }
 
     fn save(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let ink = ink(cx);
-        vec![
-            settings_section("Export and import", cx)
-                .child(
-                    setting("Export")
-                        .about("Save your look, features, side bar, shortcuts and mods to a file")
-                        .child(
-                            button("export", "Export")
-                                .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
-                        ),
-                )
-                .child(
-                    setting("Import")
-                        .about("Replace them with the ones from a file")
-                        .child(button("import", "Import").on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.import(window, cx);
-                            },
-                        ))),
-                ),
-            settings_section("Reset", cx)
+        let kept = settings_section("Export and import", cx)
+            .child(
+                setting("Export")
+                    .about("Save your look, features, side bar, shortcuts and mods to a file")
+                    .child(
+                        button("export", "Export")
+                            .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+                    ),
+            )
+            .child(
+                setting("Import")
+                    .about("Replace them with the ones from a file")
+                    .child(button("import", "Import").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.import(window, cx);
+                        },
+                    ))),
+            );
+        let reset = settings_section("Reset", cx)
                 .child(
                     setting("Restore defaults")
                         .about("Your look and the mod folders stay as they are")
@@ -1641,8 +1655,9 @@ impl Customise {
                     note("To start without customisations, hold Shift while opening Lattice or start it with --plain.", cx)
                         .text_color(ink.faint)
                         .pt_2(),
-                ),
-        ]
+                );
+        let columns = self.room.get().columns;
+        vec![sections(columns, [([0, 0], kept), ([1, 1], reset)])]
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
@@ -1779,6 +1794,8 @@ impl Render for Customise {
             self.added.update(cx, |added, cx| added.prepare(window, cx));
         }
         wanted::show_everything(cx);
+        let room = self.room.get();
+        self.look.update(cx, |look, _| look.columns = room.columns);
         let body = match self.section {
             Section::Look => vec![div().child(self.look.clone())],
             Section::SideBar => vec![self.side_bar(cx)],
@@ -1788,13 +1805,12 @@ impl Render for Customise {
             Section::Ask => self.ask(cx),
             Section::Save => self.save(cx),
         };
-        let is_wide = self.wide.get();
         let this = cx.weak_entity();
         let list = page_list(
             "Customise",
             &Section::ALL,
             Some(self.section),
-            is_wide,
+            room,
             window,
             cx,
             move |section, _, cx| {
@@ -1815,25 +1831,18 @@ impl Render for Customise {
             .into_iter()
             .chain(body)
             .map(IntoElement::into_any_element);
-        follow_width(h_flex(), px(PAGES_FIT), &self.wide, cx)
-            .size_full()
-            .items_start()
-            .child(list)
-            .child(
-                div()
-                    .id(("customise", at))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(fade(
-                        ("part-in", at),
-                        div()
-                            .px(if is_wide { px(32.) } else { px(16.) })
-                            .py_6()
-                            .child(sections(parts.collect())),
-                    )),
-            )
+        Room::follow(&self.room, cx).child(list).child(
+            div()
+                .id(("customise", at))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_y_scroll()
+                .child(fade(
+                    ("part-in", at),
+                    div().px(room.around()).py_6().child(page(parts)),
+                )),
+        )
     }
 }
 

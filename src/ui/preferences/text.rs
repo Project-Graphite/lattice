@@ -68,13 +68,13 @@ fn paper(text: Div, cx: &App) -> Div {
 }
 
 impl Preferences {
-    pub(super) fn text(&self, cx: &mut Context<Self>) -> Vec<Div> {
+    pub(super) fn text(&self, cx: &mut Context<Self>) -> Vec<([usize; 2], Div)> {
         let settings = self.hub.read(cx).settings.clone();
         let size = settings.editor.text_size.to_string();
         vec![
-            self.terminal_text(&settings, cx),
-            self.conversation_text(&settings, cx),
-            self.code(size, cx),
+            ([0, 0], self.terminal_text(&settings, cx)),
+            ([1, 1], self.conversation_text(&settings, cx)),
+            ([1, 2], self.code(size, cx)),
         ]
     }
 
