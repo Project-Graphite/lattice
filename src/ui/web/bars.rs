@@ -47,18 +47,6 @@ fn zoom_row(tab: &Entity<WebTab>, cx: &App) -> Div {
 }
 
 impl WebTab {
-    pub(super) fn reload_or_stop(&mut self, cx: &mut Context<Self>) {
-        let loading = std::mem::replace(&mut self.loading, false);
-        self.with_view(cx, |view| {
-            if loading {
-                engine::stop(view.raw())
-            } else {
-                view.raw().reload().map_err(|error| error.to_string())
-            }
-        });
-        cx.notify();
-    }
-
     pub(super) fn open_in_strip(&self, cx: &mut Context<Self>) -> Div {
         let found = targets(&self.browsing.read(cx).browsers);
         let url = self.url.clone();

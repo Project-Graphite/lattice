@@ -16,6 +16,9 @@ const FILL: Duration = Duration::from_millis(700);
 const CALL: Duration = Duration::from_millis(3_000);
 const GLOWS: Duration = Duration::from_millis(2_400);
 const ROUND: Duration = Duration::from_millis(1_120);
+pub const TURN: Duration = Duration::from_millis(600);
+const PASSES: Duration = Duration::from_millis(1_400);
+const PASSER: f32 = 0.3;
 const RISES: f32 = 10.;
 const RING: [(u8, u8); 8] = [
     (0, 0),
@@ -476,6 +479,67 @@ impl Render for Turning {
     }
 }
 
+pub fn turning(until: Instant) -> impl IntoElement {
+    Loading::Arrow(until)
+}
+
+pub fn passing() -> impl IntoElement {
+    Loading::Line
+}
+
+#[derive(Clone, Copy, IntoElement, PartialEq)]
+enum Loading {
+    Arrow(Instant),
+    Line,
+}
+
+impl RenderOnce for Loading {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        window.with_global_id("loading".into(), |id, window| {
+            window.with_element_state(id, |known: Option<(Self, Entity<Shown>)>, _| {
+                let (loading, shown) = known
+                    .filter(|(loading, _)| *loading == self)
+                    .unwrap_or_else(|| (self, cx.new(|_| Shown(self))));
+                (shown.clone(), (loading, shown))
+            })
+        })
+    }
+}
+
+struct Shown(Loading);
+
+impl Render for Shown {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let until = match self.0 {
+            Loading::Arrow(until) => until,
+            Loading::Line => return line(cx).into_any_element(),
+        };
+        let left = until.saturating_duration_since(cx.background_executor().now());
+        let arrow = icon(IconName::RotateCw, 12.);
+        if left.is_zero() || cx.reduce_motion() {
+            return arrow.into_any_element();
+        }
+        window.request_animation_frame();
+        let turn = 1. - (left.as_secs_f32() / TURN.as_secs_f32()).fract();
+        arrow
+            .transform(Transformation::rotate(radians(TAU * ease_in_out(turn))))
+            .into_any_element()
+    }
+}
+
+fn line(cx: &App) -> Div {
+    let light = div().h_full().bg(ink(cx).mark);
+    let line = div().relative().size_full().overflow_hidden();
+    if cx.reduce_motion() {
+        return line.child(light);
+    }
+    line.child(light.absolute().w(relative(PASSER)).with_animation(
+        "passing",
+        Animation::new(PASSES).repeat().with_easing(ease_in_out),
+        |light, passed| light.left(relative(passed * (1. + PASSER) - PASSER)),
+    ))
+}
+
 fn strength(mark: WorkingMark, turn: f32, x: u8, y: u8) -> f32 {
     let wave = |phase: f32| 0.5 - 0.5 * (TAU * phase).cos();
     let lit = match mark {
@@ -553,6 +617,35 @@ mod tests {
         }
         let built = cx.update(|window, _| window.layout_stats().views_built);
         assert!(built >= RING.len() as u64, "{built}");
+    }
+
+    struct Loads(usize, Instant);
+
+    impl Render for Loads {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0 += 1;
+            div()
+                .child(div().id("arrow").child(turning(self.1)))
+                .child(div().id("line").child(passing()))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_page_that_loads_moves_without_drawing_what_is_around_it_again(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(Default::default(), cx);
+        });
+        let until = cx.executor().now() + TURN;
+        let (loads, cx) = cx.add_window_view(|_, _| Loads(0, until));
+        cx.run_until_parked();
+        let drawn = loads.read_with(cx, |loads, _| loads.0);
+        for _ in 0..4 {
+            cx.executor().advance_clock(TURN / 5);
+            assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 2);
+            cx.run_until_parked();
+        }
+        assert_eq!(loads.read_with(cx, |loads, _| loads.0), drawn);
     }
 
     struct Rows(Arrivals);

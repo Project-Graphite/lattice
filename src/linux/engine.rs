@@ -1,11 +1,12 @@
 use crate::extensions::Kept;
 use crate::mailbox::Mailbox;
+use gtk::prelude::ObjectExt;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::io;
 use std::sync::Arc;
 use std::time::Instant;
-use wry::{Theme, WebView, WebViewBuilder};
+use wry::{Theme, WebView, WebViewBuilder, WebViewExtUnix};
 
 pub const OFFICE: &str = "office://localhost/";
 pub const TAKES_PICTURES: bool = false;
@@ -120,6 +121,19 @@ pub fn wake(_: &WebView, _: bool) -> Result<(), String> {
 pub fn stop(view: &WebView) -> Result<(), String> {
     view.evaluate_script("window.stop()")
         .map_err(|error| error.to_string())
+}
+
+pub fn on_load(view: &WebView, loads: impl Fn(bool) + 'static) -> Result<(), String> {
+    view.webview()
+        .connect_local("load-changed", false, move |values| {
+            match values[1].transform::<i32>().ok()?.get::<i32>().ok()? {
+                0 => loads(true),
+                3 => loads(false),
+                _ => {}
+            }
+            None
+        });
+    Ok(())
 }
 
 pub fn open_tools(view: &WebView) -> Result<(), String> {

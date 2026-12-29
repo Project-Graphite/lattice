@@ -3,6 +3,7 @@ mod bars;
 mod extensions;
 mod finding;
 mod input;
+mod loading;
 mod pages;
 mod tools;
 
@@ -92,6 +93,7 @@ pub struct Driven {
 
 enum Said {
     Title(String),
+    Loading(bool),
     Started(String),
     Finished(String),
     Window(String),
@@ -138,7 +140,7 @@ pub struct WebTab {
     pub private: bool,
     pub driven: Option<Driven>,
     title: Option<String>,
-    loading: bool,
+    load: Option<loading::Load>,
     problem: Option<String>,
     zoom: f64,
     shown: bool,
@@ -236,7 +238,7 @@ impl WebTab {
             private,
             driven: None,
             title: None,
-            loading: false,
+            load: None,
             problem: None,
             zoom: 1.,
             shown: false,
@@ -271,16 +273,16 @@ impl WebTab {
     fn hear(&mut self, message: Said, window: &mut Window, cx: &mut Context<Self>) {
         match message {
             Said::Title(title) => self.title = Some(title),
+            Said::Loading(true) => return self.begin_load(cx),
+            Said::Loading(false) => return self.end_load(cx),
             Said::Started(url) => {
                 self.browsed |= self.loaded && url != self.url;
-                self.loading = true;
                 let background = unpainted(cx);
                 self.with_view(cx, |view| view.raw().set_background_color(background));
                 self.arrive(url, window, cx);
             }
             Said::Finished(url) => {
                 self.loaded = true;
-                self.loading = false;
                 if url != START {
                     self.with_view(cx, |view| view.raw().set_background_color(PAPER));
                 }
@@ -537,8 +539,12 @@ impl WebTab {
                         engine::on_inspect(view.raw(), move |at| menus.send(Said::Inspect(at)))
                     })
                     .unwrap_or_else(|error| eprintln!("Inspect opens a window: {error}"));
+                let loading = self.said.clone();
+                match engine::on_load(view.raw(), move |on| loading.send(Said::Loading(on))) {
+                    Ok(()) => self.begin_load(cx),
+                    Err(error) => eprintln!("Loading does not show: {error}"),
+                }
                 self.view = Some(cx.new(|_| view));
-                self.loading = true;
                 self.extend(cx);
                 if cfg!(unix) {
                     self.restyle(cx);
@@ -591,13 +597,13 @@ fn destination(text: &str) -> String {
 impl Render for WebTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
-        let loading = self.loading;
         v_flex()
             .key_context("WebTab")
             .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
             .size_full()
             .child(
                 h_flex()
+                    .relative()
                     .h(px(38.))
                     .flex_shrink_0()
                     .px_2()
@@ -615,18 +621,7 @@ impl Render for WebTab {
                             cx.listener(|this, _, _, cx| this.with_view(cx, WebView::forward)),
                         ),
                     )
-                    .child(
-                        tool(
-                            "web-reload",
-                            if loading {
-                                IconName::X
-                            } else {
-                                IconName::RotateCw
-                            },
-                            if loading { "Stop" } else { "Reload" },
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.reload_or_stop(cx))),
-                    )
+                    .child(self.reload_button(cx))
                     .child(
                         div()
                             .flex_1()
@@ -692,7 +687,8 @@ impl Render for WebTab {
                             })),
                     )
                     .children(self.extensions_menu(cx))
-                    .child(self.page_menu(cx)),
+                    .child(self.page_menu(cx))
+                    .children(self.loading_line(cx)),
             )
             .when(self.opens_elsewhere, |this| {
                 this.child(self.open_in_strip(cx))
