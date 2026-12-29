@@ -3,12 +3,13 @@ use super::{Said, WebTab};
 use crate::engine;
 use crate::theme::ink;
 use crate::ui::browser_links::pictured;
+use crate::ui::floating::DropdownMenu;
 use crate::ui::parts::{HubExt, one_line};
 use crate::ui::tool;
 use crate::ui::web_state::Addon;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::*;
 
 pub(super) const SHARE: f32 = 0.32;

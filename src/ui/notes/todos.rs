@@ -2,12 +2,13 @@ use super::lists::listed;
 use super::{NotesPanel, View};
 use crate::strata::{Page, Task as Todo, date_in, split_due};
 use crate::theme::{corner, ink};
+use crate::ui::floating::DropdownMenu;
 use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::{Open, empty, row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{Sizable, v_flex};
 use gpui_kit::*;
 

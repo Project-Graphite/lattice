@@ -26,7 +26,7 @@ pub use agent::{Guest, Told, address};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use gpui_webview::WebView;
@@ -151,7 +151,6 @@ pub struct WebTab {
     problem: Option<String>,
     zoom: f64,
     shown: bool,
-    opens_elsewhere: bool,
     suggestions: Option<(Vec<Saved>, Option<usize>)>,
     download: Option<Download>,
     downloads: usize,
@@ -250,7 +249,6 @@ impl WebTab {
             problem: None,
             zoom: 1.,
             shown: false,
-            opens_elsewhere: false,
             suggestions: None,
             download: None,
             downloads: 0,
@@ -724,21 +722,11 @@ impl Render for WebTab {
                                 .on_click(cx.listener(|this, _, _, cx| this.set_zoom(1., cx))),
                         )
                     })
-                    .child(
-                        tool("web-out", IconName::ExternalLink, "Open in another browser")
-                            .selected(self.opens_elsewhere)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.opens_elsewhere = !this.opens_elsewhere;
-                                cx.notify();
-                            })),
-                    )
+                    .child(self.open_in_menu(cx))
                     .children(self.extensions_menu(cx))
                     .child(self.page_menu(cx))
                     .children(self.loading_line(cx)),
             )
-            .when(self.opens_elsewhere, |this| {
-                this.child(self.open_in_strip(cx))
-            })
             .map(|this| {
                 if let Some(problem) = &self.problem {
                     this.child(empty(

@@ -12,7 +12,8 @@ use crate::ui::copies::copy_item;
 use crate::ui::export::copy_menu;
 use crate::ui::groups::add_menu;
 use crate::ui::handover::continue_elsewhere;
-use crate::ui::motion::{fade, glide};
+use crate::ui::motion::{fade, glide, goes};
+use crate::ui::palette::Glyph;
 use crate::ui::parts::{Pressed, cross, entry, grows, menu_item, plural};
 use crate::ui::session::{SessionTab, call_item};
 use crate::ui::standing::drawn_mark;
@@ -123,6 +124,16 @@ impl Strip {
                 _ => column.min(self.first.saturating_sub(1)),
             }
     }
+}
+
+pub(super) struct LastLook {
+    id: u64,
+    pane: u64,
+    place: (usize, f32),
+    wide: f32,
+    glyph: Glyph,
+    title: Option<SharedString>,
+    preview: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1101,6 +1112,54 @@ impl Workspace {
         )
     }
 
+    pub(super) fn last_look(&self, id: u64, pane: u64, window: &Window) -> Option<LastLook> {
+        let known = self.pane(pane);
+        let lane = self.lane(pane, known.drawn, known.has_buttons, window);
+        let mut cells = lane.cells.iter();
+        let at = cells.position(|&cell| cell == Cell::Tab(id))?;
+        let tab = self.entry(id);
+        let is_small = tab.pinned || lane.strip.tab < LABELLED;
+        Some(LastLook {
+            id,
+            pane,
+            place: lane.place(at),
+            wide: lane.strip.wide(at),
+            glyph: tab.face.glyph,
+            title: (!is_small).then(|| tab.face.title.clone()),
+            preview: tab.preview,
+        })
+    }
+
+    fn leaving_tab(&self, pane: u64, cx: &App) -> Option<Div> {
+        let gone = &self.tab_gone.as_ref()?.was;
+        let (row, x) = gone.place;
+        let shown = h_flex()
+            .size_full()
+            .pl_2p5()
+            .pr(px(30.))
+            .gap_2()
+            .when(gone.title.is_none(), |this| this.px_0().justify_center())
+            .when(gone.preview, |this| this.italic())
+            .child(gone.glyph.mark(13., None))
+            .children(
+                gone.title
+                    .clone()
+                    .map(|title| div().flex_1().min_w_0().truncate().child(title)),
+            );
+        (gone.pane == pane).then(|| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(row as f32 * ROW))
+                .w(px(gone.wide))
+                .h(px(ROW))
+                .px(px(2.))
+                .text_size(px(12.5))
+                .text_color(ink(cx).muted)
+                .child(goes(("tab-out", gone.id), -3., shown))
+        })
+    }
+
     fn strip(
         &mut self,
         pane: u64,
@@ -1116,7 +1175,8 @@ impl Workspace {
         let below = pane == BOTTOM;
         let covered = below && !self.tabs_shown_below(cx);
         let moves = self.pane(pane).drawn == width;
-        self.pane_mut(pane).drawn = width;
+        let known = self.pane_mut(pane);
+        (known.drawn, known.has_buttons) = (width, buttons);
         let height = strip.rows as f32 * ROW;
         let known = self.pane(pane);
         let end = known.tabs.len();
@@ -1238,6 +1298,7 @@ impl Workspace {
                         }
                     })
             }))
+            .children(self.leaving_tab(pane, cx))
             .children(tabs)
             .children(labels)
             .child(

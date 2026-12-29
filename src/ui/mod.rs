@@ -28,6 +28,7 @@ mod export;
 mod file_history;
 mod filing;
 pub mod find_box;
+pub mod floating;
 mod gathered;
 mod groups;
 mod handover;

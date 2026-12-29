@@ -71,6 +71,7 @@ use super::drag::{Dragged, Load};
 use super::drives;
 use super::explorer::{Explorer, ExplorerEvent};
 use super::file_history::HistoryTab;
+use super::floating::{GAP, Gone, coming, going, gone};
 use super::groups::{GroupsEvent, GroupsPanel};
 use super::home::Home;
 use super::kinds::{file_icon, folder_icon};
@@ -1047,6 +1048,7 @@ struct Pane {
     groups: Vec<TabGroup<u64>>,
     enters_from: f32,
     drawn: f32,
+    has_buttons: bool,
 }
 
 impl Pane {
@@ -1108,6 +1110,8 @@ pub struct Workspace {
     switching: Option<Switching>,
     trails: BTreeMap<u64, trail::Trail>,
     menu: Option<(Point<Pixels>, Entity<PopupMenu>, Subscription)>,
+    menu_gone: Option<Gone<(Point<Pixels>, Entity<PopupMenu>)>>,
+    tab_gone: Option<Gone<tabs::LastLook>>,
     message: Option<(SharedString, bool)>,
     messages: usize,
     undoable: bool,
@@ -1470,6 +1474,8 @@ impl Workspace {
             switching: None,
             trails: BTreeMap::new(),
             menu: None,
+            menu_gone: None,
+            tab_gone: None,
             message: None,
             messages: 0,
             undoable: false,
@@ -2779,6 +2785,9 @@ impl Workspace {
             view.clone().update(cx, |view, cx| view.close(cx));
         }
         let group = self.pane(pane).group_of(id).cloned();
+        self.tab_gone = self
+            .last_look(id, pane, window)
+            .and_then(|look| gone(look, |this| &mut this.tab_gone, cx));
         let Some(view) = self.retire(id, window, cx) else {
             return false;
         };
@@ -3378,7 +3387,9 @@ impl Workspace {
         window.focus(&menu.focus_handle(cx), cx);
         let subscription =
             cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
-                this.menu = None;
+                if let Some((at, menu, _)) = this.menu.take() {
+                    this.menu_gone = gone((at, menu), |this| &mut this.menu_gone, cx);
+                }
                 this.settle(window, cx);
                 if this.palette.is_none() {
                     this.focus_active(window, cx);
@@ -3386,6 +3397,7 @@ impl Workspace {
                 cx.notify();
             });
         self.menu = Some((at, menu, subscription));
+        self.menu_gone = None;
         self.settle(window, cx);
         cx.notify();
     }
@@ -4138,6 +4150,19 @@ impl Focusable for Workspace {
     }
 }
 
+fn menu_at(at: Point<Pixels>, menu: impl IntoElement) -> Deferred {
+    deferred(
+        anchored()
+            .position(at)
+            .snap_to_window_with_margin(Edges {
+                bottom: px(34.),
+                ..Edges::all(px(8.))
+            })
+            .child(menu),
+    )
+    .with_priority(2)
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
@@ -4210,18 +4235,15 @@ impl Render for Workspace {
             })
             .children(tour_ring)
             .children(tour_card)
-            .children(self.menu.as_ref().map(|(at, menu, _)| {
-                deferred(
-                    anchored()
-                        .position(*at)
-                        .snap_to_window_with_margin(Edges {
-                            bottom: px(34.),
-                            ..Edges::all(px(8.))
-                        })
-                        .child(menu.clone()),
-                )
-                .with_priority(2)
+            .children(self.menu_gone.as_ref().map(|gone| {
+                let (at, menu) = &gone.was;
+                menu_at(*at, going(menu, -GAP))
             }))
+            .children(
+                self.menu
+                    .as_ref()
+                    .map(|(at, menu, _)| menu_at(*at, coming(menu, -GAP))),
+            )
             .children(self.closing.as_ref().map(|(palette, _)| {
                 deferred(leave_over("palette-out", shade().child(palette.clone()))).with_priority(1)
             }))

@@ -496,7 +496,12 @@ impl SessionTab {
             None => return div().into_any_element(),
         };
         let row = row.children(self.what_it_changed(at, window, cx));
-        self.arrived.show(index, row, window, cx).into_any_element()
+        let is_said = matches!(self.said().entries.get(index), Some(Entry::User(_)));
+        match is_said {
+            true => self.arrived.show_sent(index, row, window, cx),
+            false => self.arrived.show(index, row, window, cx),
+        }
+        .into_any_element()
     }
 
     fn wide(&self) -> Div {

@@ -60,8 +60,8 @@ Sessions open in the terminal by default. Under **Settings > Agents**, set **New
 - **Add context.** Type `@` for files, rules, terminals, web pages or earlier conversations. Paste, drop or attach images. Antigravity also accepts audio, video and PDFs up to 20 MB.
 - **Share the open file.** The agent is told which file and lines you are looking at. Click the eye to leave them out.
 - **Add your selection** from a file, conversation or terminal with `Alt+K`.
-- **Set the model, effort and permissions** below the text. The choices come from the agent you have installed.
-- **Use commands.** Type `/` for the agent's commands. `/usage`, `/context` and `/status` open a panel over the box, and commands such as `/mcp` and `/permissions` open that agent under **Settings > Agents**.
+- **Set the model, effort and permissions** in the menus below the text. They open over the conversation. The choices come from the agent you have installed.
+- **Use commands.** Type `/` for the agent's commands. `/usage`, `/context` and `/status` open a panel over the conversation, and commands such as `/mcp` and `/permissions` open that agent under **Settings > Agents**.
 - **Queue messages.** A message sent while the agent works waits for the turn to end. `Ctrl+Enter` or **Send now** sends it right away. Claude Code then stops what it is writing and reads the message, and a command or helper that is running goes on in the background. This needs Claude Code 2.1.275 or later: an older one still queues the message, and Lattice says so. Codex and Antigravity take the message into the running turn. Drag waiting messages to reorder them, or edit them with the pencil.
 - **Stop at any time.** `Esc` stops the turn and puts waiting messages back in the box.
 - **Accept suggestions.** When Claude Code suggests your next message, `Tab` accepts it.

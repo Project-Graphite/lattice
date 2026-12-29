@@ -20,6 +20,7 @@ pub const TURN: Duration = Duration::from_millis(600);
 const PASSES: Duration = Duration::from_millis(1_400);
 const PASSER: f32 = 0.3;
 const RISES: f32 = 10.;
+const LIFTS: f32 = 28.;
 const RING: [(u8, u8); 8] = [
     (0, 0),
     (1, 0),
@@ -190,6 +191,10 @@ fn risen<E: Styled>(element: E, shown: f32) -> E {
     lowered(element.relative(), shown)
 }
 
+fn sent<E: Styled>(element: E, shown: f32) -> E {
+    moved(element, LIFTS, shown)
+}
+
 pub fn rise<E: IntoElement + Styled + 'static>(
     id: impl Into<ElementId>,
     order: usize,
@@ -212,6 +217,32 @@ pub fn leave_over<E: IntoElement + Styled + 'static>(
 ) -> AnimationElement<E> {
     element.with_animation(id, Animation::new(leaving()), |element, gone| {
         lowered(element, 1. - gone)
+    })
+}
+
+fn moved<E: Styled>(element: E, from: f32, shown: f32) -> E {
+    element
+        .relative()
+        .top(px(from * PACE.get().travel * (1. - shown)))
+        .opacity(shown)
+}
+
+pub fn comes<E: IntoElement + Styled + 'static>(
+    id: impl Into<ElementId>,
+    from: f32,
+    element: E,
+) -> AnimationElement<E> {
+    let comes = Animation::new(PACE.get().fast).with_easing(settle);
+    element.with_animation(id, comes, move |element, shown| moved(element, from, shown))
+}
+
+pub fn goes<E: IntoElement + Styled + 'static>(
+    id: impl Into<ElementId>,
+    to: f32,
+    element: E,
+) -> AnimationElement<E> {
+    element.with_animation(id, Animation::new(leaving()), move |element, gone| {
+        moved(element, to, 1. - gone)
     })
 }
 
@@ -247,14 +278,15 @@ pub fn fade<E: IntoElement + Styled + 'static>(
 }
 
 pub fn while_here<E: IntoElement + Styled>(
-    id: &'static str,
+    id: impl Into<ElementId>,
     here: bool,
     element: impl FnOnce() -> E,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<E> {
-    let change = Transition::new(PACE.get().fast).ease(settle);
-    let sample = Presence::new(id, here)
+    let takes = if here { PACE.get().fast } else { leaving() };
+    let change = Transition::new(takes).ease(settle);
+    let sample = Presence::new(id.into(), here)
         .transition(change)
         .sample(window, cx);
     sample
@@ -277,6 +309,10 @@ pub fn arriving<E: Styled>(element: E, since: Instant, window: &Window, cx: &App
         1. => element,
         shown => risen(element, shown),
     }
+}
+
+pub fn changed(since: Instant, window: &Window, cx: &App) -> f32 {
+    shown_since(since, PACE.get().fast, window, cx)
 }
 
 pub fn glow(since: Instant, window: &Window, cx: &App) -> Option<Div> {
@@ -307,6 +343,15 @@ impl Arrivals {
     pub fn show<E: Styled>(&self, place: usize, element: E, window: &Window, cx: &App) -> E {
         match self.0.iter().rev().find(|(known, _)| *known == place) {
             Some((_, since)) => arriving(element, *since, window, cx),
+            None => element,
+        }
+    }
+
+    pub fn show_sent<E: Styled>(&self, place: usize, element: E, window: &Window, cx: &App) -> E {
+        let since = self.0.iter().rev().find(|(known, _)| *known == place);
+        let shown = since.map(|(_, since)| shown_since(*since, PACE.get().slow, window, cx));
+        match shown.filter(|shown| *shown < 1.) {
+            Some(shown) => sent(element, shown),
             None => element,
         }
     }

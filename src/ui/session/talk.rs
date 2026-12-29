@@ -12,7 +12,9 @@ use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::cast::model_name;
 use crate::ui::composer::{Adding, Beside, Composer, ComposerEvent, Situation, place, quoted};
 use crate::ui::context::{self, Fill};
+use crate::ui::floating::GAP;
 use crate::ui::links::on_link;
+use crate::ui::motion::comes;
 use crate::ui::nearby::Nearby;
 use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::resuming::is_ours;
@@ -791,7 +793,7 @@ impl SessionTab {
                             }),
                         ),
                     );
-                div().child(row.id(("waits", number)).when(can_move, |this| {
+                let row = div().child(row.id(("waits", number)).when(can_move, |this| {
                     this.rounded(corner(6.))
                         .cursor_grab()
                         .on_drag(carried, |carried, _, _, cx| cx.new(|_| carried.clone()))
@@ -803,7 +805,8 @@ impl SessionTab {
                                 });
                             }
                         }))
-                }))
+                }));
+                div().child(comes(("waits-in", number), GAP, row))
             })
             .collect::<Vec<_>>();
         let beacon = self.in_beacon(cx).cloned();
@@ -1085,7 +1088,6 @@ impl SessionTab {
                         .pt_3()
                         .pb_2()
                         .gap_1p5()
-                        .children(self.glance(cx))
                         .children(self.above(cx))
                         .child(self.composer.clone())
                         .child(self.status_line(cx)),

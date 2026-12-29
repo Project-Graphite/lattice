@@ -1,3 +1,4 @@
+use super::motion::fade;
 use super::tool;
 use crate::theme::{corner, ink};
 use gpui_kit::assets::IconName;
@@ -376,7 +377,8 @@ impl RenderOnce for FindBox {
                     });
                 }
             })
-            .child(
+            .child(fade(
+                "find-in",
                 v_flex()
                     .when(!is_measured, Styled::invisible)
                     .occlude()
@@ -397,7 +399,7 @@ impl RenderOnce for FindBox {
                     })
                     .child(find)
                     .children(replace),
-            )
+            ))
     }
 }
 
