@@ -39,8 +39,8 @@ use windows_sys::Win32::System::Time::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowTextW, MB_ICONASTERISK, MB_ICONERROR, MB_ICONEXCLAMATION, MB_OK,
-    MessageBoxW,
+    GetForegroundWindow, GetSystemMetrics, GetWindowTextW, MB_ICONASTERISK, MB_ICONERROR,
+    MB_ICONEXCLAMATION, MB_OK, MessageBoxW, SM_SHUTTINGDOWN,
 };
 use windows_sys::w;
 
@@ -419,6 +419,10 @@ pub fn date_in(days: u64) -> (i64, i64, i64) {
     let later = (u64::from(file.dwHighDateTime) << 32 | u64::from(file.dwLowDateTime)) + days * DAY;
     unsafe { FileTimeToSystemTime(&ticks(later), &mut now) };
     date(&now)
+}
+
+pub fn is_ending() -> bool {
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
 pub fn stay_awake(is_needed: bool) {

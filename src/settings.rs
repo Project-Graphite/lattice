@@ -942,6 +942,17 @@ pub struct Named {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct Interrupted {
+    pub worked: Option<bool>,
+    pub times: u8,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub speed: Option<String>,
+    pub mode: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct State {
     pub window: Option<WindowPlace>,
     pub folder: Option<PathBuf>,
@@ -980,6 +991,8 @@ pub struct State {
     pub unread: BTreeSet<String>,
     pub copies: BTreeMap<String, Copied>,
     pub at_work: BTreeSet<String>,
+    pub interrupted: BTreeMap<String, Interrupted>,
+    pub unsent: BTreeMap<String, String>,
     pub hidden_notices: BTreeSet<String>,
     pub mod_texts: Vec<KeptText>,
     pub left_unconnected: BTreeSet<String>,

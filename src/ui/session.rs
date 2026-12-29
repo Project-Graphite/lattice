@@ -48,6 +48,7 @@ use std::time::{Duration, Instant};
 mod answers;
 mod around;
 mod aside;
+mod at_rest;
 mod back;
 mod board;
 mod call;
@@ -70,6 +71,7 @@ mod start;
 mod talk;
 mod work;
 
+pub use at_rest::Holds;
 pub use call::call_item;
 pub use entries::{forget_printed, image_of};
 pub use glance::{standing, with_own};
@@ -562,6 +564,10 @@ impl SessionTab {
         this
     }
 
+    pub fn window(&self) -> AnyWindowHandle {
+        self.window
+    }
+
     pub fn title(&self, cx: &App) -> String {
         let known = self
             .record(cx)
@@ -833,7 +839,7 @@ impl SessionTab {
                     Some(words) => launch::resume_with(session, words, &settings, home),
                     None => launch::resume(session, &settings, home),
                 }?;
-                if self.is_asleep(cx) {
+                if self.is_asleep(cx) || hub.is_coming_back(id) {
                     launch.env.extend(self.as_before());
                 }
                 Ok(launch)
@@ -988,6 +994,7 @@ impl SessionTab {
                 self.disconnect(cx);
                 self.give_back(window, cx);
                 self.show_why_it_ended(window, cx);
+                self.say_whether_it_resumed(cx);
                 self.hub.read(cx).indexer.refresh();
                 let clean = self
                     .terminal

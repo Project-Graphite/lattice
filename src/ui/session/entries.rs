@@ -11,6 +11,7 @@ use crate::system::local_time;
 use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::parts::{HubExt, Pressed, after, chevron, one_line, plural, tip};
 use crate::ui::request_body::{CODE_LINE, small};
+use crate::ui::resuming::is_ours;
 use crate::ui::scripts::lasted;
 use crate::ui::usage::date;
 use crate::ui::viewer::media::linked;
@@ -666,6 +667,15 @@ impl SessionTab {
                     )
                 })
         };
+        let line = |words: String| {
+            h_flex()
+                .gap_3()
+                .text_size(self.small())
+                .text_color(ink.muted)
+                .child(div().flex_1().h(px(1.)).bg(ink.outline))
+                .child(words)
+                .child(div().flex_1().h(px(1.)).bg(ink.outline))
+        };
         match self.said().entries.get(index) {
             Some(Entry::User(text)) => {
                 let is_sending = state == Some(State::Sending);
@@ -673,6 +683,17 @@ impl SessionTab {
                     .relative()
                     .pt_6()
                     .pb_2()
+                    .when(is_ours(text), |this| {
+                        this.child(line("Resumed after restart".to_owned())).child(
+                            div()
+                                .pt_3()
+                                .pb_1()
+                                .px_4()
+                                .text_size(px(12.))
+                                .text_color(ink.muted)
+                                .child("Sent by Lattice after restart"),
+                        )
+                    })
                     .child(
                         div()
                             .px_4()
@@ -798,15 +819,7 @@ impl SessionTab {
                 };
                 self.folded(wide, index, at, shown, window, cx)
             }
-            Some(Entry::Mark(text)) => wide.py_2().child(
-                h_flex()
-                    .gap_3()
-                    .text_size(self.small())
-                    .text_color(ink.muted)
-                    .child(div().flex_1().h(px(1.)).bg(ink.outline))
-                    .child(text.clone())
-                    .child(div().flex_1().h(px(1.)).bg(ink.outline)),
-            ),
+            Some(Entry::Mark(text)) => wide.py_2().child(line(text.clone())),
             Some(Entry::Picture(picture)) => wide.py_1().child(self.shown(picture, cx)),
             Some(Entry::Step(step)) => match &step.findings {
                 Some(findings) => {

@@ -10,14 +10,18 @@ use crate::scopes::{homes, lead};
 use crate::settings::{SavedPane, SavedTab, TabGroup, WindowPlace};
 use crate::ui::changes::What;
 use crate::ui::parts::plural;
+use crate::ui::restarting::looks_again;
 use crate::ui::session::SessionTab;
 use crate::ui::viewer::FileTab;
 use crate::ui::windows::{self, Contents, Screen, next_to};
 use crate::ui::{Open, web};
+use beacon_core::idle_for;
+use gpui_kit::component::{Root, WindowExt};
 use gpui_kit::*;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 pub enum Parcel {
     Saved(SavedTab),
@@ -64,6 +68,12 @@ impl From<SavedSpace> for Packed {
             space,
         }
     }
+}
+
+pub struct ForYou {
+    pub has_unsaved: bool,
+    pub is_in_a_page: bool,
+    pub watched: Vec<Subscription>,
 }
 
 #[derive(Default)]
@@ -797,6 +807,40 @@ impl Workspace {
             }
         }
         risks
+    }
+
+    pub fn waits_for_you(
+        &self,
+        rests: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ForYou {
+        let mut watched = vec![looks_again(&self.notes, &self.hub, cx)];
+        if let Some(root) = window.root::<Root>().flatten() {
+            watched.push(looks_again(&root, &self.hub, cx));
+        }
+        let pages = self.tabs.iter().filter_map(|tab| match &tab.view {
+            View::Web(view) | View::Strata(view) => Some(view),
+            _ => None,
+        });
+        let loading = pages.filter(|page| page.read(cx).is_downloading());
+        let loading = loading.cloned().collect::<Vec<_>>();
+        let has_unsaved =
+            self.notes.read(cx).unsaved(cx) || !loading.is_empty() || window.has_active_dialog(cx);
+        let page = matches!(self.active_view(), Some(View::Web(_) | View::Strata(_)));
+        watched.extend(loading.iter().map(|page| looks_again(page, &self.hub, cx)));
+        ForYou {
+            has_unsaved,
+            is_in_a_page: page && window.is_window_active() && idle_for() < rests,
+            watched,
+        }
+    }
+
+    pub fn sessions(&self) -> impl Iterator<Item = Entity<SessionTab>> + '_ {
+        self.tabs.iter().filter_map(|tab| match &tab.view {
+            View::Session(view) => Some(view.clone()),
+            _ => None,
+        })
     }
 
     fn open_files(&self) -> impl Iterator<Item = Entity<FileTab>> + '_ {

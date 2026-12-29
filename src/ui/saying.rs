@@ -1,5 +1,6 @@
 use super::parts::after;
 use super::remarks::{At, Remark};
+use super::resuming::is_ours;
 use super::session::Notice;
 use super::{Hub, HubEvent, now_ms};
 use crate::agents::{Agent, launch};
@@ -194,6 +195,18 @@ impl Queue {
         self.typed_at = Some(since);
         Some(text)
     }
+}
+
+pub(super) fn written(messages: impl IntoIterator<Item = Message>) -> Vec<String> {
+    let messages = messages.into_iter().flat_map(Message::apart);
+    let messages = messages.filter(|message| message.about.is_none() && !is_ours(&message.text));
+    let texts = messages.flat_map(|message| {
+        let text = message.shown();
+        let pictures = message.pictures.into_iter();
+        let pictures = pictures.map(|path| path.display().to_string());
+        [text].into_iter().chain(pictures)
+    });
+    texts.filter(|text| !text.is_empty()).collect()
 }
 
 pub fn rests(activity: Activity) -> bool {
@@ -537,6 +550,17 @@ impl Hub {
             let waited = cx.background_executor().timer(LOOKS_AGAIN);
             after(waited, cx, |this, (), cx| this.type_held(cx))
         });
+        if self.keep_held() {
+            self.save_state(cx);
+        }
+    }
+
+    pub(super) fn keep_held(&mut self) -> bool {
+        let held = self.held.iter();
+        let held = held.map(|(id, queue)| (id.clone(), written(queue.texts.iter().cloned())));
+        let held = held.filter(|(_, texts)| !texts.is_empty());
+        let unsent = held.map(|(id, texts)| (id, texts.join("\n\n"))).collect();
+        std::mem::replace(&mut self.state.unsent, unsent) != self.state.unsent
     }
 
     pub(super) fn hand_on(&mut self, old: &str, new: &str) {

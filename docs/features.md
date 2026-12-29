@@ -10,6 +10,8 @@
 - **Export.** **Copy or save** gives you the whole conversation as Markdown.
 - **Delete session…** deletes a session and its conversation. Claude Code sessions go to the recycle bin, Codex and Antigravity CLI use their own delete commands, and Antigravity app sessions are removed from Lattice only. Files the session changed stay untouched.
 - **Pick up where you left off.** If the folder is now on another branch, or the session's worktree is gone, the conversation says so and has a button to fix it.
+- **Sessions go on after a restart.** When Lattice restarts, crashes or closes with the PC while an agent works, the session resumes the next time Lattice opens, two at a time, with its account, folder, model and permissions. The agent is told what stopped and checks what is already done before it goes on. A session that waited for you waits again until you press **Resume**. So does a session that was interrupted a third time in a row. If one can't go on, it says why above the message box: sign-in, folder, plan limit or the session itself. Unsent messages come back in the message box.
+- **Terminals come back empty.** Each one opens again in its folder. Lattice never runs your command a second time.
 - **Background sessions.** Run a Claude Code session in the background, in its own worktree if you like. It continues after you close its tab or Lattice.
 - **Close a tab without stopping the agent.** Lattice asks whether an agent at work should stop or continue. The list then says **Runs without a tab**.
 - **Idle sessions sleep.** After an hour, an idle Claude Code session stops its process to free memory. Its tab stays open, and clicking, typing or sending a message wakes it. Sessions with active work or an unsent message stay awake.

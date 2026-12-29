@@ -11,6 +11,9 @@ file** with **Open settings.json**.
 - If the file is invalid on startup, Lattice also moves it to `settings.json.bad` and restores the backup from the last
   update (or defaults if none exists).
 
+Restarting has no setting. You choose between **Restart when idle** and **Restart now** in the
+[update banner](install.md#update).
+
 ## Only in the file
 
 | Setting | Default | What it does |
