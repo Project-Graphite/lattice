@@ -1552,7 +1552,7 @@ fn mark_of(tab: &Tab, cx: &App) -> Option<AnyElement> {
         .map(|(mark, is_new)| drawn_mark(mark, is_new, cx))
 }
 
-fn window_controls() -> TitleBar {
+pub fn window_controls() -> TitleBar {
     TitleBar::new()
         .pl_0()
         .h(px(ROW))

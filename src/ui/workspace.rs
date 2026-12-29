@@ -59,6 +59,7 @@ pub use spaces::{
     AddWorkspaceFolder, ChooseWorkspaceFolder, CloseWorkspace, GoToWorkspace, NewWorkspace,
     NextWorkspace, PreviousWorkspace, RenameWorkspace, ReopenWorkspace,
 };
+pub use tabs::window_controls;
 
 use super::changes::{ChangesTab, What, review};
 use super::companions::{Company, are_out};
@@ -2529,7 +2530,11 @@ impl Workspace {
     }
 
     fn is_covered(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.palette.is_some() || self.menu.is_some() || window.has_active_dialog(cx)
+        let mut shown = self.shown_tabs(cx).into_iter();
+        let has_picture = shown.any(|id| {
+            matches!(self.view(id), Some(View::Session(view)) if view.read(cx).shows_a_picture())
+        });
+        self.palette.is_some() || self.menu.is_some() || has_picture || window.has_active_dialog(cx)
     }
 
     fn watch_agents(&self, window: &Window, cx: &mut Context<Self>) {
