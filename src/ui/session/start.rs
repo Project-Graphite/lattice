@@ -125,13 +125,18 @@ impl SessionTab {
 mod tests {
     use super::*;
     use crate::agents::Agent;
+    use crate::agents::background::{Job, State};
     use crate::direct::{Event, Offer, Offers};
+    use crate::live::{Activity, Live, live_session};
     use crate::terminal::Terminal;
-    use crate::ui::saying::tests::echoing;
+    use crate::ui::linked::tests::ended;
+    use crate::ui::saying::tests::{echoing, live};
     use crate::ui::session::link::tests::Wire;
     use crate::ui::session::sleep::tests::{install_an_agent, show_a_prompt};
     use crate::ui::session::tests::Told;
+    use beacon_core::session::Session;
     use gpui_kit::TestAppContext;
+    use std::fs;
     use std::prelude::v1::test;
 
     fn opened(told: &mut Told, conversation_first: bool) -> Entity<SessionTab> {
@@ -208,6 +213,190 @@ mod tests {
             assert_eq!(tab.read_with(told.cx, |tab, _| tab.reading), other);
         }
         told.end();
+    }
+
+    fn listed(told: &mut Told) -> Vec<String> {
+        told.cx.run_until_parked();
+        told.hub.read_with(told.cx, |hub, _| {
+            let sessions = hub.live.sessions.iter();
+            sessions.map(|session| session.id.clone()).collect()
+        })
+    }
+
+    fn hears(told: &mut Told, sessions: &[&str]) -> Vec<String> {
+        let sessions = sessions.iter().map(|id| live(id, Activity::Idle, 1));
+        let next = Live {
+            sessions: sessions.collect(),
+            ..Live::default()
+        };
+        told.hub
+            .update(told.cx, |hub, cx| hub.hear(next.clone(), cx));
+        listed(told)
+    }
+
+    #[gpui_kit::test]
+    fn a_session_without_a_message_is_the_one_in_its_tab(cx: &mut TestAppContext) {
+        let mut told = Told::new("unnamed", cx);
+        install_an_agent(&mut told);
+        let tab = opened(&mut told, false);
+        let terminal = terminal_of(&mut told, &tab);
+        let sessions = told.hub.read_with(told.cx, |hub, _| {
+            hub.paths.home.join(".claude").join("sessions")
+        });
+        let pid = terminal
+            .read_with(told.cx, |terminal, _| terminal.pid())
+            .unwrap();
+        fs::create_dir_all(&sessions).unwrap();
+        fs::write(
+            sessions.join(format!("{pid}.json")),
+            format!(r#"{{"pid":{pid},"sessionId":"fresh"}}"#),
+        )
+        .unwrap();
+        assert_eq!(hears(&mut told, &["beside", "fresh"]), ["beside"]);
+        assert_eq!(hears(&mut told, &["beside", "fresh"]), ["beside"]);
+        assert_eq!(tab.read_with(told.cx, |tab, _| tab.id.clone()), None);
+
+        terminal.update(told.cx, |terminal, _| terminal.sent = true);
+        hears(&mut told, &["beside", "fresh"]);
+        let named = tab.read_with(told.cx, |tab, _| tab.id.clone());
+        assert_eq!(named.as_deref(), Some("fresh"));
+        assert_eq!(hears(&mut told, &["beside", "fresh"]), ["beside", "fresh"]);
+        end(told, tab, terminal);
+    }
+
+    #[gpui_kit::test]
+    fn a_tab_whose_agent_has_not_started_takes_no_other_session(cx: &mut TestAppContext) {
+        let mut told = Told::new("not-started", cx);
+        install_an_agent(&mut told);
+        let hub = told.hub.clone();
+        let folder = hub.update(told.cx, |hub, _| {
+            hub.settings.trust_folders = true;
+            let home = &hub.paths.home;
+            fs::write(home.join(".claude.json"), r#"{"projects":{}}"#).unwrap();
+            home.join("orchard")
+        });
+        fs::create_dir_all(&folder).unwrap();
+        let tab = told.cx.update(|window, cx| {
+            let folder = folder.clone();
+            cx.new(|cx| SessionTab::start(hub.clone(), Agent::Claude, folder, None, window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        let terminal = tab.read_with(told.cx, |tab, _| tab.terminal.clone().unwrap());
+        terminal.update(told.cx, |terminal, _| {
+            assert_eq!(terminal.pid(), None);
+            terminal.sent = true;
+        });
+        hub.update(told.cx, |hub, cx| {
+            let mut other = live("other", Activity::Working, 1);
+            other.cwd = Some(folder);
+            let next = Live {
+                sessions: vec![other],
+                ..Live::default()
+            };
+            hub.hear(next, cx);
+        });
+        assert_eq!(tab.read_with(told.cx, |tab, _| tab.id.clone()), None);
+        drop(hub);
+        end(told, tab, terminal);
+    }
+
+    #[gpui_kit::test]
+    fn a_tab_that_went_on_in_another_session_is_one_agent(cx: &mut TestAppContext) {
+        let mut told = Told::new("went-on", cx);
+        install_an_agent(&mut told);
+        let hub = told.hub.clone();
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.resume(window, cx)));
+        let terminal = terminal_of(&mut told, &tab);
+        let pid = terminal.read_with(told.cx, |terminal, _| terminal.pid());
+        let mut listed_beside = |now: &str| {
+            hub.update(told.cx, |hub, cx| {
+                let sessions = hub.paths.home.join(".claude").join("sessions");
+                fs::create_dir_all(&sessions).unwrap();
+                fs::write(
+                    sessions.join(format!("{}.json", pid.unwrap())),
+                    format!(r#"{{"pid":{},"sessionId":"{now}"}}"#, pid.unwrap()),
+                )
+                .unwrap();
+                let known = [("before", pid), ("beside", pid.map(|pid| pid + 1))];
+                let known = known.map(|(id, pid)| {
+                    let mut session = Session::new(id, 1);
+                    (session.limited, session.claude_pid) = (true, pid);
+                    live_session(&session, None)
+                });
+                hub.links.insert("gate".to_owned(), ended());
+                let next = Live {
+                    sessions: known.into(),
+                    ..Live::default()
+                };
+                hub.hear(next, cx);
+                let sessions = hub.live.sessions.iter();
+                let mut listed = sessions
+                    .map(|session| session.id.clone())
+                    .collect::<Vec<_>>();
+                listed.sort();
+                listed
+            })
+        };
+        assert_eq!(listed_beside("gate"), ["beside", "gate"]);
+        assert_eq!(listed_beside("before"), ["before", "beside", "gate"]);
+        drop(hub);
+        end(told, tab, terminal);
+    }
+
+    #[gpui_kit::test]
+    fn a_session_heard_of_twice_is_one_agent(cx: &mut TestAppContext) {
+        let mut told = Told::new("heard-twice", cx);
+        assert_eq!(hears(&mut told, &["one", "one", "two"]), ["one", "two"]);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_background_session_that_is_cleared_keeps_its_tab(cx: &mut TestAppContext) {
+        let mut told = Told::new("cleared-job", cx);
+        install_an_agent(&mut told);
+        let hub = told.hub.clone();
+        let now = |session: &str, told: &mut Told| {
+            hub.update(told.cx, |hub, cx| {
+                hub.jobs = vec![Job {
+                    id: "0a1b2c3d".to_owned(),
+                    session_id: session.to_owned(),
+                    name: "Oil the gate".to_owned(),
+                    cwd: hub.paths.home.clone(),
+                    state: State::Working,
+                    detail: None,
+                    running: true,
+                    updated_ms: 1,
+                    written_ms: 0,
+                    transcript: None,
+                    account: None,
+                }];
+                cx.notify();
+            });
+            told.cx.run_until_parked();
+        };
+        now("before", &mut told);
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "before".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.resume(window, cx)));
+        let terminal = terminal_of(&mut told, &tab);
+        now("after", &mut told);
+        tab.read_with(told.cx, |tab, cx| {
+            assert_eq!(tab.id.as_deref(), Some("after"));
+            assert_eq!(tab.title(cx), "Oil the gate");
+        });
+        assert!(hub.read_with(told.cx, |hub, cx| hub.runs_here("after", cx)));
+        drop(hub);
+        end(told, tab, terminal);
     }
 
     #[gpui_kit::test]
