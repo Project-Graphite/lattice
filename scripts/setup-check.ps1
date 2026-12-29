@@ -53,6 +53,28 @@ function Wait-Lattice($problem, $before) {
     Start-Sleep 5
 }
 
+function Save-Evidence {
+    $evidence = Join-Path $env:RUNNER_TEMP 'setup-check'
+    New-Item -ItemType Directory -Force $evidence | Out-Null
+    $all = @(Get-CimInstance Win32_Process)
+    $own = @($all | Where-Object Name -Like 'lattice*')
+    $below = @($all | Where-Object { $_.ParentProcessId -in $own.ProcessId -and $_.ProcessId -notin $own.ProcessId })
+    $told = @($own | ForEach-Object { "$($_.ProcessId) under $($_.ParentProcessId): $($_.CommandLine -replace '( --\S+).*', '$1')" }) + @($below | ForEach-Object { "$($_.ProcessId) under $($_.ParentProcessId): $($_.Name)" })
+    Set-Content (Join-Path $evidence 'processes.txt') $told
+    'Processes of Lattice:', $told
+    if (Test-Path $state) {
+        Copy-Item $state $evidence
+        'Its saved state:', (Get-Content $state -Raw)
+    }
+    try {
+        Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+        $screen = [Windows.Forms.SystemInformation]::VirtualScreen
+        $picture = New-Object Drawing.Bitmap $screen.Width, $screen.Height
+        [Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size)
+        $picture.Save((Join-Path $evidence 'screen.png'))
+    } catch { "No picture of the screen: $_" }
+}
+
 try {
     foreach ($place in (Get-MpPreference).ExclusionPath) { Remove-MpPreference -ExclusionPath $place }
     Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false -DisableBlockAtFirstSeen $false -MAPSReporting Advanced
@@ -67,7 +89,7 @@ try {
     'Installed'
     New-Item -ItemType Directory -Force $data | Out-Null
     [IO.File]::WriteAllText((Join-Path $data 'settings.json'), '{"check_updates":false}')
-    [IO.File]::WriteAllText($state, '{"panes":{"pane":{"tabs":[{"kind":"shell","cwd":null}]}},"welcomed":true,"toured":true}')
+    [IO.File]::WriteAllText($state, '{"panes":{"pane":{"tabs":[{"kind":"shell","cwd":null}],"active":1}},"welcomed":true,"toured":true}')
     Start-Process $program
     Wait-Lattice 'Lattice did not open'
     Wait-Until 'The keeper does not hold the shell' { (Get-SessionCount) -eq 1 }
@@ -96,6 +118,9 @@ try {
     Wait-Until "$folder is still there" { -not (Test-Path $folder) } 30
     if (Test-Path $entry) { throw 'The registry entry of Lattice is still there.' }
     'Uninstalled, and nothing of it stayed'
+} catch {
+    Save-Evidence
+    throw
 } finally {
     try { $found = @(Get-MpThreatDetection | Where-Object InitialDetectionTime -GE $began) } catch { "Defender's findings could not be read. $_" }
     "Defender found since the start: $($found.Count)"
