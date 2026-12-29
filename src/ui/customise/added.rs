@@ -65,8 +65,12 @@ pub fn line(columns: usize, shown: Line, cx: &App) -> Card {
                     h_flex()
                         .gap_2()
                         .child(div().min_w_0().truncate().child(shown.name.clone()))
-                        .children(shown.state.map(|(is_well, state)| {
-                            chip(state, cx).when(is_well, |chip| chip.text_color(ink.positive))
+                        .children(shown.state.map(|state| match state {
+                            (true, state) => chip(state, cx).text_color(ink.positive),
+                            (false, "Not signed in") => {
+                                chip("Not signed in", cx).text_color(ink.warning)
+                            }
+                            (false, state) => chip(state, cx),
                         })),
                 )
                 .when(!shown.about.is_empty(), |this| {

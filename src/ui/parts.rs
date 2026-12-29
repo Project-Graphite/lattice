@@ -241,6 +241,21 @@ pub fn small_button(id: impl Into<ElementId>, label: impl Into<SharedString>) ->
     Button::new(id).xsmall().label(label)
 }
 
+pub fn link(id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
+    let ink = ink(cx);
+    div()
+        .id(id)
+        .pressable(label, ink)
+        .px_2()
+        .rounded(corner(4.))
+        .cursor_pointer()
+        .underline()
+        .text_size(px(13.))
+        .text_color(ink.muted)
+        .hover(|style| style.text_color(ink.text))
+        .child(label)
+}
+
 pub fn choice_button(id: &'static str, on: bool, cx: &App) -> Stateful<Div> {
     let ink = ink(cx);
     h_flex()

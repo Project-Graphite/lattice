@@ -13,7 +13,7 @@ use super::controls::{
 use super::kinds::folder_icon;
 use super::motion::fade;
 use super::notes::NotesPanel;
-use super::parts::{HubExt, ask_for_folders, button, quiet};
+use super::parts::{HubExt, ask_for_folders, button, link, quiet};
 use super::setup::SetupPage;
 use super::viewer::sample::Sample;
 use super::{
@@ -31,7 +31,7 @@ use crate::theme::{corner, ink, mono};
 use crate::ui::scroll::Scrolls;
 use beacon_core::Request;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{ButtonVariants, Toggle};
+use gpui_kit::component::button::Toggle;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -630,12 +630,12 @@ impl Preferences {
                 h_flex()
                     .gap_2()
                     .child(
-                        button("settings-guide", "Settings reference")
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        link("settings-guide", "Settings reference", cx).on_click(cx.listener(
+                            |this, _, _, cx| {
                                 let guide = format!("{REPOSITORY}/blob/main/docs/settings.md");
                                 this.hub.open(Open::Web(guide), cx);
-                            })),
+                            },
+                        )),
                     )
                     .child(
                         button("settings-file", "Open settings.json").on_click(cx.listener(

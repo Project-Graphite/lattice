@@ -6,8 +6,8 @@ use super::controls::{
 use super::customised::{Item, ModPart, mod_icon};
 use super::motion::fade;
 use super::parts::{
-    HubExt, ask_for_folders, button, confirm, dispatches, one_line, picks, quiet, small_button,
-    spawn_then, tinted,
+    HubExt, ask_for_folders, button, confirm, dispatches, link, one_line, picks, quiet,
+    small_button, spawn_then, tinted,
 };
 use super::preferences::look::LookSettings;
 use super::preferences::wanted;
@@ -183,7 +183,7 @@ fn connection(watched: Option<bool>, runs: bool, is_installed: bool) -> (bool, &
     match watched {
         Some(true) => (true, "Connected"),
         None => (false, "Start failed"),
-        Some(false) if runs => (false, "Open"),
+        Some(false) if runs => (false, "Nothing shown"),
         Some(false) if is_installed => (false, "Not open"),
         Some(false) => (false, "Not installed"),
     }
@@ -381,7 +381,7 @@ impl Customise {
     fn standing(&self, feature: &Feature, cx: &App) -> Option<(bool, &'static str)> {
         let hub = self.hub.read(cx);
         if feature.is_mod && !hub.settings.custom.on(feature.id) {
-            return Some((false, "Off"));
+            return None;
         }
         let found = self.found.as_ref()?;
         let answer =
@@ -439,7 +439,7 @@ impl Customise {
         let is_discord = feature.check == Check::Discord && on;
         let is_open = self.open.contains(feature.id);
         let needs = (!is_met).then(|| {
-            let needs = if state == Some((false, "Open")) {
+            let needs = if state == Some((false, "Nothing shown")) {
                 feature.once_open.to_owned()
             } else {
                 format!("Needs: {}", feature.needs)
@@ -1362,11 +1362,9 @@ impl Customise {
             .iter()
             .filter(|(id, ..)| !found.iter().any(|known| known.id == *id))
             .map(|&(id, name, manifest)| {
-                button(id, name)
-                    .ghost()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.add_mod(id.to_owned(), manifest.to_owned(), false, cx);
-                    }))
+                link(id, name, cx).on_click(cx.listener(move |this, _, _, cx| {
+                    this.add_mod(id.to_owned(), manifest.to_owned(), false, cx);
+                }))
             })
             .collect::<Vec<_>>();
         let own = titled(
@@ -1382,8 +1380,7 @@ impl Customise {
                 .child(add("new-command", "Add a command", Adding::Command, cx))
                 .child(add("new-place", "Add a folder or file", Adding::Place, cx))
                 .child(
-                    button("open-mods", "Open the mods folder")
-                        .ghost()
+                    link("open-mods", "Open the mods folder", cx)
                         .on_click(move |_, _, cx| cx.open_with_system(&folder)),
                 ),
         )
@@ -1906,8 +1903,8 @@ mod tests {
         for (watched, runs, is_installed, says) in [
             (Some(false), false, false, "Not installed"),
             (Some(false), false, true, "Not open"),
-            (Some(false), true, true, "Open"),
-            (Some(false), true, false, "Open"),
+            (Some(false), true, true, "Nothing shown"),
+            (Some(false), true, false, "Nothing shown"),
             (Some(true), true, true, "Connected"),
             (Some(true), false, false, "Connected"),
             (None, true, true, "Start failed"),

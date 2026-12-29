@@ -37,6 +37,7 @@ use std::time::Duration;
 use std::{fs, io};
 
 const TALLEST: Pixels = px(420.);
+const ALMOST_AT_END: Pixels = px(120.);
 const TALLEST_PICTURE: f32 = 360.;
 const LINES_SHOWN: usize = 24;
 const LINES_RUNNING: usize = 8;
@@ -432,9 +433,10 @@ impl SessionTab {
 
     pub(super) fn way_down(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let ink = ink(cx);
-        let is_away = self.part.is_none()
-            && !self.list.is_following_tail()
-            && self.list.is_scrolled_to_end() != Some(true);
+        let below =
+            self.list.max_offset_for_scrollbar() + self.list.scroll_px_offset_for_scrollbar();
+        let is_away =
+            self.part.is_none() && !self.list.is_following_tail() && below.y > ALMOST_AT_END;
         let show_latest = cx.listener(|this, _, _, cx| this.show_latest(cx));
         let pill = || {
             h_flex()

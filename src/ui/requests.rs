@@ -992,6 +992,8 @@ impl Render for RequestCard {
             .min_h_0()
             .gap_3()
             .p_4()
+            .border_l_2()
+            .border_color(ink.warning)
             .child(
                 v_flex()
                     .min_h_0()
@@ -1196,7 +1198,6 @@ impl RequestCard {
             })
             .child(
                 Button::new("deny")
-                    .ghost()
                     .with_size(self.size())
                     .label(if kind == PermissionKind::Plan {
                         "Keep planning"
@@ -1210,7 +1211,6 @@ impl RequestCard {
             .when(kind == PermissionKind::Tool, |this| {
                 this.child(
                     Button::new("stop")
-                        .ghost()
                         .with_size(self.size())
                         .label("Deny and stop")
                         .disabled(self.sending)

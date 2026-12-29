@@ -15,7 +15,7 @@ is a preference, not a security boundary: any program running under your user ac
 | :--- | :--- |
 | **Not installed** | The app is not in its usual folder and not running. |
 | **Not open** | The app is installed but not running. |
-| **Open** | The app is running but has no `subscribe` request open. Slate opens one while the tablet shows a Lattice widget, Duet while the phone shows your agents. |
+| **Nothing shown** | The app is running but has no `subscribe` request open. Slate opens one while the tablet shows a Lattice widget, Duet while the phone shows your agents. |
 | **Connected** | The app has a `subscribe` request open. |
 
 ## Opening the connection
