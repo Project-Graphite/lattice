@@ -31,6 +31,7 @@ const SAVES: usize = 5;
 type Written = Vec<(PathBuf, SystemTime)>;
 
 static TRUSTED_HOOKS: Mutex<Vec<(OsString, Written)>> = Mutex::new(Vec::new());
+static SAVING: Mutex<()> = Mutex::new(());
 
 struct Root {
     folder: PathBuf,
@@ -304,6 +305,7 @@ fn save(cwd: &Path, config: &Path, home: &Path) -> Result<bool, String> {
         };
     }
     let config = fs::canonicalize(config).map_err(told)?;
+    let _saving = locked(&SAVING);
     let _held = Lock::take(&config).ok_or("Claude Code is writing its file")?;
     let written = fs::read_to_string(&config).map_err(told)?;
     let Some(new) = answered(&written, &folder)? else {

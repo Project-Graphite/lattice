@@ -454,7 +454,11 @@ impl Terminal {
             Told::NotStarted => {
                 let (listener, early) = (kept.listener.clone(), kept.early.take());
                 self.kept = None;
-                self.start_here(listener, early, cx);
+                if !self.stopped {
+                    self.start_here(listener, early, cx);
+                } else if self.exit_code.is_none() {
+                    self.has_ended(1, cx);
+                }
             }
             Told::Gone if kept.has_screen || kept.is_new => {
                 kept.is_lost = true;
@@ -720,6 +724,30 @@ mod tests {
             assert!(!terminal.last_lines(99).contains("too^soon"));
         });
         terminal.update(cx, |terminal, cx| terminal.stop(cx));
+        drop(terminal);
+        home.leave();
+    }
+
+    #[gpui_kit::test]
+    fn a_terminal_that_was_stopped_opens_nothing_without_a_keeper(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let mut home = Home::new("terminal-stopped-early");
+        home.keeper = Keeper::started_by(&home.data, |_| Err(io::ErrorKind::NotFound.into()));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::init(Default::default(), cx);
+        });
+        let terminal = cx.update(|cx| {
+            let settings = Settings::default();
+            let tab = TabNote::default();
+            Terminal::open_kept(&home.keeper, shell(&home), None, tab, None, &settings, cx).unwrap()
+        });
+        terminal.update(cx, |terminal, cx| terminal.stop(cx));
+        home.until("the refusal", |_| {
+            cx.run_until_parked();
+            terminal.read_with(cx, |terminal, _| terminal.kept_id().is_none())
+        });
+        assert_eq!(terminal.read_with(cx, |terminal, _| terminal.pid()), None);
         drop(terminal);
         home.leave();
     }

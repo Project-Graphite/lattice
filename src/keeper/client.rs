@@ -595,9 +595,14 @@ impl Shared {
             return Ok(Lost::Connection);
         }
         if let Some(mut start) = start.take() {
-            if let Some(size) = locked(&self.asks).size {
+            let asks = locked(&self.asks);
+            if asks.queue.iter().any(|(kind, _)| *kind == ask::END) {
+                return Ok(Lost::Start);
+            }
+            if let Some(size) = asks.size {
                 start.size = size;
             }
+            drop(asks);
             let Ok(body) = put(&start) else {
                 return Ok(Lost::Start);
             };

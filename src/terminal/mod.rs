@@ -57,6 +57,7 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -233,6 +234,7 @@ pub struct Terminal {
     folder: Option<PathBuf>,
     tags: tags::Tags,
     problems: Option<(Entity<List>, Subscription)>,
+    early: RefCell<Vec<u8>>,
     _listing: Option<Task<()>>,
     _starting: Option<Task<()>>,
 }
@@ -442,7 +444,8 @@ impl Terminal {
                 saved.await;
                 this.update(cx, |this: &mut Self, cx| {
                     if !this.stopped {
-                        this.start_here(listener, Vec::new(), cx);
+                        let early = this.early.take();
+                        this.start_here(listener, early, cx);
                     }
                 })
                 .ok();
@@ -507,6 +510,7 @@ impl Terminal {
             replay: None,
             tags: tags::Tags::new(&launch),
             problems: None,
+            early: RefCell::default(),
             _listing: None,
             _starting: None,
             launch,
@@ -688,6 +692,8 @@ impl Terminal {
             kept.write(&bytes.into());
         } else if let Some(sender) = &self.sender {
             let _ = sender.send(Msg::Input(bytes.into()));
+        } else {
+            self.early.borrow_mut().extend_from_slice(&bytes.into());
         }
     }
 
@@ -1601,6 +1607,39 @@ pub mod tests {
         wait_for(&terminal, cx, |terminal| {
             terminal.screen_text().contains("42")
         });
+    }
+
+    #[gpui_kit::test]
+    fn what_is_typed_before_the_program_starts_reaches_it(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (args, typed, pasted): (&[&str], _, _) = if cfg!(windows) {
+            (&["/q"], "set /a 40", "+2\r")
+        } else {
+            (&["-c", "echo '>'; exec sh"], "echo $((40", "+2))\r")
+        };
+        let home = std::env::temp_dir().join(format!("lattice-early-{}", std::process::id()));
+        let folder = home.join("orchard");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(home.join(".claude.json"), r#"{"projects":{}}"#).unwrap();
+        let settings = Settings {
+            trust_folders: true,
+            ..Settings::default()
+        };
+        let launch = command(args, None);
+        let answers = Answers::missing(Agent::Claude, &folder, &launch, &settings, &home);
+        assert!(answers.is_some());
+        let terminal = cx
+            .update(|cx| Terminal::open_after(answers, launch, &settings, cx))
+            .unwrap();
+        terminal.update(cx, |terminal, cx| {
+            assert_eq!(terminal.pid(), None);
+            terminal.write(typed.as_bytes());
+            terminal.paste_text(pasted, cx);
+        });
+        wait_for(&terminal, cx, |terminal| {
+            terminal.screen_text().contains("42")
+        });
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[gpui_kit::test]

@@ -265,6 +265,44 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_tab_whose_agent_has_not_started_takes_no_other_session(cx: &mut TestAppContext) {
+        let mut told = Told::new("not-started", cx);
+        install_an_agent(&mut told);
+        let hub = told.hub.clone();
+        let folder = hub.update(told.cx, |hub, _| {
+            hub.settings.trust_folders = true;
+            let home = &hub.paths.home;
+            fs::write(home.join(".claude.json"), r#"{"projects":{}}"#).unwrap();
+            home.join("orchard")
+        });
+        fs::create_dir_all(&folder).unwrap();
+        let tab = told.cx.update(|window, cx| {
+            let folder = folder.clone();
+            cx.new(|cx| SessionTab::start(hub.clone(), Agent::Claude, folder, None, window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        let terminal = tab.read_with(told.cx, |tab, _| tab.terminal.clone().unwrap());
+        terminal.update(told.cx, |terminal, _| {
+            assert_eq!(terminal.pid(), None);
+            terminal.sent = true;
+        });
+        hub.update(told.cx, |hub, cx| {
+            let mut other = live("other", Activity::Working, 1);
+            other.cwd = Some(folder);
+            let next = Live {
+                sessions: vec![other],
+                ..Live::default()
+            };
+            hub.hear(next, cx);
+        });
+        assert_eq!(tab.read_with(told.cx, |tab, _| tab.id.clone()), None);
+        drop(hub);
+        end(told, tab, terminal);
+    }
+
+    #[gpui_kit::test]
     fn a_tab_that_went_on_in_another_session_is_one_agent(cx: &mut TestAppContext) {
         let mut told = Told::new("went-on", cx);
         install_an_agent(&mut told);
