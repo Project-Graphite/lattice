@@ -19,18 +19,21 @@ const AGENTS: [Known; 3] = [
         program: "claude",
         session: "CLAUDE_CODE_SESSION_ID",
         runs: &["-p", "--print"],
+        resumes: &["-c", "--continue", "-r", "--resume"],
     },
     Known {
         agent: Agent::Codex,
         program: "codex",
         session: "CODEX_THREAD_ID",
         runs: &["exec", "e", "review"],
+        resumes: &["resume"],
     },
     Known {
         agent: Agent::Antigravity,
         program: "agy",
         session: "ANTIGRAVITY_CONVERSATION_ID",
         runs: &["-p", "--print", "--prompt"],
+        resumes: &["-c", "--continue", "-r", "--resume", "--conversation"],
     },
 ];
 
@@ -39,6 +42,7 @@ struct Known {
     program: &'static str,
     session: &'static str,
     runs: &'static [&'static str],
+    resumes: &'static [&'static str],
 }
 
 impl Known {
@@ -68,6 +72,12 @@ pub struct Job {
 impl Job {
     fn is(&self, other: &Self) -> bool {
         (self.pid, self.started_ms) == (other.pid, other.started_ms)
+    }
+
+    fn is_resumed(&self) -> bool {
+        let known = AGENTS.iter().find(|known| known.agent == self.agent);
+        let mut words = self.words.iter().filter_map(|word| word.split('=').next());
+        known.is_some_and(|known| words.any(|word| known.resumes.contains(&word)))
     }
 
     fn told(&self) -> impl Iterator<Item = &str> {
@@ -160,11 +170,8 @@ impl Councils {
 
     pub fn started(&self) -> impl Iterator<Item = (&str, &str)> {
         let jobs = self.seated.iter().flat_map(|council| &council.jobs);
-        jobs.filter_map(|job| {
-            let session = job.session.as_deref()?;
-            let is_resumed = job.told().any(|word| word == session);
-            (!is_resumed).then_some((session, job.caller.as_str()))
-        })
+        jobs.filter(|job| !job.is_resumed())
+            .filter_map(|job| Some((job.session.as_deref()?, job.caller.as_str())))
     }
 
     pub fn follow(
@@ -205,15 +212,22 @@ impl Councils {
         !self.gatherings().eq(&before)
     }
 
-    fn seat(&mut self, job: Job, live: &[LiveSession], records: &[SessionRecord]) {
+    fn seat(&mut self, mut job: Job, live: &[LiveSession], records: &[SessionRecord]) {
         let known = live.iter().any(|session| session.id == job.caller)
             || records.iter().any(|record| record.id == job.caller);
-        let seated = self.seated.iter().flat_map(|council| &council.jobs);
-        if seated.chain(&self.strangers).any(|other| other.is(&job)) {
+        let mut seated = self.seated.iter().flat_map(|council| &council.jobs);
+        if seated.any(|other| other.is(&job)) {
             return;
         }
-        if !known {
-            return self.strangers.push(job);
+        let stranger = self.strangers.iter().position(|other| other.is(&job));
+        match stranger {
+            Some(at) if known => {
+                let session = self.strangers.remove(at).session;
+                job.session = job.session.or(session);
+            }
+            None if !known => return self.strangers.push(job),
+            Some(_) => return,
+            None => {}
         }
         let sitting = self.seated.iter_mut().find(|council| {
             !council.gathering.over && council.jobs.iter().all(|other| other.caller == job.caller)
@@ -556,8 +570,28 @@ mod tests {
             let stranger = job(2, Agent::Codex, caller);
             assert!(started(vec![own.clone(), stranger]).is_empty());
         }
-        let mut resumed = own;
-        resumed.words = words("codex exec resume early");
-        assert!(started(vec![resumed]).is_empty());
+        for line in ["codex exec resume early", "codex exec resume --last"] {
+            let mut resumed = own.clone();
+            resumed.words = words(line);
+            assert!(started(vec![resumed]).is_empty(), "{line}");
+        }
+        let mut set = own;
+        set.words = words("codex exec -c model=x");
+        assert_eq!(started(vec![set]), told);
+    }
+
+    #[test]
+    fn a_job_is_seated_once_its_caller_is_known() {
+        let records = [
+            record("one", Agent::Codex, "/orchard", Some(NOW + 300)),
+            lead(),
+        ];
+        let mut councils = Councils::default();
+        let running = || vec![job(1, Agent::Codex, "lead")];
+        councils.follow(running(), &[], &records[..1]);
+        assert_eq!(councils.started().count(), 0);
+        councils.follow(running(), &[], &records);
+        assert!(councils.strangers.is_empty());
+        assert_eq!(councils.started().collect::<Vec<_>>(), [("one", "lead")]);
     }
 }

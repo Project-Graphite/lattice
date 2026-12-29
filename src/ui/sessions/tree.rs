@@ -126,7 +126,7 @@ impl<'a> Tree<'a> {
             let mut above = tree.starters[at];
             while let Some(starter) = above {
                 tree.below[starter].add(activity);
-                tree.leads_to_hit[starter] |= is_hit && looks;
+                tree.leads_to_hit[starter] |= is_hit;
                 above = tree.starters[starter];
             }
         }
@@ -156,7 +156,8 @@ impl<'a> Tree<'a> {
     ) {
         let (id, jobs) = (self.nodes[at].id, &self.jobs[at]);
         let starter = self.starters[at].map(|starter| self.nodes[starter].id.to_owned());
-        let finds = self.looks && jobs.iter().any(|job| self.leads_to_hit[*job]);
+        let finds = (self.looks || !self.nodes[at].is_hit)
+            && jobs.iter().any(|job| self.leads_to_hit[*job]);
         let open = !jobs.is_empty()
             && if finds {
                 !folds.closed.contains(id)
@@ -179,17 +180,21 @@ impl<'a> Tree<'a> {
             let found = jobs.iter().filter(|job| self.leads_to_hit[**job]);
             found.copied().collect()
         } else {
-            let is_busy = |job: &&usize| {
-                let activity = self.nodes[**job].activity;
+            let is_busy = |job: usize| {
+                let activity = self.nodes[job].activity;
                 activity.is_some_and(|now| works(now) || now == Activity::NeedsYou)
             };
-            let most = HANDFUL.max(jobs.iter().filter(is_busy).count());
-            let most = if jobs.len() == most + 1 {
-                most + 1
-            } else {
-                most
+            let busy = jobs.iter().filter(|job| is_busy(**job)).count();
+            let most = HANDFUL.max(busy);
+            let mut others = most - busy + usize::from(jobs.len() == most + 1);
+            let fits = |job: &usize| {
+                is_busy(*job)
+                    || others.checked_sub(1).is_some_and(|left| {
+                        others = left;
+                        true
+                    })
             };
-            jobs.iter().take(most).copied().collect::<Vec<_>>()
+            jobs.iter().copied().filter(fits).collect::<Vec<_>>()
         };
         for job in &shown {
             self.list(*job, depth + 1, folds, lines, kin);
@@ -454,6 +459,24 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_fits_the_agent_brings_its_session_along() {
+        let mut nodes = vec![
+            node(0, "lead", None),
+            node(1, "fits", Some("lead")),
+            node(2, "not", Some("lead")),
+            node(3, "other", None),
+        ];
+        for at in [0, 2, 3] {
+            nodes[at].is_hit = false;
+        }
+        let tree = Tree::grow(nodes, false);
+        assert_eq!(
+            drawn(&tree, &Folds::default()),
+            ["lead", "  fits", "  all 2"]
+        );
+    }
+
+    #[test]
     fn many_jobs_show_the_newest_and_those_at_work_until_all_are_asked_for() {
         let ids = (0..120).map(|at| format!("job {at}")).collect::<Vec<_>>();
         let nodes = |count: usize| {
@@ -483,6 +506,23 @@ mod tests {
         let tree = Tree::grow(busy, false);
         assert_eq!(tree.below[0].told(), "120 jobs, 7 working, 1 needs you");
         assert_eq!(drawn(&tree, &folds(&["lead"], &[])).len(), 10);
+        let mut last = nodes(120);
+        for node in &mut last[1..=5] {
+            node.activity = Some(Activity::Failed);
+        }
+        last[6].activity = Some(Activity::Working);
+        assert_eq!(
+            shown(last, &[]),
+            [
+                "lead",
+                "  job 0",
+                "  job 1",
+                "  job 2",
+                "  job 3",
+                "  job 5",
+                "  all 120"
+            ]
+        );
     }
 
     fn record(id: &str, starter: Option<&str>, minutes_ago: u64) -> SessionRecord {
@@ -658,7 +698,12 @@ mod tests {
             let mut running = live("job", Activity::NeedsYou, 1);
             running.headless = true;
             hub.live.sessions = vec![running];
+            hub.set_archived(&BTreeSet::from(["job".to_owned()]), true, cx);
             cx.notify();
+        });
+        assert_eq!(rows(&mut told, &panel)[..2], ["Now 1", "job"]);
+        hub.update(told.cx, |hub, cx| {
+            hub.set_archived(&BTreeSet::from(["job".to_owned()]), false, cx);
         });
         panel.update(told.cx, |panel, cx| {
             panel.shows = Some(Show::NeedsYou);

@@ -433,7 +433,9 @@ impl SessionsPanel {
             nodes.retain(|node| !node.is_job);
         }
         for node in &mut nodes {
-            if !node.is_job || node.group == 9 || hub.state.pinned.contains(node.id) {
+            let record = records.get(node.id);
+            let is_archived = record.is_some_and(|record| hub.is_archived(record));
+            if !node.is_job || is_archived || hub.state.pinned.contains(node.id) {
                 node.starter = None;
             } else {
                 node.group = 10;
