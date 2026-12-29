@@ -572,7 +572,7 @@ export function register(on) {
     try {
       const ran = await next(e)
       follow(e, ran)
-      const denied = blocked.has(e.tool_use_id) ? undefined : (ran?.text ?? ran?.deny)?.match(DENIED)
+      const denied = blocked.has(e.tool_use_id) ? undefined : (ran?.deny ?? (ran?.isError ? ran.text : undefined))?.match(DENIED)
       if (denied) {
         obeys(true)
         tell({ k: 'blocked', id: e.tool_use_id, why: denied[1] ?? '' }, e.agentId)

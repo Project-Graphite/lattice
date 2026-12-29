@@ -53,16 +53,18 @@ impl WebTab {
         tool("web-out", IconName::ExternalLink, "Open in another browser")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let tab = this.read(cx);
-                let (hub, url) = (tab.hub.clone(), tab.url.clone());
+                let is_web = is_web(&tab.url);
                 let found = targets(&tab.browsing.read(cx).browsers).into_iter();
                 found.fold(menu.label("Open in"), |menu, target| {
-                    let (hub, url, links) = (hub.clone(), url.clone(), target.links.clone());
+                    let (this, links) = (this.clone(), target.links.clone());
                     let name = target.label.clone();
                     menu.item(
                         PopupMenuItem::element(move |_, _| labelled(&target))
                             .accessibility_label(name)
-                            .disabled(!is_web(&url))
+                            .disabled(!is_web)
                             .on_click(move |_, _, cx| {
+                                let tab = this.read(cx);
+                                let (hub, url) = (tab.hub.clone(), tab.url.clone());
                                 hub.update(cx, |hub, cx| hub.open_in(&links, &url, cx));
                             }),
                     )

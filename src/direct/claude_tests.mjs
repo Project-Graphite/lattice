@@ -541,7 +541,7 @@ await until(() => last('left').count === undefined)
 
 const refusal = 'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive] It wipes the shed. If you have other tasks, go on.'
 assert.deepEqual(await fire('tool.call', { tool: 'Bash', tool_use_id: 'd1' }, async () => ({ result: undefined, text: refusal, isError: true })), { result: undefined, text: refusal, isError: true })
-await fire('tool.call', { tool: 'Read', tool_use_id: 'd2' }, async () => ({ result: {}, text: `1\t${refusal}` }))
+await fire('tool.call', { tool: 'Bash', tool_use_id: 'd2' }, async () => ({ result: {}, text: refusal }))
 await until(() => heard.some((said) => said.k === 'through' && said.id === 'd2'))
 assert.deepEqual(heard.filter((said) => said.k === 'blocked'), [{ k: 'blocked', id: 'd1', why: '[Destructive]' }])
 assert.equal(await again('d1', 'Wipe it once more'), 'Claude Code no longer knows this step')
