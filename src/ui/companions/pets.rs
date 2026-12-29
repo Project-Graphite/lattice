@@ -51,7 +51,7 @@ impl Pet {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Manner {
     pub mood: Mood,
     pub gait: Option<f32>,

@@ -1,6 +1,6 @@
 use super::cast::{Act, At, Face, Persona, Pose, mixed};
 use super::motion;
-use super::table::drawn::Painting;
+use super::table::drawn::{Painting, Stirs};
 use super::toss::{Body, Clock, Flight, Held, Ledge, Room, SPRINGS, Strokes, length};
 use crate::files;
 use crate::seats::Mood;
@@ -19,9 +19,7 @@ const REACH: f32 = 38.;
 const HARD: f32 = 260.;
 const NEAR: f32 = 260.;
 const RETURNS: f32 = 0.75;
-const LEAST: Duration = Duration::from_micros(13_000);
 const ASLEEP: u32 = 5;
-const BREATHES: u32 = 3;
 const EASES: f32 = 0.45;
 const WALKS: f32 = 1.3;
 const HANDS_OVER: f32 = 0.9;
@@ -362,6 +360,7 @@ pub struct Play {
     pub figures: BTreeMap<u64, Figure>,
     pub heads: BTreeSet<u64>,
     pub paintings: Vec<Entity<Painting>>,
+    pub above: Option<EntityId>,
     pub left: Vec<Leaving>,
     pub choosing: bool,
     pub side: f32,
@@ -384,8 +383,9 @@ pub struct Play {
     reseated: bool,
     strokes: Strokes<u64>,
     clock: Clock,
-    drawn: Option<Instant>,
-    beat: u32,
+    quick: motion::Beat,
+    beat: motion::Beat,
+    breath: motion::Beat,
     runs: bool,
     luck: u64,
     next_idle: Option<Instant>,
@@ -398,6 +398,7 @@ impl Play {
         *self = Self {
             stage: self.stage.clone(),
             toy: self.toy,
+            above: self.above,
             runs: self.runs,
             ..Self::default()
         };
@@ -409,6 +410,10 @@ impl Play {
         }
     }
 
+    pub fn runs(&self) -> bool {
+        self.runs
+    }
+
     fn wait(&self, window: &Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
@@ -418,28 +423,34 @@ impl Play {
 
     fn frame(&mut self, window: &Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let (was_quick, carried) = (self.is_quick(), self.carries());
-        let least = if was_quick { LEAST } else { motion::GENTLE };
-        if !motion::is_due(self.drawn, least, now) {
+        let travels = self.travels();
+        if travels && !self.quick.falls(motion::refresh(window, cx), now) {
             return self.wait(window, cx);
         }
-        self.drawn = Some(now);
-        let acted = self.reactions.keys().copied().collect::<BTreeSet<_>>();
-        self.runs = !cx.reduce_motion() && self.goes_on(now) && window.is_visible();
-        self.beat = self.beat.wrapping_add(1);
-        let is_quick = was_quick || self.is_quick();
-        if is_quick {
-            cx.notify();
+        let calmly = self.beat.falls_calmly(window, cx, now);
+        if !travels && !calmly {
+            return self.wait(window, cx);
         }
-        let all = is_quick || !self.runs || self.beat.is_multiple_of(BREATHES);
-        let carries = carried || self.carries() || !self.runs;
+        let (floated, was_looking, carried) = (self.floats(), self.is_looking(), self.carries());
+        let mut travelled = self.travellers().collect::<BTreeSet<_>>();
+        let acted = self.reactions.keys().chain(self.turns.keys()).copied();
+        let acted = acted.collect::<BTreeSet<_>>();
+        self.runs = !cx.reduce_motion() && self.goes_on(now) && window.is_visible();
+        if let Some(above) = self.above.filter(|_| floated || self.floats()) {
+            App::notify(cx, above);
+        }
+        travelled.extend(self.travellers());
+        let breathes = !self.runs || calmly && self.breath.falls(motion::BREATHES, now);
+        let all = breathes || calmly && (was_looking || self.is_looking());
         for painting in &self.paintings {
-            let drawn = painting.read(cx);
-            let mut keys = drawn.keys.iter();
-            let is_due = if drawn.lies {
-                carries
-            } else {
-                all || keys.any(|key| acted.contains(key) || self.stirs(*key))
+            let is_due = match painting.read(cx).stirs {
+                Stirs::Never => false,
+                Stirs::Slowly => breathes,
+                Stirs::With(key) => {
+                    all || travelled.contains(&key)
+                        || calmly && (acted.contains(&key) || self.stirs(key))
+                }
+                Stirs::WhenCarried => carried || self.carries() || !self.runs,
             };
             if is_due {
                 App::notify(cx, painting.entity_id());
@@ -452,6 +463,7 @@ impl Play {
 
     fn stirs(&self, key: u64) -> bool {
         self.reactions.contains_key(&key)
+            || self.turns.contains_key(&key)
             || self
                 .figures
                 .get(&key)
@@ -472,6 +484,23 @@ impl Play {
             }
             (target, gaze) => target.is_some() || gaze.is_some(),
         }
+    }
+
+    fn floats(&self) -> bool {
+        self.rolls
+            || self.held.is_some()
+            || !self.aloft.is_empty()
+            || !self.left.is_empty()
+            || self.returning().next().is_some()
+    }
+
+    fn travels(&self) -> bool {
+        self.floats() || self.travellers().next().is_some()
+    }
+
+    fn travellers(&self) -> impl Iterator<Item = u64> {
+        let walking = self.errands.keys().chain(self.slides.keys());
+        walking.chain(self.aloft.keys()).copied()
     }
 
     fn is_quick(&self) -> bool {

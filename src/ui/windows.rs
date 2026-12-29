@@ -404,6 +404,7 @@ pub fn options(place: Option<&WindowPlace>, shown: bool, cx: &App) -> WindowOpti
         app_id: Some(IDENTITY.to_owned()),
         show: shown,
         focus: shown,
+        inactive_frame_interval: None,
         ..options
     }
 }
@@ -502,6 +503,12 @@ pub fn open(
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn a_window_behind_another_keeps_its_pace(cx: &mut gpui_kit::TestAppContext) {
+        let options = cx.update(|cx| options(None, true, cx));
+        assert_eq!(options.inactive_frame_interval, None);
+    }
 
     #[test]
     fn a_new_window_opens_under_the_pointer_and_fully_on_its_screen() {

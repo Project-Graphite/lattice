@@ -20,10 +20,17 @@ const CHOICE: f32 = 36.;
 
 pub type Paint = Rc<dyn Fn(&mut Pen, &Play, Instant)>;
 
+#[derive(Clone, Copy)]
+pub enum Stirs {
+    Never,
+    Slowly,
+    With(u64),
+    WhenCarried,
+}
+
 pub struct Painting {
-    pub keys: Vec<u64>,
+    pub stirs: Stirs,
     pub play: Entity<Play>,
-    pub lies: bool,
     pub paint: Paint,
 }
 
@@ -231,7 +238,9 @@ pub fn plaything(pen: &mut Pen, toy: TableToy, turn: f32, side: f32, tones: Tone
 impl Holds for Play {
     fn pull(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
         self.pull(to, cx.background_executor().now());
-        cx.notify();
+        if !self.runs() {
+            cx.notify();
+        }
     }
 
     fn let_go(&mut self, cx: &mut Context<Self>) {
@@ -241,7 +250,7 @@ impl Holds for Play {
 }
 
 impl Play {
-    fn toy_box(&self, tones: Tones, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn toy_box(&self, this: &Entity<Self>, tones: Tones, window: &Window) -> Option<Stateful<Div>> {
         let ball = self.ball()?;
         let (toy, side, is_still) = (self.toy(), self.side, self.is_still());
         let reach = ball.radius + 5.;
@@ -255,16 +264,19 @@ impl Play {
                 .top(px(ball.at.1 - reach))
                 .size(px(2. * reach))
                 .cursor_pointer()
-                .map(|this| {
-                    let grabs = cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                .map(|toy| {
+                    let grabs = |this: &mut Self,
+                                 event: &MouseDownEvent,
+                                 window: &mut Window,
+                                 cx: &mut Context<Self>| {
                         let now = cx.background_executor().now();
                         this.grab(event.position, now);
                         this.run(window, cx);
                         cx.notify();
-                    });
-                    toss::grabbed(this, grabs)
+                    };
+                    toss::grabbed(toy, window.listener_for(this, grabs))
                 })
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(window.listener_for(this, |this, _: &ClickEvent, _, cx| {
                     if this.is_still() {
                         this.choosing = !this.choosing;
                         cx.notify();
@@ -287,7 +299,7 @@ impl Play {
         )
     }
 
-    fn choices(&self, tones: Tones, cx: &mut Context<Self>) -> Option<Div> {
+    fn choices(&self, this: &Entity<Self>, tones: Tones, window: &Window, cx: &App) -> Option<Div> {
         let ball = self.ball().filter(|_| self.choosing && self.is_still())?;
         let ink = ink(cx);
         let wide = TableToy::CHOICES.len() as f32 * (CHOICE + 4.) + 6.;
@@ -305,13 +317,16 @@ impl Play {
                 .border_color(ink.outline_strong)
                 .bg(ink.surface)
                 .shadow_md()
-                .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    let at = this.stage.borrow().on_stage(event.position);
-                    if length((at.0 - ball.at.0, at.1 - ball.at.1)) > ball.radius + 8. {
-                        this.choosing = false;
-                        cx.notify();
-                    }
-                }))
+                .on_mouse_down_out(window.listener_for(
+                    this,
+                    move |this, event: &MouseDownEvent, _, cx| {
+                        let at = this.stage.borrow().on_stage(event.position);
+                        if length((at.0 - ball.at.0, at.1 - ball.at.1)) > ball.radius + 8. {
+                            this.choosing = false;
+                            cx.notify();
+                        }
+                    },
+                ))
                 .children(TableToy::CHOICES.map(|(name, toy)| {
                     div()
                         .id(name)
@@ -324,11 +339,13 @@ impl Play {
                         .when(toy == self.toy(), |this| this.bg(ink.overlay))
                         .hover(|style| style.bg(ink.overlay))
                         .tooltip(tip(name))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.choosing = false;
-                            cx.emit(Picked(toy));
-                            cx.notify();
-                        }))
+                        .on_click(
+                            window.listener_for(this, move |this, _: &ClickEvent, _, cx| {
+                                this.choosing = false;
+                                cx.emit(Picked(toy));
+                                cx.notify();
+                            }),
+                        )
                         .child(
                             canvas(
                                 |_, _, _| {},
@@ -348,7 +365,13 @@ impl Play {
         )
     }
 
-    fn above(&self, tones: Tones, now: Instant, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn above(
+        &self,
+        this: &Entity<Self>,
+        tones: Tones,
+        now: Instant,
+        window: &Window,
+    ) -> Vec<AnyElement> {
         let framed = |(x, y): At| {
             div()
                 .absolute()
@@ -375,13 +398,17 @@ impl Play {
                     .id(("aloft", key))
                     .block_mouse_except_scroll()
                     .cursor_pointer()
-                    .map(|this| {
-                        let grabs = cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            let now = cx.background_executor().now();
-                            this.grab_figure(key, event.position, now);
-                            cx.notify();
-                        });
-                        toss::grabbed(this, grabs)
+                    .map(|figure| {
+                        let grabs =
+                            move |this: &mut Self,
+                                  event: &MouseDownEvent,
+                                  _: &mut Window,
+                                  cx: &mut Context<Self>| {
+                                let now = cx.background_executor().now();
+                                this.grab_figure(key, event.position, now);
+                                cx.notify();
+                            };
+                        toss::grabbed(figure, window.listener_for(this, grabs))
                     })
                     .child(figured(act, tones))
                     .into_any_element(),
@@ -424,26 +451,29 @@ fn figured(act: Act, tones: Tones) -> impl IntoElement {
     .size_full()
 }
 
-impl Render for Play {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+pub struct Above(pub Entity<Play>);
+
+impl Render for Above {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tones = Shades::of(cx).tones;
         let now = cx.background_executor().now();
-        let stage = self.stage.clone();
+        let (this, play) = (&self.0, self.0.read(cx));
+        let stage = play.stage.clone();
         let origin = canvas(
             move |bounds, _, _| stage.borrow_mut().origin = bounds.origin,
             |_, _, _, _| {},
         );
-        let is_lifted = self.held.as_ref().map(|held| held.lifted);
+        let is_lifted = play.held.as_ref().map(|held| held.lifted);
         div()
             .absolute()
             .top_0()
             .left_0()
             .size_full()
             .child(origin.absolute().size_0())
-            .children(self.toy_box(tones, cx))
-            .children(self.above(tones, now, cx))
-            .children(self.choices(tones, cx))
-            .children(is_lifted.map(|is_lifted| toss::listening(is_lifted, cx)))
+            .children(play.toy_box(this, tones, window))
+            .children(play.above(this, tones, now, window))
+            .children(play.choices(this, tones, window, cx))
+            .children(is_lifted.map(|is_lifted| toss::listening(is_lifted, this.clone())))
     }
 }
 

@@ -3,7 +3,7 @@ mod furniture;
 mod places;
 mod work;
 
-use super::cast::{Pen, Persona, model_name};
+use super::cast::{Pen, Persona, Tones, model_name};
 use super::desk::Desk;
 use super::motion::arriving;
 use super::parts::{HubExt, Pressed, after, one_line, small_button, tip};
@@ -20,7 +20,8 @@ use crate::settings::{Shared, TablePlace};
 use crate::theme::{DISPLAY_FONT, corner, ink, mono};
 use crate::ui::scroll::Scrolls;
 use drawn::{
-    BASE, BUBBLE, DEPTH, Paint, Painting, SURFACE, Shades, asleep_on_the_table, chair, put,
+    Above, BASE, BUBBLE, DEPTH, Paint, Painting, SURFACE, Shades, Stirs, asleep_on_the_table,
+    chair, put,
 };
 use furniture::Table;
 use gpui_kit::assets::IconName;
@@ -208,6 +209,13 @@ struct Placed {
     mood: Mood,
 }
 
+fn figures(placed: &[Placed], tones: Tones) -> impl Iterator<Item = (Stirs, Paint)> {
+    placed.iter().map(move |&Placed { key, at, .. }| {
+        let paint: Paint = Rc::new(move |pen, play, now| put(pen, key, at, play, now, tones));
+        (Stirs::With(key), paint)
+    })
+}
+
 fn spots(placed: &[Placed]) -> Vec<Spot> {
     placed
         .iter()
@@ -222,6 +230,7 @@ fn spots(placed: &[Placed]) -> Vec<Spot> {
 pub struct TableTab {
     hub: Entity<Hub>,
     play: Entity<Play>,
+    above: Entity<Above>,
     desk: Entity<Desk>,
     shown: bool,
     time: Duration,
@@ -241,6 +250,8 @@ impl TableTab {
     pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = desk.read(cx).hub.clone();
         let play = cx.new(|_| Play::default());
+        let above = cx.new(|_| Above(play.clone()));
+        play.update(cx, |play, _| play.above = Some(above.entity_id()));
         Self {
             _subscriptions: [
                 cx.observe(&hub, |_, _, cx| cx.notify()),
@@ -252,6 +263,7 @@ impl TableTab {
             hub,
             desk,
             play,
+            above,
             shown: false,
             time: Duration::ZERO,
             size: Size::default(),
@@ -503,7 +515,17 @@ impl TableTab {
         let title = seat.title.clone();
         let session = seat.id.clone();
         let bubble = self.bubble(seat, width, cx);
+        let now = cx.background_executor().now();
         let bubble = match self.play.read(cx).arrives(who) {
+            Some(sits) if sits > now => {
+                let arrives = cx.background_executor().timer(sits - now);
+                cx.spawn(async move |this, cx| {
+                    arrives.await;
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .detach();
+                bubble.opacity(0.)
+            }
             Some(sits) => arriving(bubble, sits, window, cx),
             None => bubble,
         };
@@ -590,7 +612,7 @@ impl TableTab {
         room: Room,
         placed: &[Placed],
         ledges: Vec<Ledge>,
-        paint: Paint,
+        paintings: Vec<(Stirs, Paint)>,
         children: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -599,15 +621,17 @@ impl TableTab {
         let light = places::light(place, ink, dark);
         let room = Rc::new(room);
         let (width, above) = (px(room.width), px(-room.top));
-        let paint: Paint = {
+        let alive = {
             let room = room.clone();
-            Rc::new(move |pen, play, now| {
-                places::alive(pen, place, &room, play.time, light);
-                paint(pen, play, now);
-            })
+            self.painting(
+                Stirs::Slowly,
+                Rc::new(move |pen, play, _| places::alive(pen, place, &room, play.time, light)),
+                cx,
+            )
         };
-        let keys = placed.iter().map(|one| one.key).collect();
-        let painting = self.painting(keys, false, paint, cx);
+        let paintings = paintings.into_iter();
+        let paintings = paintings.map(|(stirs, paint)| self.painting(stirs, paint, cx));
+        let paintings = paintings.collect::<Vec<_>>();
         let stage = self.play.read(cx).stage.clone();
         let measured = measured(stage, room.clone(), spots(placed), ledges);
         div()
@@ -640,19 +664,15 @@ impl TableTab {
                     .w(width)
                     .bottom_0()
                     .child(measured)
-                    .child(painting)
+                    .child(alive)
+                    .children(paintings)
                     .children(children),
             )
     }
 
-    fn painting(&self, keys: Vec<u64>, lies: bool, paint: Paint, cx: &mut Context<Self>) -> Div {
+    fn painting(&self, stirs: Stirs, paint: Paint, cx: &mut Context<Self>) -> Div {
         let play = self.play.clone();
-        let painting = cx.new(|_| Painting {
-            keys,
-            play,
-            lies,
-            paint,
-        });
+        let painting = cx.new(|_| Painting { stirs, play, paint });
         self.play
             .update(cx, |play, _| play.paintings.push(painting.clone()));
         div().absolute().size_full().child(painting)
@@ -754,17 +774,13 @@ impl TableTab {
             stations.push(self.station((key, seat), lies, None));
         }
         let ledges = vec![top_of_table(width / 2., shape)];
-        let sits = placed.iter().map(|one| (one.key, one.at));
-        let sits = sits.collect::<Vec<_>>();
-        let paint: Paint = Rc::new(move |pen, play, now| {
+        let furnished: Paint = Rc::new(move |pen, _, _| {
             for &(x, top, leads) in &chairs {
                 chair(pen, x, top, leads, &shades);
             }
-            for &(key, at) in &sits {
-                put(pen, key, at, play, now, shades.tones);
-            }
         });
-        let keys = placed.iter().map(|one| one.key).collect();
+        let mut paintings = vec![(Stirs::Never, furnished)];
+        paintings.extend(figures(&placed, shades.tones));
         let (table, furniture) = self.table(width / 2., &places, places.laid(), cx);
         let room = places.room(width, table.place);
         let work = Work {
@@ -774,10 +790,10 @@ impl TableTab {
             tones: shades.tones,
         };
         let work: Paint = Rc::new(move |pen, play, now| work.draw(pen, play, now));
-        let work = self.painting(keys, true, work, cx);
+        let work = self.painting(Stirs::WhenCarried, work, cx);
         let mut shown = vec![furniture.into_any_element(), work.into_any_element()];
         shown.extend(children);
-        self.scenery(room, &placed, ledges, paint, shown, cx)
+        self.scenery(room, &placed, ledges, paintings, shown, cx)
     }
 
     fn corner(
@@ -838,11 +854,11 @@ impl TableTab {
             floor: SURFACE - 6.,
             bottom: rows as f32 * ROW,
         };
-        let sits = placed.iter().map(|one| (one.key, one.at));
-        let sits = sits.collect::<Vec<_>>();
-        let paint: Paint = Rc::new(move |pen, play, now| {
-            for &(key, (x, top)) in &sits {
-                if has_armchairs {
+        let sits = placed.iter().map(|one| one.at).collect::<Vec<_>>();
+        let (behind, before): (Paint, Paint) = if has_armchairs {
+            let sat = sits.clone();
+            let back: Paint = Rc::new(move |pen, _, _| {
+                for &(x, top) in &sat {
                     pen.block((x - 54., top + 30.), (108., FIGURE - 22.), 34., shades.side);
                     pen.block(
                         (x - 52.5, top + 31.5),
@@ -851,8 +867,9 @@ impl TableTab {
                         shades.back,
                     );
                 }
-                put(pen, key, (x, top), play, now, shades.tones);
-                if has_armchairs {
+            });
+            let front: Paint = Rc::new(move |pen, _, _| {
+                for &(x, top) in &sits {
                     let seat = top + FIGURE - 6.;
                     for side in [-1., 1.] {
                         pen.block(
@@ -864,8 +881,10 @@ impl TableTab {
                     }
                     pen.block((x - 58., seat + 2.), (116., 14.), 7., shades.side);
                 }
-            }
-            if !has_armchairs {
+            });
+            (back, front)
+        } else {
+            let shelf: Paint = Rc::new(move |pen, _, _| {
                 for row in 0..rows {
                     let floor = row as f32 * ROW + SURFACE;
                     let in_row = per_row.min(count - row * per_row) as f32;
@@ -880,9 +899,13 @@ impl TableTab {
                         pen.block((x - 2., floor + 8.), (4., 4.), 1., shades.side);
                     }
                 }
-            }
-        });
-        self.scenery(room, &placed, ledges, paint, children, cx)
+            });
+            (Rc::new(|_, _, _| {}), shelf)
+        };
+        let mut paintings = vec![(Stirs::Never, behind)];
+        paintings.extend(figures(&placed, shades.tones));
+        paintings.push((Stirs::Never, before));
+        self.scenery(room, &placed, ledges, paintings, children, cx)
     }
 
     fn plays(
@@ -983,12 +1006,12 @@ impl TableTab {
         let (table, furniture) = self.table(middle, &places, None, cx);
         let room = places.room(width, table.place);
         let ledges = vec![top_of_table(middle, (half, depth))];
-        let asleep = self.painting(Vec::new(), false, asleep, cx);
+        let asleep = self.painting(Stirs::Slowly, asleep, cx);
         let shown = vec![furniture.into_any_element(), asleep.into_any_element()];
         v_flex()
             .items_center()
             .gap_2()
-            .child(self.scenery(room, &[], ledges, paint, shown, cx))
+            .child(self.scenery(room, &[], ledges, vec![(Stirs::Never, paint)], shown, cx))
             .child(
                 div()
                     .font_family(DISPLAY_FONT)
@@ -1253,7 +1276,7 @@ impl Render for TableTab {
         if !scene.over.is_empty() {
             content = content.child(self.earlier(&scene.over, cx));
         }
-        content = content.child(self.play.clone());
+        content = content.child(self.above.clone());
         let places = self
             .hub
             .choice(&TablePlace::CHOICES, |now| &mut now.table_place, cx);
@@ -1341,6 +1364,60 @@ mod tests {
             .simulate_visibility_change(WindowVisibility::Visible);
         assert!(moves(&mut told));
         drop(table);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn what_is_held_moves_without_the_rest_of_the_tab(cx: &mut TestAppContext) {
+        let mut told = Told::new("table-held", cx);
+        let hub = told.hub.clone();
+        let table = told.cx.update(|window, cx| {
+            let desk = cx.new(|_| Desk::new(hub));
+            cx.new(|cx| TableTab::new(desk, window, cx))
+        });
+        told.show(&table);
+        let play = told.cx.update(|window, cx| {
+            window.activate_window();
+            table.update(cx, |table, cx| table.show(true, window, cx));
+            table.read(cx).play.clone()
+        });
+        told.cx.run_until_parked();
+        let built = |told: &mut Told| {
+            told.cx.run_until_parked();
+            told.cx
+                .update(|window, _| window.layout_stats().views_built)
+        };
+        let frame = |told: &mut Told| {
+            told.cx.executor().advance_clock(Duration::from_millis(17));
+            told.cx.update(|window, cx| {
+                window.reset_layout_stats();
+                window.simulate_next_frame(cx);
+            });
+            built(told)
+        };
+        for _ in 0..4 {
+            frame(&mut told);
+        }
+        told.cx.update(|window, _| window.reset_layout_stats());
+        table.update(told.cx, |_, cx| cx.notify());
+        let whole = built(&mut told);
+        told.cx.update(|window, cx| {
+            play.update(cx, |play, cx| {
+                let now = cx.background_executor().now();
+                let ball = play.ball().unwrap().at;
+                let at = play.stage.borrow().origin + point(px(ball.0), px(ball.1));
+                play.grab(at, now);
+                play.pull(at + point(px(-60.), px(-40.)), now);
+                play.run(window, cx);
+            });
+        });
+        let moved = [0; 12].map(|_| frame(&mut told));
+        assert!(moved.iter().all(|moved| *moved > 0), "{moved:?}");
+        assert!(
+            moved.iter().any(|moved| *moved < whole / 2),
+            "{moved:?} of {whole}"
+        );
+        drop((play, table));
         told.end();
     }
 
