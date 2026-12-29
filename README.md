@@ -24,7 +24,7 @@ There's a round table where the agents sit as little characters and raise a hand
 
 <p align="center">
   <img src=".images/conversation.png" width="440" alt="A conversation: your message, the steps folded into one line and the answer in full">
-  <img src=".images/table.png" width="440" alt="The round table: four agents as little characters, one raising a hand and three working">
+  <img src=".images/table.png" width="440" alt="The round table: four agents as little characters at one table, three working and one done, and six more at the bar">
 </p>
 
 ## Install
