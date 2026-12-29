@@ -18,6 +18,7 @@ impl Known {
             (
                 _,
                 "Notification position"
+                | "Notification screen"
                 | "Minimum display time"
                 | "Over full-screen games and videos"
                 | "Extensions"
@@ -218,6 +219,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Notify me: notifications sound finishes needs me",
             "From other workspaces: notifications pill needs me all none",
             "When Lattice is closed: notifications background tray start automatically sign in",
+            "Notification screen: notifications cards monitor display which follow window",
             "Notification position: notifications cards place location corner screen top bottom left right",
             "Minimum display time: notifications cards stay seconds time long",
             "Over full-screen games and videos: notifications cards gaming film",
