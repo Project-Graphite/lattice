@@ -34,7 +34,9 @@ it its own Beacon engine.
 | `src/panes.rs`, `src/groups.rs` | Split pane layout, tab drop targets and session groups |
 | `src/councils.rs`, `src/councils/` | Detects child agents started by another session from running processes |
 | `src/seats.rs` | Round table seating and per-session helpers |
-| `src/ui/play.rs`, `src/ui/toss.rs` | Round table physics: paper ball tossing, bouncing and character reactions |
+| `src/ui/table.rs`, `src/ui/table/` | Round table page: tables, places, and the work that crosses a table |
+| `src/ui/play.rs`, `src/ui/toss.rs` | Round table physics: throwing toys and characters, bouncing and character reactions |
+| `src/ui/companions.rs`, `src/ui/companions/` | Companions along the bottom of the window and how the pets are drawn |
 | `src/installing.rs` | Official install commands, sign-in flows and sign-in status for each agent |
 | `src/live.rs` | Live session state from Beacon or Claude Code's files |
 | `src/beacon.rs` | Embedded Beacon engine and client |

@@ -81,7 +81,9 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `keep_closed` | `false` | Keeps working agents and their tasks running without asking when you close a tab. They stop when you close Lattice |
 | `keep_awake` | `false` | Prevents the PC from sleeping while an agent or its tasks are running. The display can still turn off |
 | `sleep_after` | `"hour"` | Puts idle Claude Code sessions to sleep while keeping their tabs: `"never"`, `"half_hour"`, `"hour"` or `"three_hours"`. Requires `live_view`. Sessions with pending work or a scheduled wake-up stay awake |
-| `companions` | `"nobody"` | Animated companions along the bottom of the window while sessions run: `"nobody"`, `"characters"` (round table agents), `"bears"`, `"pups"`, `"cats"` or `"mixed"` |
+| `companions` | `"nobody"` | Animated companions along the bottom of the window while sessions run: `"nobody"`, `"characters"` (round table agents), `"bears"`, `"pups"`, `"cats"`, `"foxes"`, `"bunnies"`, `"penguins"` or `"mixed"` |
+| `table_place` | `"plain"` | Where the round table stands: `"plain"`, `"library"`, `"garden"` or `"space"` |
+| `table_toy` | `"paper_ball"` | The toy on the round table: `"paper_ball"`, `"paper_plane"`, `"rubber_ball"` or `"balloon"` |
 | `notify_needs_you` | `true` | Notifies you when a session needs you |
 | `notify_finished` | `false` | Notifies you when a session finishes |
 | `sounds` | `false` | Plays a sound with notifications |

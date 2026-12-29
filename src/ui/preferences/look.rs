@@ -6,6 +6,7 @@ use crate::settings::{
 use crate::system;
 use crate::tall::WindowLayout;
 use crate::theme::{self, Ink, corner, corner_of, ink};
+use crate::ui::companions::posing;
 use crate::ui::controls::{PICTURE, choice, pictured, sections, small_window};
 use crate::ui::motion::{glide_as, working_as};
 use crate::ui::parts::{HubExt, quiet, tip};
@@ -517,13 +518,13 @@ impl LookSettings {
                 self.hub
                     .sizes("Zoom", format!("{}%", settings.zoom), Settings::zoom_by, cx),
             )
-            .child(
-                setting("Companions").child(self.hub.choice(
-                    &Companions::CHOICES,
-                    |now| &mut now.companions,
-                    cx,
-                )),
-            )
+            .child(setting("Companions").below().child(pictured(
+                Companions::CHOICES.map(|(name, company)| (name, company, posing(company, cx))),
+                SMALL_PICTURE,
+                settings.companions,
+                cx,
+                self.hub.set(|now| &mut now.companions),
+            )))
     }
 
     fn movement(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {

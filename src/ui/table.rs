@@ -1,38 +1,52 @@
-use super::cast::{self, Act, At, Pen, Persona, Pose, Tones, along, model_name};
+pub mod drawn;
+mod furniture;
+mod places;
+mod work;
+
+use super::cast::{Pen, Persona, model_name};
 use super::desk::Desk;
-use super::parts::{HubExt, Pressed, after, one_line, tip};
-use super::play::{BALL, Moved, Play, Spot, Stage};
-use super::toss::{self, Body, Holds, Ledge, length};
+use super::motion::arriving;
+use super::parts::{HubExt, Pressed, after, one_line, small_button, tip};
+use super::play::{FIGURE, Figure, Picked, Play, Spot, Stage};
+use super::preferences::SettingsExt;
+use super::toss::{Ledge, grabbed};
 use super::{Hub, Open, agent_icon, ago, heading, icon, now_ms, row, tokens};
 use crate::agents::Agent;
 use crate::files;
-use crate::mods::Gathering;
+use crate::mods::{Failure, Gathering};
 use crate::seats::{self, Helper, Mood, Party, Scene, Seat};
-use crate::settings::Shared;
-use crate::theme::{DISPLAY_FONT, corner, ink};
+use crate::settings::{Shared, TablePlace};
+use crate::theme::{DISPLAY_FONT, corner, ink, mono};
+use drawn::{
+    BASE, BUBBLE, DEPTH, Paint, Painting, SURFACE, Shades, asleep_on_the_table, chair, put,
+};
+use furniture::Table;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use places::Room;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use work::{Station, Work, at_the_front, before_seat, pages};
 
 const SLOT: f32 = 176.;
 const NARROWEST: f32 = 132.;
+const WIDEST: f32 = 240.;
 const MOST_BEHIND: usize = 7;
-const FIGURE: f32 = 112.;
-const BUBBLE: f32 = 50.;
 const PLATE: f32 = 38.;
-const DEPTH: f32 = 82.;
-const RIM: f32 = 30.;
-const SURFACE: f32 = BUBBLE + FIGURE;
-const HEIGHT: f32 = SURFACE + 2. * DEPTH + RIM;
+const HEIGHT: f32 = SURFACE + 2. * DEPTH + BASE;
 const ROW: f32 = SURFACE + PLATE;
-const BUSY_FRAME: Duration = Duration::from_millis(90);
+const AROUND: f32 = 116.;
+const TITLED: f32 = 60.;
+const EARLIER: f32 = 38.;
+const ROUNDEST: f32 = 0.42;
+const MOST_ABOVE: f32 = 420.;
+const MOST_BELOW: f32 = 140.;
 const QUIET_FRAME: Duration = Duration::from_millis(400);
 const LOOK_EVERY: Duration = Duration::from_secs(3);
 
@@ -42,12 +56,23 @@ struct Places {
     front: usize,
     slot: f32,
     half: f32,
+    depth: f32,
+    above: f32,
+    below: f32,
+}
+
+fn per_row(width: f32) -> usize {
+    ((width / SLOT) as usize).max(1)
 }
 
 impl Places {
-    fn around(count: usize, width: f32) -> Self {
-        let behind = count.min(((width / NARROWEST) as usize).clamp(2, MOST_BEHIND));
-        let slot = (width / behind.max(2) as f32).min(SLOT);
+    fn around(count: usize, width: f32, most: f32) -> Self {
+        let beside = |least: f32| count.min(((width / least) as usize).clamp(2, MOST_BEHIND));
+        let high = |behind: usize| HEIGHT + (count - behind).div_ceil(per_row(width)) as f32 * ROW;
+        let roomy = Some(beside(SLOT)).filter(|behind| high(*behind) <= most);
+        let widest = if roomy.is_some() { WIDEST } else { SLOT };
+        let behind = roomy.unwrap_or_else(|| beside(NARROWEST));
+        let slot = (width / behind.max(2) as f32).min(widest);
         let half = (behind.max(2) as f32 * slot / 2. + 20.).min(width / 2.);
         let mut steps = (0..behind)
             .map(|at| {
@@ -59,46 +84,73 @@ impl Places {
         for step in &mut steps {
             *step -= middle;
         }
+        let spare = (most - high(behind)).max(0.);
+        let depth = DEPTH + (spare / 4.).min((half * ROUNDEST - DEPTH).max(0.));
+        let rest = spare - 2. * (depth - DEPTH);
         Self {
             behind: steps
                 .into_iter()
                 .map(|step| {
                     let x = step * slot;
-                    let drop = DEPTH * (1. - (1. - (x / (half + 14.)).powi(2)).max(0.).sqrt());
+                    let drop = depth * (1. - (1. - (x / (half + 14.)).powi(2)).max(0.).sqrt());
                     (width / 2. + x, drop)
                 })
                 .collect(),
             front: count - behind,
             slot,
             half,
+            depth,
+            above: (rest * 0.75).min(MOST_ABOVE),
+            below: (rest * 0.25).min(MOST_BELOW),
         }
     }
-}
 
-struct Figure {
-    key: u64,
-    moved: Moved,
-    at: (f32, f32),
-    persona: Persona,
-    mood: Mood,
-    phase: f32,
-    helpers: Vec<Persona>,
+    fn table(&self) -> f32 {
+        HEIGHT + 2. * (self.depth - DEPTH)
+    }
+
+    fn laid(&self) -> Option<f32> {
+        match self.front {
+            0 => Some(1.),
+            _ => (self.depth > DEPTH * 1.5).then_some(0.2),
+        }
+    }
+
+    fn room(&self, width: f32, place: TablePlace) -> Room {
+        let rows = self.front.div_ceil(per_row(width));
+        let (above, below) = match place {
+            TablePlace::Plain => (0., 0.),
+            _ => (self.above, self.below),
+        };
+        Room {
+            width,
+            top: -above,
+            floor: SURFACE + self.depth * 0.5,
+            bottom: self.table() + rows as f32 * ROW + below,
+        }
+    }
 }
 
 fn key_of(seat: &Seat) -> u64 {
     files::hashed(seat.id.as_ref().unwrap_or(&seat.title))
 }
 
-fn figure(seat: &Seat, at: (f32, f32), play: &Play, now: Instant) -> Figure {
-    let look = files::hashed((&seat.id, &seat.title));
-    let key = key_of(seat);
+fn keys_of(party: &Party) -> Vec<u64> {
+    let seats = party.head.iter().chain(&party.guests);
+    seats
+        .enumerate()
+        .map(|(at, seat)| match &seat.id {
+            Some(_) => key_of(seat),
+            None => files::hashed((&seat.title, at)),
+        })
+        .collect()
+}
+
+fn figure(seat: &Seat) -> Figure {
     Figure {
-        key,
-        moved: play.moved(key, seat.mood, now),
-        at,
         persona: Persona::of(seat.agent, seat.model.as_deref()),
         mood: seat.mood,
-        phase: (look % 977) as f32 / 100.,
+        phase: (files::hashed((&seat.id, &seat.title)) % 977) as f32 / 100.,
         helpers: seat
             .helpers
             .iter()
@@ -112,228 +164,26 @@ fn floats(seat: &Seat) -> bool {
     seat.agent == Some(Agent::Antigravity)
 }
 
-fn put(pen: &mut Pen, figure: &Figure, shades: &Shades) {
-    let time = if shades.time == 0. {
-        0.
-    } else {
-        shades.time + figure.phase
-    };
-    let (x, top) = figure.at;
-    for (order, &helper) in figure.helpers.iter().enumerate() {
-        let side = if order % 2 == 0 { -1. } else { 1. };
-        let height = FIGURE * 0.52;
-        let left = x + side * (FIGURE * 0.5 + 4. + (order / 2) as f32 * 8.) - height / 2.;
-        cast::draw(
-            pen.window,
-            pen.origin + point(px(left), px(top + FIGURE - height - 2.)),
-            height,
-            helper,
-            if figure.mood.busy() {
-                Mood::Typing
-            } else {
-                Mood::Dozing
-            },
-            if time == 0. {
-                0.
-            } else {
-                time + order as f32 * 1.7
-            },
-            shades.tones,
-        );
-    }
-    let moved = figure.moved;
-    let glance = shades.gaze.map_or((0., 0.), |(at, drawn)| {
-        let away = (
-            at.0 - f32::from(pen.origin.x) - x,
-            at.1 - f32::from(pen.origin.y) - top - FIGURE * 0.42,
-        );
-        let far = length(away).max(1.);
-        let reach = 3.2 * drawn * (far / 40.).min(1.) * (2.2 - far / 200.).clamp(0., 1.);
-        (away.0 / far * reach, away.1 / far * reach)
-    });
-    cast::perform(
-        pen.window,
-        pen.origin + point(px(x - FIGURE / 2.), px(top - moved.lift)),
-        FIGURE,
-        Act {
-            pose: Pose {
-                turn: moved.turn,
-                squash: moved.squash,
-                about: (50., 100.),
-            },
-            face: moved.face,
-            glance,
-            raised: moved.raised,
-            ..Act::of(figure.persona, figure.mood, time)
-        },
-        shades.tones,
-    );
-    if let Some(passed) = moved.confetti {
-        confetti(pen, (x, top + 24.), passed, shades.tones);
-    }
-}
-
-fn confetti(pen: &mut Pen, (x, y): At, passed: f32, tones: Tones) {
-    let colors = [tones.positive, tones.body, tones.shade, tones.warning];
-    for piece in 0..18 {
-        let luck = files::hashed(piece);
-        let chance = |at: u32| (luck >> at & 0xFF) as f32 / 255.;
-        let (across, up) = (chance(0) * 190. - 95., 150. + chance(8) * 130.);
-        let at = (
-            x + across * passed * (1. - passed * 0.2),
-            y - up * passed + 190. * passed * passed,
-        );
-        let (sin, cos) = (chance(16) * 6. + passed * 7.).sin_cos();
-        pen.line(
-            &[
-                (at.0 - cos * 2.6, at.1 - sin * 2.6),
-                (at.0 + cos * 2.6, at.1 + sin * 2.6),
-            ],
-            3.,
-            colors[piece % colors.len()].opacity((2. - passed * 1.1).clamp(0., 1.)),
-        );
-    }
-}
-
-fn paper_ball(pen: &mut Pen, turn: f32, tones: Tones) {
-    let edge = [1., 0.82, 0.97, 0.86, 1., 0.8, 0.94, 0.88, 0.98, 0.84];
-    let around = |at: usize, reach: f32| {
-        let (sin, cos) = (turn + at as f32 * std::f32::consts::TAU / edge.len() as f32).sin_cos();
-        (cos * reach * BALL, sin * reach * BALL)
-    };
-    let mut rim = (0..edge.len())
-        .map(|at| around(at, edge[at]))
-        .collect::<Vec<_>>();
-    pen.polygon(&rim, tones.paper);
-    rim.push(rim[0]);
-    pen.line(&rim, 1.2, tones.shade);
-    for (from, over, to) in [(0, 1, 3), (4, 6, 7), (8, 5, 2)] {
-        let crease = [around(from, 0.75), around(over, 0.2), around(to, 0.6)];
-        pen.line(&crease, 1., tones.shade);
-    }
-}
-
-struct Shades {
-    gaze: Option<(At, f32)>,
-    back: Hsla,
-    top: Hsla,
-    side: Hsla,
-    line: Hsla,
-    tones: Tones,
-    time: f32,
-}
-
-fn chair(pen: &mut Pen, x: f32, top: f32, head: bool, shades: &Shades) {
-    let (wide, high) = if head {
-        (96., FIGURE + 2.)
-    } else {
-        (84., FIGURE - 30.)
-    };
-    let from = top + FIGURE - high;
-    let round = if head { wide / 2. } else { wide / 3. };
-    pen.block((x - wide / 2., from), (wide, high + 8.), round, shades.side);
-    pen.block(
-        (x - wide / 2. + 2.5, from + 2.5),
-        (wide - 5., high + 8.),
-        round - 2.,
-        shades.back,
-    );
-    if head {
-        pen.dot((x, from - 1.), 4.5, shades.side);
-    }
-}
-
-fn top_of_table(x: f32, half: f32) -> Ledge {
+fn top_of_table(x: f32, (half, depth): (f32, f32)) -> Ledge {
     Ledge {
-        from: x - half * 0.8,
-        to: x + half * 0.8,
-        y: SURFACE + DEPTH + 20.,
+        from: x - half * 0.92,
+        to: x + half * 0.92,
+        y: SURFACE + depth + 20.,
     }
 }
 
-struct Paper {
-    from: (f32, f32),
-    to: (f32, f32),
-    moves: bool,
-    back: bool,
-}
-
-fn table(pen: &mut Pen, x: f32, half: f32, shades: &Shades, papers: &[Paper]) {
-    let (y, tones, time) = (SURFACE, shades.tones, shades.time);
-    pen.oval(
-        (x, y + DEPTH + RIM + 6.),
-        (half * 0.86, 16.),
-        0.,
-        shades.side.opacity(0.35),
-    );
-    for lift in [14., 0.] {
-        pen.oval((x, y + DEPTH + lift), (half, DEPTH), 0., shades.side);
-    }
-    pen.oval((x, y + DEPTH), (half - 1.5, DEPTH - 1.5), 0., shades.top);
-    pen.arc(
-        (x, y + DEPTH),
-        (half - 14., DEPTH - 12.),
-        0.,
-        (0., std::f32::consts::TAU),
-        1.,
-        shades.side.opacity(0.6),
-    );
-    for (order, paper) in papers.iter().enumerate() {
-        let over = ((paper.from.0 + paper.to.0) / 2., y + DEPTH + 14.);
-        for step in 1..22 {
-            pen.dot(
-                along(paper.from, over, paper.to, step as f32 / 22.),
-                1.3,
-                shades.line,
-            );
-        }
-        let share = if paper.moves && time > 0. {
-            (time * 0.32 + order as f32 * 0.31).rem_euclid(1.)
-        } else {
-            0.62
-        };
-        let share = if paper.back { 1. - share } else { share };
-        let (px, py) = along(paper.from, over, paper.to, share);
-        let lift = (share * std::f32::consts::PI).sin() * 9.;
-        let tilt = (share * 7. + order as f32).sin() * 2.5;
-        let sheet = [
-            (px - 9., py - lift - 6. - tilt),
-            (px + 9., py - lift - 6. + tilt),
-            (px + 9., py - lift + 6. + tilt),
-            (px - 9., py - lift + 6. - tilt),
-        ];
-        pen.polygon(&sheet, tones.paper);
-        pen.line(
-            &[sheet[0], sheet[1], sheet[2], sheet[3], sheet[0]],
-            1.,
-            tones.shade,
-        );
-        for line in [-2.5, 0.5, 3.5] {
-            pen.line(
-                &[
-                    (px - 6., py - lift + line - tilt * 0.6),
-                    (px + 4., py - lift + line + tilt * 0.4),
-                ],
-                1.,
-                tones.shade,
-            );
-        }
-    }
-}
-
-fn scenery(
-    width: f32,
-    height: f32,
+fn measured(
     stage: Rc<RefCell<Stage>>,
+    room: Rc<Room>,
     spots: Vec<Spot>,
     ledges: Vec<Ledge>,
-    paint: impl FnOnce(&mut Pen) + 'static,
 ) -> impl IntoElement {
     canvas(
         move |bounds, _, _| {
             let mut stage = stage.borrow_mut();
             let (left, top) = stage.on_stage(bounds.origin);
-            stage.bottom = stage.bottom.max(top + height);
+            stage.bottom = stage.bottom.max(top + room.bottom);
+            stage.places.push((top + room.top, top + room.bottom));
             stage.spots.extend(spots.into_iter().map(|spot| Spot {
                 at: (left + spot.at.0, top + spot.at.1),
                 ..spot
@@ -344,63 +194,71 @@ fn scenery(
                 y: top + ledge.y,
             }));
         },
-        move |bounds, _, window, _| {
-            paint(&mut Pen {
-                window,
-                origin: bounds.origin,
-                scale: 1.,
-                pose: Pose::default(),
-            });
-        },
+        |_, _, _, _| {},
     )
     .absolute()
-    .left_0()
-    .top_0()
-    .w(px(width))
-    .h(px(height))
+    .size_0()
 }
 
-fn spots(figures: &[Figure]) -> Vec<Spot> {
-    figures
+struct Placed {
+    key: u64,
+    at: (f32, f32),
+    mood: Mood,
+}
+
+fn spots(placed: &[Placed]) -> Vec<Spot> {
+    placed
         .iter()
-        .map(|figure| Spot {
-            key: figure.key,
-            at: (figure.at.0, figure.at.1 + FIGURE * 0.55),
-            mood: figure.mood,
+        .map(|one| Spot {
+            key: one.key,
+            at: (one.at.0, one.at.1 + FIGURE * 0.55),
+            mood: one.mood,
         })
         .collect()
 }
 
 pub struct TableTab {
     hub: Entity<Hub>,
-    play: Play,
+    play: Entity<Play>,
     desk: Entity<Desk>,
     shown: bool,
     time: Duration,
-    width: f32,
+    size: Size<Pixels>,
     helpers: Vec<Helper>,
-    is_lively: bool,
+    sat: Vec<u64>,
+    ended: BTreeMap<u64, Instant>,
+    began: BTreeMap<u64, u64>,
+    from: Option<u64>,
+    told: BTreeSet<usize>,
     looking: Option<Task<()>>,
     ticking: Option<Task<()>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl TableTab {
     pub fn new(desk: Entity<Desk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = desk.read(cx).hub.clone();
+        let play = cx.new(|_| Play::default());
         Self {
             _subscriptions: [
                 cx.observe(&hub, |_, _, cx| cx.notify()),
+                cx.subscribe(&play, |this, _, Picked(toy), cx| {
+                    this.hub.change_settings(|now| now.table_toy = *toy, cx);
+                }),
                 cx.observe_window_visibility(window, |this, _, window, cx| this.pace(window, cx)),
             ],
             hub,
             desk,
-            play: Play::default(),
+            play,
             shown: false,
             time: Duration::ZERO,
-            width: 0.,
+            size: Size::default(),
             helpers: Vec::new(),
-            is_lively: true,
+            sat: Vec::new(),
+            ended: BTreeMap::new(),
+            began: BTreeMap::new(),
+            from: None,
+            told: BTreeSet::new(),
             looking: None,
             ticking: None,
         }
@@ -409,7 +267,7 @@ impl TableTab {
     pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.shown != shown {
             self.shown = shown;
-            self.play.forget();
+            self.begin_again(cx);
             if shown {
                 self.hub.update(cx, |hub, cx| hub.look_at_tables(cx));
             }
@@ -418,34 +276,50 @@ impl TableTab {
         }
     }
 
+    fn begin_again(&mut self, cx: &mut Context<Self>) {
+        self.sat.clear();
+        self.ended.clear();
+        self.began.clear();
+        self.play.update(cx, |play, _| play.stop());
+    }
+
     fn pace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ticking = (self.shown && window.is_visible()).then(|| {
             self.look(cx);
-            cx.spawn(async move |this, cx| {
+            cx.notify();
+            cx.spawn_in(window, async move |this, cx| {
                 let mut looked = Duration::ZERO;
-                let mut waited = Duration::ZERO;
-                while let Ok(wait) = this.update(cx, |this, cx| {
-                    looked += waited;
-                    if looked >= LOOK_EVERY {
-                        looked = Duration::ZERO;
-                        this.look(cx);
-                    }
-                    if cx.reduce_motion() {
-                        return LOOK_EVERY;
-                    }
-                    this.time += waited;
-                    cx.notify();
-                    if this.is_lively {
-                        BUSY_FRAME
-                    } else {
-                        QUIET_FRAME
-                    }
-                }) {
-                    cx.background_executor().timer(wait).await;
-                    waited = wait;
+                while this
+                    .update_in(cx, |this, window, cx| {
+                        looked += QUIET_FRAME;
+                        if looked >= LOOK_EVERY {
+                            looked = Duration::ZERO;
+                            this.look(cx);
+                            cx.notify();
+                        }
+                        this.time += QUIET_FRAME;
+                        this.passes(window, cx);
+                    })
+                    .is_ok()
+                {
+                    cx.background_executor().timer(QUIET_FRAME).await;
                 }
             })
         });
+    }
+
+    fn passes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if self.ended.values().any(|until| now >= *until) {
+            cx.notify();
+        }
+        if !cx.reduce_motion() {
+            self.play.update(cx, |play, cx| {
+                if play.idles(now) {
+                    play.run(window, cx);
+                }
+            });
+        }
     }
 
     fn look(&mut self, cx: &mut Context<Self>) {
@@ -498,28 +372,39 @@ impl TableTab {
         )
     }
 
-    fn shades(&self, cx: &App) -> Shades {
-        let ink = ink(cx);
-        let dark = cx.theme().is_dark();
-        Shades {
-            gaze: self.play.gaze.map(|(at, drawn)| {
-                let origin = self.play.stage.borrow().origin;
-                let at = (at.0 + f32::from(origin.x), at.1 + f32::from(origin.y));
-                (at, drawn)
-            }),
-            back: if dark { ink.raised } else { ink.surface },
-            top: if dark { ink.overlay } else { ink.surface },
-            side: ink.outline_strong,
-            line: ink.faint.opacity(0.5),
-            tones: Tones::of(ink, dark),
-            time: if cx.reduce_motion() {
-                0.
-            } else {
-                self.time.as_secs_f32()
-            },
+    fn farewells(&mut self, scene: &mut Scene, cx: &App) -> Vec<Vec<u64>> {
+        let now = cx.background_executor().now();
+        let first = |party: &Party| keys_of(party).first().copied();
+        let mut leave = Vec::new();
+        if !cx.reduce_motion() {
+            for (at, key) in std::mem::take(&mut self.sat).into_iter().enumerate() {
+                if scene.parties.iter().any(|party| first(party) == Some(key)) {
+                    self.ended.remove(&key);
+                    continue;
+                }
+                let until = self.ended.get(&key);
+                if let Some(over) = scene
+                    .over
+                    .iter()
+                    .position(|party| first(party) == Some(key))
+                    && until.is_none_or(|until| now < *until)
+                {
+                    let party = scene.over.remove(over);
+                    let keys = keys_of(&party);
+                    let is_elsewhere = |seat: &Seat| !keys.contains(&key_of(seat));
+                    scene.lounge.retain(is_elsewhere);
+                    scene.bar.retain(is_elsewhere);
+                    if until.is_none() {
+                        leave.push(keys);
+                    }
+                    scene.parties.insert(at.min(scene.parties.len()), party);
+                }
+            }
         }
+        self.sat = scene.parties.iter().filter_map(first).collect();
+        self.ended.retain(|key, _| self.sat.contains(key));
+        leave
     }
-
     fn open(&self, id: String, cx: &mut Context<Self>) {
         self.hub.open(Open::Session(id), cx);
     }
@@ -570,11 +455,11 @@ impl TableTab {
 
     fn person(
         &self,
-        key: SharedString,
-        seat: &Seat,
-        (x, top): (f32, f32),
-        width: f32,
+        id: SharedString,
+        (who, seat): (u64, &Seat),
+        (x, top, width): (f32, f32, f32),
         place: Option<bool>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> [AnyElement; 2] {
         let ink = ink(cx);
@@ -613,10 +498,14 @@ impl TableTab {
         )
         .collect::<Vec<_>>();
         let title = seat.title.clone();
-        let id = seat.id.clone();
-        let who = key_of(seat);
+        let session = seat.id.clone();
+        let bubble = self.bubble(seat, width, cx);
+        let bubble = match self.play.read(cx).arrives(who) {
+            Some(sits) => arriving(bubble, sits, window, cx),
+            None => bubble,
+        };
         let spot = div()
-            .id(key)
+            .id(id)
             .named(title.clone())
             .absolute()
             .left(px(x - width / 2.))
@@ -626,7 +515,7 @@ impl TableTab {
             .flex()
             .justify_center()
             .items_start()
-            .child(self.bubble(seat, width, cx))
+            .child(bubble)
             .tooltip(move |window, cx| {
                 let (title, facts) = (title.clone(), facts.clone());
                 Tooltip::element(move |_, cx| {
@@ -641,15 +530,25 @@ impl TableTab {
                 })
                 .build(window, cx)
             })
-            .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
-                if *is_over && !cx.reduce_motion() {
-                    this.play.greet(who, cx.background_executor().now());
-                    cx.notify();
+            .on_hover(cx.listener(move |this, is_over: &bool, window, cx| {
+                if *is_over {
+                    this.plays(window, cx, |play, now| play.greet(who, now));
                 }
             }))
-            .when_some(id, |this, id| {
+            .map(|this| {
+                let grabs = cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    let at = event.position;
+                    this.plays(window, cx, |play, now| play.grab_figure(who, at, now));
+                });
+                grabbed(this, grabs)
+            })
+            .when_some(session, |this, id| {
                 this.cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.open(id.clone(), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.play.read(cx).is_away(who) {
+                            this.open(id.clone(), cx);
+                        }
+                    }))
             });
         let label = h_flex()
             .absolute()
@@ -683,87 +582,199 @@ impl TableTab {
         [spot.into_any_element(), label.into_any_element()]
     }
 
-    fn gathering(
+    fn scenery(
         &self,
-        key: usize,
-        seats: Vec<(&Seat, bool)>,
-        width: f32,
+        room: Room,
+        placed: &[Placed],
+        ledges: Vec<Ledge>,
+        paint: Paint,
+        children: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let places = Places::around(seats.len(), width);
-        let shades = self.shades(cx);
-        let now = cx.background_executor().now();
-        let mut figures = Vec::new();
+        let place = self.hub.read(cx).settings.table_place;
+        let (ink, dark) = (ink(cx), cx.theme().is_dark());
+        let light = places::light(place, ink, dark);
+        let room = Rc::new(room);
+        let (width, above) = (px(room.width), px(-room.top));
+        let paint: Paint = {
+            let room = room.clone();
+            Rc::new(move |pen, play, now| {
+                places::alive(pen, place, &room, play.time, light);
+                paint(pen, play, now);
+            })
+        };
+        let keys = placed.iter().map(|one| one.key).collect();
+        let painting = self.painting(keys, false, paint, cx);
+        let stage = self.play.read(cx).stage.clone();
+        let measured = measured(stage, room.clone(), spots(placed), ledges);
+        div()
+            .relative()
+            .w(width)
+            .h(px(room.bottom) + above)
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .rounded(corner(12.))
+                    .overflow_hidden()
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                let origin = bounds.origin + point(px(0.), above);
+                                let mut pen = Pen::new(window, origin, 1.);
+                                places::backdrop(&mut pen, place, &room, ink, dark);
+                            },
+                        )
+                        .size_full(),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(above)
+                    .left_0()
+                    .w(width)
+                    .bottom_0()
+                    .child(measured)
+                    .child(painting)
+                    .children(children),
+            )
+    }
+
+    fn painting(&self, keys: Vec<u64>, lies: bool, paint: Paint, cx: &mut Context<Self>) -> Div {
+        let play = self.play.clone();
+        let painting = cx.new(|_| Painting {
+            keys,
+            play,
+            lies,
+            paint,
+        });
+        self.play
+            .update(cx, |play, _| play.paintings.push(painting.clone()));
+        div().absolute().size_full().child(painting)
+    }
+
+    fn table(&self, x: f32, places: &Places, laid: Option<f32>, cx: &App) -> (Table, Div) {
+        let table = Table {
+            place: self.hub.read(cx).settings.table_place,
+            x,
+            half: places.half,
+            depth: places.depth,
+            laid,
+            ink: ink(cx),
+            dark: cx.theme().is_dark(),
+        };
+        let drawn = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| table.draw(&mut Pen::new(window, bounds.origin, 1.)),
+        );
+        (table, div().absolute().size_full().child(drawn.size_full()))
+    }
+
+    fn station(&self, (key, seat): (u64, &Seat), at: (f32, f32), sits: Option<f32>) -> Station {
+        let began = self.began.get(&key).copied();
+        let worked = began.map_or(0, |began| now_ms().saturating_sub(began));
+        Station {
+            key,
+            persona: Persona::of(seat.agent, seat.model.as_deref()),
+            mood: seat.mood,
+            seat: sits,
+            at,
+            pages: pages(Duration::from_millis(worked)),
+        }
+    }
+
+    fn gathering(
+        &self,
+        id: usize,
+        party: &Party,
+        (width, most): (f32, f32),
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let seats = party.head.iter().chain(&party.guests);
+        let seats = keys_of(party).into_iter().zip(seats).collect::<Vec<_>>();
+        let places = Places::around(seats.len(), width, most);
+        let shape = (places.half, places.depth);
+        let shades = Shades::of(cx);
+        let mut placed = Vec::new();
         let mut chairs = Vec::new();
-        let mut papers = Vec::new();
+        let mut stations = Vec::new();
         let mut children = Vec::new();
-        let head = places.behind.first().copied();
-        for (at, (&(x, drop), &(seat, leads))) in places.behind.iter().zip(&seats).enumerate() {
+        for (at, (&(x, drop), &(key, seat))) in places.behind.iter().zip(&seats).enumerate() {
             let top = BUBBLE + drop;
+            let leads = at == 0 && party.head.is_some();
             if !floats(seat) {
                 chairs.push((x, top, leads));
             }
-            figures.push(figure(seat, (x, top), &self.play, now));
+            placed.push(Placed {
+                key,
+                at: (x, top),
+                mood: seat.mood,
+            });
             children.extend(self.person(
-                format!("table-{key}-{at}").into(),
-                seat,
-                (x, top),
-                places.slot,
+                format!("table-{id}-{at}").into(),
+                (key, seat),
+                (x, top, places.slot),
                 Some(leads),
+                window,
                 cx,
             ));
-            if at > 0
-                && let Some((head_x, head_drop)) = head
-            {
-                papers.push(Paper {
-                    from: (head_x, SURFACE + head_drop + 54.),
-                    to: (x, SURFACE + drop + 54.),
-                    moves: seat.mood.busy() || seat.mood == Mood::LeaningBack,
-                    back: seat.mood == Mood::LeaningBack,
-                });
-            }
+            let across = x - width / 2.;
+            let lies = before_seat(across, drop, shape);
+            stations.push(self.station((key, seat), lies, Some(across)));
         }
-        let per_row = ((width / SLOT) as usize).max(1);
-        let rows = places.front.div_ceil(per_row);
-        for (order, &(seat, _)) in seats[places.behind.len()..].iter().enumerate() {
+        let per_row = per_row(width);
+        for (order, &(key, seat)) in seats[places.behind.len()..].iter().enumerate() {
             let row = order / per_row;
             let in_row = per_row.min(places.front - row * per_row);
             let x = width / 2. + ((order % per_row) as f32 - (in_row - 1) as f32 / 2.) * SLOT;
-            let top = HEIGHT + row as f32 * ROW + BUBBLE;
+            let top = places.table() + row as f32 * ROW + BUBBLE;
             if !floats(seat) {
                 chairs.push((x, top, false));
             }
-            figures.push(figure(seat, (x, top), &self.play, now));
+            placed.push(Placed {
+                key,
+                at: (x, top),
+                mood: seat.mood,
+            });
             children.extend(self.person(
-                format!("table-{key}-front-{order}").into(),
-                seat,
-                (x, top),
-                SLOT,
+                format!("table-{id}-front-{order}").into(),
+                (key, seat),
+                (x, top, SLOT),
                 None,
+                window,
                 cx,
             ));
+            let lies = at_the_front(order, places.front, places.slot.min(SLOT), shape);
+            stations.push(self.station((key, seat), lies, None));
         }
-        let height = HEIGHT + rows as f32 * ROW;
-        let (stage, spots) = (self.play.stage.clone(), spots(&figures));
-        let ledges = vec![top_of_table(width / 2., places.half)];
-        div()
-            .relative()
-            .w(px(width))
-            .h(px(height))
-            .child(scenery(width, height, stage, spots, ledges, move |pen| {
-                for &(x, top, leads) in &chairs {
-                    chair(pen, x, top, leads, &shades);
-                }
-                let (behind, front) = figures.split_at(figures.len() - places.front);
-                for figure in behind {
-                    put(pen, figure, &shades);
-                }
-                table(pen, width / 2., places.half, &shades, &papers);
-                for figure in front {
-                    put(pen, figure, &shades);
-                }
-            }))
-            .children(children)
+        let ledges = vec![top_of_table(width / 2., shape)];
+        let sits = placed.iter().map(|one| (one.key, one.at));
+        let sits = sits.collect::<Vec<_>>();
+        let paint: Paint = Rc::new(move |pen, play, now| {
+            for &(x, top, leads) in &chairs {
+                chair(pen, x, top, leads, &shades);
+            }
+            for &(key, at) in &sits {
+                put(pen, key, at, play, now, shades.tones);
+            }
+        });
+        let keys = placed.iter().map(|one| one.key).collect();
+        let (table, furniture) = self.table(width / 2., &places, places.laid(), cx);
+        let room = places.room(width, table.place);
+        let work = Work {
+            table,
+            head: party.head.is_some().then(|| stations.remove(0)),
+            guests: stations,
+            tones: shades.tones,
+        };
+        let work: Paint = Rc::new(move |pen, play, now| work.draw(pen, play, now));
+        let work = self.painting(keys, true, work, cx);
+        let mut shown = vec![furniture.into_any_element(), work.into_any_element()];
+        shown.extend(children);
+        self.scenery(room, &placed, ledges, paint, shown, cx)
     }
 
     fn corner(
@@ -771,27 +782,31 @@ impl TableTab {
         kind: &'static str,
         seats: &[Seat],
         width: f32,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let per_row = ((width / SLOT) as usize).max(1).min(seats.len().max(1));
+        let per_row = per_row(width).min(seats.len().max(1));
         let cell = (width / ((width / SLOT).floor().max(1.))).min(SLOT + 24.);
         let count = seats.len();
         let rows = count.div_ceil(per_row);
-        let height = rows as f32 * ROW;
-        let shades = self.shades(cx);
-        let now = cx.background_executor().now();
-        let mut figures = Vec::new();
+        let shades = Shades::of(cx);
+        let mut placed = Vec::new();
         let mut children = Vec::new();
         for (order, seat) in seats.iter().enumerate() {
             let x = (order % per_row) as f32 * cell + cell / 2.;
             let top = (order / per_row) as f32 * ROW + BUBBLE;
-            figures.push(figure(seat, (x, top), &self.play, now));
+            let key = key_of(seat);
+            placed.push(Placed {
+                key,
+                at: (x, top),
+                mood: seat.mood,
+            });
             children.extend(self.person(
                 format!("{kind}-{order}").into(),
-                seat,
-                (x, top),
-                cell,
+                (key, seat),
+                (x, top, cell),
                 None,
+                window,
                 cx,
             ));
         }
@@ -813,150 +828,164 @@ impl TableTab {
                 }
             }
         });
-        let (stage, spots) = (self.play.stage.clone(), spots(&figures));
         let ledges = ledges.collect();
-        div()
-            .relative()
-            .w(px(width))
-            .h(px(height))
-            .child(scenery(width, height, stage, spots, ledges, move |pen| {
-                for figure in &figures {
-                    let (x, top) = figure.at;
-                    if has_armchairs {
-                        pen.block((x - 54., top + 30.), (108., FIGURE - 22.), 34., shades.side);
-                        pen.block(
-                            (x - 52.5, top + 31.5),
-                            (105., FIGURE - 23.),
-                            33.,
-                            shades.back,
-                        );
-                    }
-                    put(pen, figure, &shades);
-                    if has_armchairs {
-                        let seat = top + FIGURE - 6.;
-                        for side in [-1., 1.] {
-                            pen.block(
-                                (x + side * 52. - 11., seat - 16.),
-                                (22., 30.),
-                                11.,
-                                shades.side,
-                            );
-                        }
-                        pen.block((x - 58., seat + 2.), (116., 14.), 7., shades.side);
-                    }
+        let room = Room {
+            width,
+            top: 0.,
+            floor: SURFACE - 6.,
+            bottom: rows as f32 * ROW,
+        };
+        let sits = placed.iter().map(|one| (one.key, one.at));
+        let sits = sits.collect::<Vec<_>>();
+        let paint: Paint = Rc::new(move |pen, play, now| {
+            for &(key, (x, top)) in &sits {
+                if has_armchairs {
+                    pen.block((x - 54., top + 30.), (108., FIGURE - 22.), 34., shades.side);
+                    pen.block(
+                        (x - 52.5, top + 31.5),
+                        (105., FIGURE - 23.),
+                        33.,
+                        shades.back,
+                    );
                 }
-                if !has_armchairs {
-                    for row in 0..rows {
-                        let floor = row as f32 * ROW + SURFACE;
-                        let in_row = per_row.min(count - row * per_row) as f32;
+                put(pen, key, (x, top), play, now, shades.tones);
+                if has_armchairs {
+                    let seat = top + FIGURE - 6.;
+                    for side in [-1., 1.] {
                         pen.block(
-                            (8., floor - 1.),
-                            (in_row * cell - 16., 9.),
-                            4.5,
+                            (x + side * 52. - 11., seat - 16.),
+                            (22., 30.),
+                            11.,
                             shades.side,
                         );
-                        for post in 0..in_row as usize {
-                            let x = post as f32 * cell + cell / 2.;
-                            pen.block((x - 2., floor + 8.), (4., 4.), 1., shades.side);
-                        }
+                    }
+                    pen.block((x - 58., seat + 2.), (116., 14.), 7., shades.side);
+                }
+            }
+            if !has_armchairs {
+                for row in 0..rows {
+                    let floor = row as f32 * ROW + SURFACE;
+                    let in_row = per_row.min(count - row * per_row) as f32;
+                    pen.block(
+                        (8., floor - 1.),
+                        (in_row * cell - 16., 9.),
+                        4.5,
+                        shades.side,
+                    );
+                    for post in 0..in_row as usize {
+                        let x = post as f32 * cell + cell / 2.;
+                        pen.block((x - 2., floor + 8.), (4., 4.), 1., shades.side);
                     }
                 }
-            }))
-            .children(children)
-    }
-
-    fn looks_at(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        if self.play.point(at) {
-            cx.notify();
-        }
-    }
-
-    fn ball(&self, ball: Body, cx: &mut Context<Self>) -> Stateful<Div> {
-        let tones = self.shades(cx).tones;
-        let is_still = self.play.is_still();
-        div()
-            .id("paper-ball")
-            .absolute()
-            .block_mouse_except_scroll()
-            .left(px(ball.at.0 - BALL - 4.))
-            .top(px(ball.at.1 - BALL - 4.))
-            .size(px(2. * BALL + 8.))
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    let now = cx.background_executor().now();
-                    this.play.grab(event.position, now);
-                    cx.notify();
-                }),
-            )
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        let mut pen = Pen {
-                            window,
-                            origin: bounds.center(),
-                            scale: 1.,
-                            pose: Pose::default(),
-                        };
-                        if is_still {
-                            let shadow = tones.shade.opacity(0.35);
-                            pen.oval((0., BALL), (BALL, 2.4), 0., shadow);
-                        }
-                        paper_ball(&mut pen, ball.turn, tones);
-                    },
-                )
-                .size_full(),
-            )
-    }
-
-    fn plays(&mut self, scene: &Scene, window: &Window, cx: &App) {
-        if cx.reduce_motion() {
-            self.play.stop();
-        } else {
-            let now = cx.background_executor().now();
-            let moods = scene.awake().map(|seat| (key_of(seat), seat.mood));
-            self.play.see(moods.collect::<BTreeMap<_, _>>(), now);
-            if self.play.goes_on(now) {
-                window.request_animation_frame();
             }
-        }
-        self.play.stage.borrow_mut().clear();
+        });
+        self.scenery(room, &placed, ledges, paint, children, cx)
     }
 
-    fn vacant(&self, width: f32, cx: &mut Context<Self>) -> Div {
+    fn plays(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        does: impl FnOnce(&mut Play, Instant),
+    ) {
+        if !cx.reduce_motion() {
+            let now = cx.background_executor().now();
+            self.play.update(cx, |play, cx| {
+                does(play, now);
+                play.run(window, cx);
+                cx.notify();
+            });
+        }
+    }
+
+    fn looks_at(&mut self, at: Option<Point<Pixels>>, window: &Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.play.update(cx, |play, cx| {
+            if play.point(at, now) && !cx.reduce_motion() {
+                play.run(window, cx);
+            }
+        });
+    }
+
+    fn follow(
+        &mut self,
+        scene: &Scene,
+        leave: Vec<Vec<u64>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let still = cx.reduce_motion();
+        let now = cx.background_executor().now();
+        let toy = self.hub.read(cx).settings.table_toy;
+        let lounge = scene.lounge.iter().map(|seat| (key_of(seat), seat));
+        let awake = scene.parties.iter().flat_map(|party| {
+            let seats = party.head.iter().chain(&party.guests);
+            keys_of(party).into_iter().zip(seats)
+        });
+        let awake = awake.chain(lounge).collect::<Vec<_>>();
+        let bar = scene.bar.iter().map(|seat| (key_of(seat), figure(seat)));
+        let figures = awake.iter().map(|(key, seat)| (*key, figure(seat)));
+        let figures = figures.chain(bar).collect::<BTreeMap<_, _>>();
+        let heads = scene.parties.iter().filter(|party| party.head.is_some());
+        let heads = heads.map(|party| keys_of(party)[0]).collect();
+        let at_work = awake.iter().filter(|(_, seat)| seat.mood.busy());
+        let at_work = at_work.filter(|(_, seat)| seat.since_ms > 0);
+        let began = at_work.map(|(key, seat)| {
+            let known = self.began.get(key).copied();
+            (
+                *key,
+                known.map_or(seat.since_ms, |at| at.min(seat.since_ms)),
+            )
+        });
+        self.began = began.collect();
+        let ended = &mut self.ended;
+        self.play.update(cx, |play, cx| {
+            if still {
+                play.stop();
+            } else {
+                play.give(toy);
+                play.seat(scene.parties.iter().map(keys_of).collect(), now);
+                let moods = awake.iter().map(|(key, seat)| (*key, seat.mood));
+                play.heads = heads;
+                play.see(moods.collect(), now);
+                for keys in leave {
+                    ended.insert(keys[0], play.toast(keys, now));
+                }
+                play.lively = scene.lively();
+                play.run(window, cx);
+            }
+            play.figures = figures;
+            play.paintings.clear();
+            play.stage.borrow_mut().clear();
+        });
+    }
+
+    fn vacant(&self, (width, most): (f32, f32), cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
-        let shades = self.shades(cx);
-        let half = (width / 2.).min(300.);
-        let middle = width / 2.;
+        let shades = Shades::of(cx);
+        let places = Places {
+            front: 0,
+            ..Places::around(3, width, most)
+        };
+        let (half, depth, middle) = (places.half, places.depth, width / 2.);
+        let behind = places.behind.clone();
+        let paint: Paint = Rc::new(move |pen, _, _| {
+            for (at, (x, drop)) in behind.iter().enumerate() {
+                chair(pen, *x, BUBBLE + drop, at == 0, &shades);
+            }
+        });
+        let asleep: Paint = Rc::new(move |pen, play, _| {
+            asleep_on_the_table(pen, (middle, SURFACE + depth), play.time, shades.tones);
+        });
+        let (table, furniture) = self.table(middle, &places, None, cx);
+        let room = places.room(width, table.place);
+        let ledges = vec![top_of_table(middle, (half, depth))];
+        let asleep = self.painting(Vec::new(), false, asleep, cx);
+        let shown = vec![furniture.into_any_element(), asleep.into_any_element()];
         v_flex()
             .items_center()
             .gap_2()
-            .child(div().relative().w(px(width)).h(px(HEIGHT)).child(scenery(
-                width,
-                HEIGHT,
-                self.play.stage.clone(),
-                Vec::new(),
-                vec![top_of_table(middle, half)],
-                move |pen| {
-                    for (side, head) in [(-1., false), (0., true), (1., false)] {
-                        let x = middle + side * half * 0.56;
-                        chair(pen, x, BUBBLE + side * side * 16., head, &shades);
-                    }
-                    table(pen, middle, half, &shades, &[]);
-                    pen.oval((middle, SURFACE + DEPTH + 10.), (58., 17.), 0., shades.side);
-                    cast::draw(
-                        pen.window,
-                        pen.origin + point(px(middle - 45.), px(SURFACE + DEPTH - 72.)),
-                        90.,
-                        Persona::Haiku,
-                        Mood::Dozing,
-                        shades.time,
-                        shades.tones,
-                    );
-                },
-            )))
+            .child(self.scenery(room, &[], ledges, paint, shown, cx))
             .child(
                 div()
                     .font_family(DISPLAY_FONT)
@@ -970,6 +999,44 @@ impl TableTab {
                     .text_color(ink.muted)
                     .child("Start a session to see your agent at the table."),
             )
+    }
+
+    fn failure(&self, at: usize, title: &str, failure: &Failure, cx: &mut Context<Self>) -> Div {
+        let ink = ink(cx);
+        let is_told = self.told.contains(&at);
+        v_flex()
+            .gap_2()
+            .text_size(px(12.5))
+            .text_color(ink.muted)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(icon(IconName::TriangleAlert, 13.).text_color(ink.warning))
+                    .child(format!("{title} not updated"))
+                    .child(
+                        small_button(("details", at), if is_told { "Hide" } else { "Details" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.told.remove(&at) {
+                                    this.told.insert(at);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(is_told, |this| {
+                this.child(
+                    div()
+                        .id(("said", at))
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .p_3()
+                        .rounded(corner(8.))
+                        .bg(ink.surface)
+                        .font_family(mono(cx))
+                        .text_size(px(11.5))
+                        .child(failure.said.clone()),
+                )
+            })
     }
 
     fn earlier(&self, over: &[Party], cx: &mut Context<Self>) -> Div {
@@ -1059,9 +1126,22 @@ impl Scene {
             .chain(&self.lounge)
     }
 
+    fn leaves(&self, width: f32, high: f32) -> f32 {
+        let corners = [&self.lounge, &self.bar].map(|seats| {
+            let rows = seats.len().div_ceil(per_row(width)) as f32;
+            rows * ROW + TITLED * rows.min(1.)
+        });
+        let over = self.over.len() as f32;
+        let earlier = over * EARLIER + TITLED * over.min(1.);
+        let others = corners.iter().sum::<f32>() + earlier;
+        (high - AROUND - others) / self.parties.len().max(1) as f32 - TITLED
+    }
+
     fn lively(&self) -> bool {
-        self.awake()
-            .any(|seat| seat.mood.busy() || !seat.helpers.is_empty())
+        self.awake().any(|seat| {
+            let works = seat.mood.busy() && seat.mood != Mood::Calling;
+            works || !seat.helpers.is_empty()
+        })
     }
 
     fn summary(&self) -> String {
@@ -1089,46 +1169,45 @@ impl Scene {
     }
 }
 
-impl Holds for TableTab {
-    fn pull(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
-        self.play.pull(to, cx.background_executor().now());
-        cx.notify();
-    }
-
-    fn let_go(&mut self, cx: &mut Context<Self>) {
-        self.play.let_go(cx.background_executor().now());
-        cx.notify();
-    }
-}
-
 impl Render for TableTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
-        let scene = self.scene(cx);
-        self.is_lively = scene.lively();
-        self.plays(&scene, window, cx);
-        let width = if self.width > 0. {
-            self.width
+        let space = self.desk.read(cx).space;
+        if self.from.replace(space) != Some(space) {
+            self.begin_again(cx);
+        }
+        let mut scene = self.scene(cx);
+        let leave = self.farewells(&mut scene, cx);
+        self.follow(&scene, leave, window, cx);
+        let (seen, high) = (f32::from(self.size.width), f32::from(self.size.height));
+        let width = if seen > 0. {
+            seen
         } else {
             (f32::from(window.viewport_size().width) - 410.).clamp(320., 1_060.)
         };
-        let measured = self.width;
+        let most = if self.hub.read(cx).is_tall(window) {
+            scene.leaves(width, high)
+        } else {
+            0.
+        };
+        let measured = self.size;
         let view = cx.entity().downgrade();
-        let stage = self.play.stage.clone();
+        let stage = self.play.read(cx).stage.clone();
         let section = |title: String, content: Div, cx: &App| {
             v_flex().gap_3().child(heading(title, cx)).child(content)
         };
         let mut content = v_flex().relative().w_full().gap_8().child(
             canvas(
-                move |bounds, _, cx| {
-                    let width = f32::from(bounds.size.width);
+                move |bounds, window, cx| {
+                    let height = window.content_mask().bounds.size.height;
+                    let seen = size(bounds.size.width, height);
                     let mut stage = stage.borrow_mut();
-                    (stage.origin, stage.width) = (bounds.origin, width);
-                    if width != measured {
+                    (stage.origin, stage.width) = (bounds.origin, seen.width.into());
+                    if seen != measured {
                         let view = view.clone();
                         cx.defer(move |cx| {
                             view.update(cx, |this, cx| {
-                                this.width = width;
+                                this.size = seen;
                                 cx.notify();
                             })
                             .ok();
@@ -1141,56 +1220,47 @@ impl Render for TableTab {
             .h(px(1.))
             .mb(px(-33.)),
         );
+        let failures = self.hub.read(cx).gathered.iter().enumerate();
+        let failures = failures.filter_map(|(at, one)| {
+            let failure = one.failure.clone()?;
+            Some((at, one.table.title.clone(), failure))
+        });
+        for (at, title, failure) in failures.collect::<Vec<_>>() {
+            content = content.child(self.failure(at, &title, &failure, cx));
+        }
         for (at, party) in scene.parties.iter().enumerate() {
-            let seats = party
-                .head
-                .iter()
-                .map(|seat| (seat, true))
-                .chain(party.guests.iter().map(|seat| (seat, false)))
-                .collect::<Vec<_>>();
-            let table = self.gathering(at, seats, width, cx);
+            let table = self.gathering(at, party, (width, most), window, cx);
             content = content.child(section(party.title.clone(), table, cx));
         }
         if scene.parties.is_empty() && scene.lounge.is_empty() {
-            content = content.child(self.vacant(width, cx));
+            content = content.child(self.vacant((width, most), cx));
         }
         for (kind, title, seats) in [
             ("lounge", "In the lounge", &scene.lounge),
             ("bar", "At the bar", &scene.bar),
         ] {
             if !seats.is_empty() {
-                let corner = self.corner(kind, seats, width, cx);
+                let corner = self.corner(kind, seats, width, window, cx);
                 content = content.child(section(title.to_owned(), corner, cx));
             }
         }
         if !scene.over.is_empty() {
             content = content.child(self.earlier(&scene.over, cx));
         }
-        let problems = self.hub.read(cx).gathered.iter().filter_map(|one| {
-            let problem = one.found.as_ref().err()?;
-            Some(format!("{}: {problem}", one.table.title))
-        });
-        content = content.children(problems.map(|problem| {
-            div()
-                .text_size(px(12.))
-                .text_color(ink.danger)
-                .child(problem)
-        }));
-        content = content
-            .children(self.play.ball().map(|ball| self.ball(ball, cx)))
-            .when(self.play.held.is_some(), |this| {
-                this.child(toss::listening(cx))
-            });
+        content = content.child(self.play.clone());
+        let places = self
+            .hub
+            .choice(&TablePlace::CHOICES, |now| &mut now.table_place, cx);
         div()
             .id("round-table")
             .size_full()
             .overflow_y_scroll()
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.looks_at(Some(event.position), cx);
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.looks_at(Some(event.position), window, cx);
             }))
-            .on_hover(cx.listener(|this, is_over: &bool, _, cx| {
+            .on_hover(cx.listener(|this, is_over: &bool, window, cx| {
                 if !is_over {
-                    this.looks_at(None, cx);
+                    this.looks_at(None, window, cx);
                 }
             }))
             .child(
@@ -1200,20 +1270,27 @@ impl Render for TableTab {
                     .p_8()
                     .gap_8()
                     .child(
-                        v_flex()
+                        h_flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap_3()
                             .child(
-                                div()
-                                    .font_family(DISPLAY_FONT)
-                                    .font_semibold()
-                                    .text_size(px(22.))
-                                    .child("Round table"),
+                                v_flex()
+                                    .child(
+                                        div()
+                                            .font_family(DISPLAY_FONT)
+                                            .font_semibold()
+                                            .text_size(px(22.))
+                                            .child("Round table"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(ink.muted)
+                                            .child(scene.summary()),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(ink.muted)
-                                    .child(scene.summary()),
-                            ),
+                            .child(places),
                     )
                     .child(content),
             )
@@ -1265,8 +1342,10 @@ mod tests {
     fn the_head_sits_highest_and_everyone_fits_at_any_width() {
         for width in [340., 520., 760., 1_056.] {
             for count in 1..=14 {
-                let places = Places::around(count, width);
+                let places = Places::around(count, width, 0.);
                 assert_eq!(places.behind.len() + places.front, count);
+                let usual = (DEPTH, 0., 0.);
+                assert_eq!((places.depth, places.above, places.below), usual);
                 let head = places.behind[0].1;
                 for (at, &(x, drop)) in places.behind.iter().enumerate() {
                     assert!(head <= drop + 0.01 || places.behind.len().is_multiple_of(2));
@@ -1277,8 +1356,110 @@ mod tests {
                 }
             }
         }
-        let three = Places::around(3, 1_056.);
+        let three = Places::around(3, 1_056., 0.);
         assert_eq!(three.behind[0].0, 528.);
         assert!(three.behind[1].0 > 528. && three.behind[2].0 < 528.);
+    }
+
+    #[test]
+    fn a_council_in_a_tall_window_uses_the_height_it_is_left() {
+        for width in [340., 660., 968.] {
+            for count in 1..=14 {
+                let usual = Places::around(count, width, 0.);
+                let least = usual.room(width, TablePlace::Garden).bottom;
+                let mut last = least;
+                for most in [400., 700., 1_000., 1_300.] {
+                    let places = Places::around(count, width, most);
+                    let room = places.room(width, TablePlace::Garden);
+                    let high = room.bottom - room.top;
+                    assert!(high >= last - 0.01 && high <= most.max(least) + 0.01);
+                    assert!(places.depth <= places.half * ROUNDEST || places.depth == DEPTH);
+                    assert_eq!(places.behind.len() + places.front, count);
+                    last = high;
+                }
+                assert!(last > least || least > 1_300.);
+            }
+        }
+        let seven = Places::around(7, 968., 1_172.);
+        assert_eq!((seven.behind.len(), seven.front), (5, 2));
+        let left = Scene {
+            bar: vec![Seat::default(); 6],
+            ..Scene::default()
+        };
+        assert_eq!(left.leaves(968., 1_808.), 1_172.);
+    }
+
+    #[gpui_kit::test]
+    fn a_council_says_goodbye_once_before_it_moves_to_earlier(cx: &mut TestAppContext) {
+        let told = Told::new("table-farewell", cx);
+        let hub = told.hub.clone();
+        let table = told.cx.update(|window, cx| {
+            let desk = cx.new(|_| Desk::new(hub));
+            cx.new(|cx| TableTab::new(desk, window, cx))
+        });
+        let seat = |id: &str| Seat {
+            id: Some(id.to_owned()),
+            title: id.to_owned(),
+            mood: Mood::LeaningBack,
+            ..Seat::default()
+        };
+        let council = || Party {
+            title: "Council".to_owned(),
+            head: Some(seat("lead")),
+            guests: vec![seat("guest")],
+        };
+        let sitting = || Scene {
+            parties: vec![council()],
+            ..Scene::default()
+        };
+        let over = || Scene {
+            over: vec![council()],
+            lounge: vec![seat("lead"), seat("other")],
+            ..Scene::default()
+        };
+        let mut shows = |mut scene: Scene| {
+            told.cx.update(|window, cx| {
+                table.update(cx, |table, cx| {
+                    let leave = table.farewells(&mut scene, cx);
+                    let says_goodbye = !leave.is_empty();
+                    table.follow(&scene, leave, window, cx);
+                    let places = [&scene.parties, &scene.over].map(Vec::len);
+                    (places, scene.lounge.len(), says_goodbye)
+                })
+            })
+        };
+        assert_eq!(shows(over()), ([0, 1], 2, false));
+        assert_eq!(shows(sitting()), ([1, 0], 0, false));
+        assert_eq!(shows(over()), ([1, 0], 1, true));
+        assert_eq!(shows(over()), ([1, 0], 1, false));
+        told.cx.executor().advance_clock(Duration::from_secs(6));
+        let mut shows = |mut scene: Scene| {
+            told.cx.update(|_, cx| {
+                table.update(cx, |table, cx| {
+                    table.farewells(&mut scene, cx);
+                    [&scene.parties, &scene.over].map(Vec::len)
+                })
+            })
+        };
+        assert_eq!(shows(over()), [0, 1]);
+        assert_eq!(shows(over()), [0, 1]);
+        drop(table);
+        told.end();
+    }
+
+    #[test]
+    fn guests_without_a_session_keep_apart() {
+        let nameless = Seat {
+            title: "Codex".to_owned(),
+            ..Seat::default()
+        };
+        let party = Party {
+            title: "Council".to_owned(),
+            head: None,
+            guests: vec![nameless.clone(), nameless],
+        };
+        let keys = keys_of(&party);
+        assert_ne!(keys[0], keys[1]);
+        assert_eq!(keys, keys_of(&party));
     }
 }

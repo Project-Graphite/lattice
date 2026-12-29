@@ -344,17 +344,61 @@ pub enum Companions {
     Bears,
     Pups,
     Cats,
+    Foxes,
+    Bunnies,
+    Penguins,
     Mixed,
 }
 
 impl Companions {
-    pub const CHOICES: [(&str, Self); 6] = [
+    pub const CHOICES: [(&str, Self); 9] = [
         ("None", Self::Nobody),
         ("Agents", Self::Characters),
         ("Bears", Self::Bears),
         ("Pups", Self::Pups),
         ("Cats", Self::Cats),
+        ("Foxes", Self::Foxes),
+        ("Bunnies", Self::Bunnies),
+        ("Penguins", Self::Penguins),
         ("All pets", Self::Mixed),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TablePlace {
+    #[default]
+    Plain,
+    Library,
+    Garden,
+    Space,
+}
+
+impl TablePlace {
+    pub const CHOICES: [(&str, Self); 4] = [
+        ("Plain", Self::Plain),
+        ("Library", Self::Library),
+        ("Garden", Self::Garden),
+        ("Space", Self::Space),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TableToy {
+    #[default]
+    PaperBall,
+    PaperPlane,
+    RubberBall,
+    Balloon,
+}
+
+impl TableToy {
+    pub const CHOICES: [(&str, Self); 4] = [
+        ("Paper ball", Self::PaperBall),
+        ("Paper plane", Self::PaperPlane),
+        ("Rubber ball", Self::RubberBall),
+        ("Balloon", Self::Balloon),
     ];
 }
 
@@ -622,6 +666,8 @@ pub struct Settings {
     pub sleep_after: SleepAfter,
     pub keep_awake: bool,
     pub companions: Companions,
+    pub table_place: TablePlace,
+    pub table_toy: TableToy,
     pub beacon_inside: bool,
     pub notify_needs_you: bool,
     pub notify_finished: bool,
@@ -726,6 +772,8 @@ impl Default for Settings {
             sleep_after: SleepAfter::Hour,
             keep_awake: false,
             companions: Companions::Nobody,
+            table_place: TablePlace::Plain,
+            table_toy: TableToy::PaperBall,
             beacon_inside: true,
             notify_needs_you: true,
             notify_finished: false,
@@ -1218,6 +1266,15 @@ mod tests {
             ),
             ("icons", names([Icons::Lucide, Icons::Material])),
             ("compact", Vec::new()),
+            (
+                "companions",
+                names(Companions::CHOICES.map(|(_, company)| company)),
+            ),
+            (
+                "table_place",
+                names(TablePlace::CHOICES.map(|(_, place)| place)),
+            ),
+            ("table_toy", names(TableToy::CHOICES.map(|(_, toy)| toy))),
             ("motion", names(motions)),
             (
                 "working_mark",

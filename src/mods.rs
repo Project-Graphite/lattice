@@ -1,6 +1,7 @@
 use crate::agents::Agent;
 use crate::custom;
 use crate::files;
+use crate::log_text;
 use crate::lsp::process::start_tree;
 use crate::settings::{Colour, OwnTheme};
 use crate::system;
@@ -885,6 +886,52 @@ pub fn run_quietly(run: &Run, folder: &Path) -> Result<String, String> {
 }
 
 pub fn run_for(patience: Duration, run: &Run, folder: &Path) -> Result<String, String> {
+    run_whole(patience, run, folder).map_err(|failure| failure.problem)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub problem: String,
+    pub said: String,
+}
+
+impl From<String> for Failure {
+    fn from(problem: String) -> Self {
+        Self {
+            said: problem.clone(),
+            problem,
+        }
+    }
+}
+
+pub fn seated(table: &Table, folder: &Path) -> Result<Vec<Gathering>, Failure> {
+    let output = run_whole(LONGEST_RUN, &table.run, folder)?;
+    Ok(gatherings(&output, table)?)
+}
+
+fn problem_in(said: &str) -> Option<String> {
+    let mut lines = said.lines().map(str::trim).filter(|line| !line.is_empty());
+    let first = lines.next()?;
+    let pointed = lines
+        .clone()
+        .skip_while(|line| *line != "Line |")
+        .filter_map(|line| line.strip_prefix('|').map(str::trim))
+        .filter(|line| !line.is_empty() && !line.starts_with('~'))
+        .collect::<Vec<_>>();
+    if !pointed.is_empty() {
+        return Some(pointed.join(" "));
+    }
+    let is_python = first.starts_with("Traceback (");
+    Some(
+        lines
+            .next_back()
+            .filter(|_| is_python)
+            .unwrap_or(first)
+            .to_owned(),
+    )
+}
+
+fn run_whole(patience: Duration, run: &Run, folder: &Path) -> Result<String, Failure> {
     let (child, tree) = start_tree(
         Command::new(program(
             &run.program,
@@ -920,15 +967,15 @@ pub fn run_for(patience: Duration, run: &Run, folder: &Path) -> Result<String, S
     if output.status.success() {
         Ok(text)
     } else {
-        let errors = String::from_utf8_lossy(&output.stderr);
-        Err(errors
-            .lines()
-            .chain(text.lines())
-            .find(|line| !line.trim().is_empty())
-            .map_or_else(
-                || format!("{} failed with {}", run.program, output.status),
-                |line| format!("{}: {}", run.program, line.trim()),
-            ))
+        let said = [String::from_utf8_lossy(&output.stderr).into_owned(), text]
+            .map(|said| log_text::plain(&said).trim().to_owned())
+            .into_iter()
+            .find(|said| !said.is_empty())
+            .unwrap_or_else(|| format!("{} failed with {}", run.program, output.status));
+        Err(Failure {
+            problem: problem_in(&said).unwrap_or_default(),
+            said,
+        })
     }
 }
 
@@ -1214,6 +1261,31 @@ mod tests {
     }
 
     #[test]
+    fn what_went_wrong_is_found_in_what_a_script_printed() {
+        let powershell = [
+            "\x1b[31;1mWhere-Object: \x1b[0mC:\\councils.ps1:21\x1b[0m",
+            "\x1b[31;1mLine |\x1b[0m",
+            "\x1b[36;1m  21 | \x1b[0m     $process = Get-Process -Id $_.pid\x1b[0m",
+            "\x1b[31;1m     | \x1b[31;1m     ~~~~~~~~~~~\x1b[0m",
+            "\x1b[31;1m     | \x1b[31;1mThe orchard gate\x1b[0m",
+            "\x1b[31;1m     | \x1b[31;1mis stuck.\x1b[0m",
+        ];
+        for (said, problem) in [
+            (
+                powershell.join("\r\n").as_str(),
+                "The orchard gate is stuck.",
+            ),
+            (
+                "Traceback (most recent call last):\n  File \"a.py\"\nValueError: no plums",
+                "ValueError: no plums",
+            ),
+            ("\nerror: no plums\nsee the log", "error: no plums"),
+        ] {
+            assert_eq!(problem_in(&log_text::plain(said)).unwrap(), problem);
+        }
+    }
+
+    #[test]
     fn a_quiet_command_gives_its_output_or_its_first_problem() {
         let [shell, flags @ ..] = system::SHELL_RUN;
         let run = |line: &str| Run {
@@ -1228,6 +1300,8 @@ mod tests {
         let here = std::env::temp_dir();
         assert_eq!(run_quietly(&run("echo hi"), &here).unwrap().trim(), "hi");
         assert!(run_quietly(&run("exit 3"), &here).is_err());
+        let failure = run_whole(LONGEST_RUN, &run("echo oops&& exit 3"), &here);
+        assert_eq!(failure, Err("oops".to_owned().into()));
         let long = here.join(format!("lattice-long-{}", std::process::id()));
         fs::create_dir_all(&long).unwrap();
         let line = if cfg!(windows) {

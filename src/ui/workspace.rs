@@ -2460,6 +2460,10 @@ impl Workspace {
             let shown = shown.contains(&tab.id) && !(self.covered && tab.view.is_page(cx));
             tab.view.show(shown, window, cx);
         }
+        let mut shown = self.tabs.iter().filter(|tab| shown.contains(&tab.id));
+        let over_page = !self.covered && shown.any(|tab| tab.view.is_page(cx));
+        self.company
+            .update(cx, |company, cx| company.stand_over(over_page, cx));
         self.tell_beside(cx);
         self.arrived(cx);
         self.watch(window, cx);

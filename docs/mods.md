@@ -183,7 +183,8 @@ Its result shows in the message bar.
 The round table seats all your agents together. This command groups agents working on the same task at their own table.
 It runs when you open the round table and at the interval set in `every` (seconds, minimum 10) while Lattice is in front and an agent is
 working or a custom table is visible. It does not run when the round table is disabled, runs in the mod's folder, and
-times out after one minute.
+times out after one minute. If a run fails, the last tables stay, and **Details** above them shows what the command
+printed.
 
 Lattice automatically seats child agents started from a session's shell as a council. If your table has the same `head`
 session as a council, yours replaces it.

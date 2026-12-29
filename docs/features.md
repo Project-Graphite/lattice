@@ -72,7 +72,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - **Duplicate a tab.** Web pages, terminals, diffs and file histories open a second time with **Duplicate** in the tab's menu.
 - **Split panes.** Drag a tab to the edge of a pane to split it, or to the middle to move it there.
 - **Drag between windows.** Pull a tab, session, file or workspace out to open it in its own window. Whatever runs in it keeps running.
-- **Tall windows.** On an upright monitor the side panels move below your work, panes stack, and a board sits above its conversation. Everything goes back when the window is wide again. **Settings > Look > Window layout** can keep it wide or tall.
+- **Tall windows.** On an upright monitor the side panels move below your work, panes stack, a board sits above its conversation, and the round table grows into the height. Everything goes back when the window is wide again. **Settings > Look > Window layout** can keep it wide or tall.
 - **Layouts.** Save several arrangements of panes and panels per workspace and switch with `Ctrl+Alt+L`.
 - **Groups.** These are lists in the side panel, not in the tab strip, and they stay after their tabs close. **Save to Groups** in a tab group's menu makes one. Keep related sessions, terminals, files, folders and pages together with a layout of their own. Open one with `Ctrl+Shift+1` to `9`, or message every listening session in it at once. **Import VS Code session groups** copies the ones from Claude Code's panel.
 - **Side bar.** Drag icons to the top, bottom, left or right, or hide the ones you don't use. **Reset the layout** restores the default.
@@ -145,8 +145,8 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - **Themes.** Choose from nine colour themes, each with a dark and a light version, including true black for OLED screens. Or make your own from a background and an accent.
 - **Details.** Set the accent, message colours, corners, spacing, code font, icons and zoom.
 - **Motion.** Choose Off, Calm, Default or Lively. When your system requests reduced motion, Lattice disables animations.
-- **Round table.** Your agents appear as characters who type while they work, raise a hand when they need you and doze when idle. Click one to open its session. Agents that another session started sit together as a council. A [mod](mods.md#tables-who-sits-together) can add tables of its own.
-- **Companions.** Under **Settings > Look**, let agents, bears, pups or cats walk along the bottom of the window, one for each running session. Off by default.
+- **Round table.** Your agents appear as characters who type while they work, raise a hand when they need you and doze when idle. Click one to open its session, stroke it or throw it. Click the toy to switch between a paper ball, a paper plane, a rubber ball and a balloon. Set the table in a plain room, a library, a garden or space. Agents that another session started sit together as a council: the task crosses the table to them, their pages pile up while they work, and each answer goes to the lead's shelf as a book. A [mod](mods.md#tables-who-sits-together) can add tables of its own.
+- **Companions.** Under **Settings > Look**, let agents, bears, pups, cats, foxes, bunnies or penguins walk along the bottom of the window, one for each running session. Stroke them, throw them, give them a treat or throw the ball. Off by default.
 
 ## Mods
 

@@ -121,6 +121,20 @@ impl Tones {
             muted: ink.muted,
         }
     }
+
+    fn faded(self, share: f32) -> Self {
+        Self {
+            body: self.body.opacity(share),
+            metal: self.metal.opacity(share),
+            shade: self.shade.opacity(share),
+            deep: self.deep.opacity(share),
+            paper: self.paper.opacity(share),
+            warning: self.warning.opacity(share),
+            positive: self.positive.opacity(share),
+            danger: self.danger.opacity(share),
+            muted: self.muted.opacity(share),
+        }
+    }
 }
 
 pub type At = (f32, f32);
@@ -152,12 +166,16 @@ pub enum Face {
     Usual,
     Startled,
     Peeking,
+    Happy,
+    Yawning,
 }
 
 #[derive(Clone, Copy)]
 pub struct Act {
     pub persona: Persona,
+    pub was: Mood,
     pub mood: Mood,
+    pub eased: f32,
     pub time: f32,
     pub pose: Pose,
     pub face: Face,
@@ -169,13 +187,27 @@ impl Act {
     pub fn of(persona: Persona, mood: Mood, time: f32) -> Self {
         Self {
             persona,
+            was: mood,
             mood,
+            eased: 1.,
             time,
             pose: Pose::default(),
             face: Face::default(),
             glance: (0., 0.),
             raised: 0.,
         }
+    }
+
+    fn between(self, of: impl Fn(Mood) -> f32) -> f32 {
+        mixed((of(self.was), 0.), (of(self.mood), 0.), self.eased).0
+    }
+
+    fn changes(self) -> bool {
+        self.eased > 0. && self.eased < 0.5
+    }
+
+    fn blinks(self) -> bool {
+        self.changes() || blinking(self.time)
     }
 }
 
@@ -186,13 +218,22 @@ pub struct Pen<'a> {
     pub pose: Pose,
 }
 
-impl Pen<'_> {
+impl<'a> Pen<'a> {
+    pub fn new(window: &'a mut Window, origin: Point<Pixels>, scale: f32) -> Self {
+        Self {
+            window,
+            origin,
+            scale,
+            pose: Pose::default(),
+        }
+    }
+
     fn spot(&self, at: At) -> Point<Pixels> {
         let (x, y) = self.pose.put(at);
         self.origin + point(px(x * self.scale), px(y * self.scale))
     }
 
-    fn paint(&mut self, path: PathBuilder, color: Hsla) {
+    fn paint(&mut self, path: PathBuilder, color: impl Into<Background>) {
         if let Ok(path) = path.build() {
             self.window.paint_path(path, color);
         }
@@ -209,6 +250,18 @@ impl Pen<'_> {
     }
 
     pub fn polygon(&mut self, points: &[At], color: Hsla) {
+        self.filled(points, color);
+    }
+
+    pub fn slope(&mut self, points: &[At], angle: f32, [from, to]: [Hsla; 2]) {
+        let from = linear_color_stop(from, 0.);
+        self.filled(
+            points,
+            linear_gradient(angle, from, linear_color_stop(to, 1.)),
+        );
+    }
+
+    fn filled(&mut self, points: &[At], color: impl Into<Background>) {
         let mut path = PathBuilder::fill();
         let points = points.iter().map(|&at| self.spot(at)).collect::<Vec<_>>();
         path.add_polygon(&points, true);
@@ -216,6 +269,10 @@ impl Pen<'_> {
     }
 
     pub fn line(&mut self, points: &[At], width: f32, color: Hsla) {
+        self.strokes(&[points], width, color);
+    }
+
+    pub fn strokes(&mut self, lines: &[impl AsRef<[At]>], width: f32, color: Hsla) {
         let mut path = PathBuilder::default();
         path.style = PathStyle::Stroke(StrokeOptions {
             line_width: width * self.scale,
@@ -223,11 +280,13 @@ impl Pen<'_> {
             line_join: LineJoin::Round,
             miter_limit: 4.,
         });
-        for (order, &at) in points.iter().enumerate() {
-            if order == 0 {
-                path.move_to(self.spot(at));
-            } else {
-                path.line_to(self.spot(at));
+        for line in lines {
+            for (order, &at) in line.as_ref().iter().enumerate() {
+                if order == 0 {
+                    path.move_to(self.spot(at));
+                } else {
+                    path.line_to(self.spot(at));
+                }
             }
         }
         self.paint(path, color);
@@ -240,11 +299,12 @@ impl Pen<'_> {
         self.line(&points, width, color);
     }
 
-    fn ellipse_points((x, y): At, (rx, ry): At, turn: f32, from: f32, to: f32) -> Vec<At> {
+    pub fn ellipse_points((x, y): At, (rx, ry): At, turn: f32, from: f32, to: f32) -> Vec<At> {
         let (sin, cos) = turn.sin_cos();
-        (0..=40)
+        let steps = if rx > 100. { 120 } else { 40 };
+        (0..=steps)
             .map(|step| {
-                let (up, across) = (from + (to - from) * step as f32 / 40.).sin_cos();
+                let (up, across) = (from + (to - from) * step as f32 / steps as f32).sin_cos();
                 let (dx, dy) = (across * rx, up * ry);
                 (x + dx * cos - dy * sin, y + dx * sin + dy * cos)
             })
@@ -256,7 +316,38 @@ impl Pen<'_> {
     }
 
     pub fn dot(&mut self, middle: At, radius: f32, color: Hsla) {
-        self.oval(middle, (radius, radius), 0., color);
+        if self.pose.squash != 0. {
+            return self.oval(middle, (radius, radius), 0., color);
+        }
+        let reach = px(radius * self.scale);
+        let middle = self.spot(middle) - point(reach, reach);
+        let bounds = Bounds::new(middle, size(reach * 2., reach * 2.));
+        self.window
+            .paint_quad(fill(bounds, color).corner_radii(reach));
+    }
+
+    pub fn heart(&mut self, (x, y): At, size: f32, color: Hsla) {
+        let at = |across: f32, down: f32| (x + across * size, y + down * size);
+        self.shape(
+            at(0., 0.9),
+            &[
+                [at(-1.4, 0.), at(-0.9, -1.1), at(0., -0.4)],
+                [at(0.9, -1.1), at(1.4, 0.), at(0., 0.9)],
+            ],
+            color,
+        );
+    }
+
+    pub fn hearts(&mut self, (x, y): At, passed: f32, color: Hsla) {
+        for order in 0..3 {
+            let rise = passed * 0.8 - order as f32 * 0.22;
+            if (0. ..1.).contains(&rise) {
+                let sway = (rise * 7. + order as f32 * 2.).sin() * 4.;
+                let at = (x + (order as f32 - 1.) * 13. + sway, y - rise * 30.);
+                let color = color.opacity((3. - 3. * rise).min(1.));
+                self.heart(at, 3.5 + rise * 3., color);
+            }
+        }
     }
 
     pub fn arc(
@@ -295,6 +386,13 @@ impl Pen<'_> {
     }
 }
 
+pub fn mixed(from: At, to: At, share: f32) -> At {
+    (
+        from.0 + (to.0 - from.0) * share,
+        from.1 + (to.1 - from.1) * share,
+    )
+}
+
 pub fn along(from: At, over: At, to: At, share: f32) -> At {
     let rest = 1. - share;
     (
@@ -323,17 +421,14 @@ pub fn perform(window: &mut Window, origin: Point<Pixels>, height: f32, act: Act
         ..
     } = act;
     let scale = height / 100. * persona.size();
-    let mut pen = Pen {
-        window,
-        origin: origin + point(px(height / 2. - 50. * scale), px(height - 100. * scale)),
-        scale,
-        pose: act.pose,
-    };
-    let breath = match mood {
+    let corner = point(px(height / 2. - 50. * scale), px(height - 100. * scale));
+    let mut pen = Pen::new(window, origin + corner, scale);
+    pen.pose = act.pose;
+    let breath = act.between(|mood| match mood {
         Mood::Dozing => (time * 1.4).sin() * 1.6,
         Mood::Typing | Mood::Scribbling => (time * 5.).sin() * 0.5,
         _ => (time * 2.).sin() * 0.6,
-    };
+    });
     match persona {
         Persona::Coder | Persona::Mini | Persona::Senior | Persona::Gpt => {
             codex(&mut pen, act, breath, tones)
@@ -344,7 +439,7 @@ pub fn perform(window: &mut Window, origin: Point<Pixels>, height: f32, act: Act
         _ => claude(&mut pen, act, breath, tones),
     }
     if act.face == Face::Usual || mood != Mood::Dozing {
-        signs(&mut pen, mood, time, tones);
+        signs(&mut pen, mood, time, tones.faded(act.eased));
     }
 }
 
@@ -357,7 +452,18 @@ fn eyes(pen: &mut Pen, at: f32, gap: f32, act: Act, color: Hsla) {
     for side in [-1., 1.] {
         let x = 50. + side * gap;
         match act.mood {
-            _ if act.face == Face::Startled => pen.dot((x, at - 1.), 4.8, color),
+            _ if act.face == Face::Startled => pen.dot((x + across, at - 1. + down), 4.8, color),
+            _ if act.face == Face::Happy => pen.bend(
+                (x - 4.5, at + 2.),
+                (x, at - 5.5),
+                (x + 4.5, at + 2.),
+                2.8,
+                color,
+            ),
+            _ if act.face == Face::Yawning => {
+                pen.bend((x - 4., at), (x, at + 2.5), (x + 4., at), 2.4, color)
+            }
+            _ if act.changes() => pen.line(&[(x - 3., at), (x + 3., at)], 2.4, color),
             Mood::Dozing if act.face == Face::Peeking && side > 0. => {
                 pen.dot((x + across, at + down), 3.1, color)
             }
@@ -377,7 +483,7 @@ fn eyes(pen: &mut Pen, at: f32, gap: f32, act: Act, color: Hsla) {
                 pen.arc((x, at), (5., 5.), 0., (0., TAU), 1.8, color);
                 pen.dot((x, at), 1.7, color);
             }
-            _ if blinking(act.time) => pen.line(&[(x - 3., at), (x + 3., at)], 2.4, color),
+            _ if act.blinks() => pen.line(&[(x - 3., at), (x + 3., at)], 2.4, color),
             Mood::Thinking => pen.dot((x + 1.2 + across, at - 1.6 + down), 3.1, color),
             Mood::Typing | Mood::Scribbling => pen.dot((x + across, at + 1.4 + down), 3.1, color),
             Mood::Calling => pen.dot((x + across, at + down), 3.6, color),
@@ -388,6 +494,10 @@ fn eyes(pen: &mut Pen, at: f32, gap: f32, act: Act, color: Hsla) {
 fn mouth(pen: &mut Pen, at: f32, act: Act, color: Hsla) {
     match act.mood {
         _ if act.face == Face::Startled => pen.oval((50., at + 1.), (3., 3.8), 0., color),
+        _ if act.face == Face::Yawning => pen.oval((50., at + 2.5), (4., 5.4), 0., color),
+        _ if act.face == Face::Happy => {
+            pen.bend((43., at - 1.), (50., at + 8.), (57., at - 1.), 2.6, color)
+        }
         Mood::Calling => pen.oval((50., at + 1.), (3.6, 4.4), 0., color),
         Mood::Staring => pen.line(&[(46., at), (54., at)], 2.2, color),
         Mood::Broken => pen.bend((45., at + 2.), (50., at - 3.), (55., at + 2.), 2.2, color),
@@ -400,31 +510,37 @@ fn mouth(pen: &mut Pen, at: f32, act: Act, color: Hsla) {
 }
 
 fn hands(act: Act) -> [At; 2] {
+    let (was, now) = (hands_in(act.was, act), hands_in(act.mood, act));
+    [0, 1].map(|side| mixed(was[side], now[side], act.eased))
+}
+
+fn hands_in(mood: Mood, act: Act) -> [At; 2] {
     let (time, raised) = (act.time, act.raised);
     let tap = |phase: f32| (time * 13. + phase).sin().max(0.) * 3.5;
-    match act.mood {
+    let up = |hands: [At; 2]| {
+        [
+            mixed(hands[0], (12., 30.), raised),
+            mixed(hands[1], (88., 30.), raised),
+        ]
+    };
+    match mood {
         mood if act.face == Face::Startled && mood != Mood::Calling => [(13., 62.), (87., 62.)],
-        Mood::Typing => [(26., 95. - tap(0.)), (74., 95. - tap(PI))],
-        Mood::Scribbling => [(30., 95.), (62. + (time * 9.).sin() * 4., 90.)],
-        Mood::Thinking => [(32., 95.), (60., 72. + (time * 2.).sin() * 0.8)],
+        Mood::Typing => up([(26., 95. - tap(0.)), (74., 95. - tap(PI))]),
+        Mood::Scribbling => up([(30., 95.), (62. + (time * 9.).sin() * 4., 90.)]),
+        Mood::Thinking => up([(32., 95.), (60., 72. + (time * 2.).sin() * 0.8)]),
         Mood::Calling => [(32., 95.), (90. + (time * 7.).sin() * 5., 26.)],
         Mood::LeaningBack => [
             (30. - raised * 18., 34. - raised * 14.),
             (70. + raised * 18., 34. - raised * 14.),
         ],
-        Mood::Sipping => [
-            (30., 95.),
-            (
-                68. + raised * 12.,
-                84. - ((time * 0.9).sin().max(0.).powi(6) * 20.).max(raised * 30.),
-            ),
-        ],
-        _ => [(36., 94.), (64., 94.)],
+        Mood::Sipping => [(30., 95.), (68. + raised * 4., 84. - raised * 26.)],
+        _ => up([(36., 94.), (64., 94.)]),
     }
 }
 
 fn folded(pen: &mut Pen, act: Act, color: Hsla) {
-    if act.mood == Mood::LeaningBack {
+    let share = act.between(|mood| f32::from(mood == Mood::LeaningBack));
+    if share > 0. {
         for side in [-1., 1.] {
             let shoulder = (50. + side * 22., 80.);
             let elbow = (50. + side * 47., 49. + act.raised * 8.);
@@ -432,7 +548,9 @@ fn folded(pen: &mut Pen, act: Act, color: Hsla) {
                 50. + side * (18. + act.raised * 27.),
                 33. - act.raised * 13.,
             );
-            pen.line(&[shoulder, elbow, hand], 10., color);
+            let down = (50. + side * 16., 94.);
+            let elbow = mixed((50. + side * 24., 90.), elbow, share);
+            pen.line(&[shoulder, elbow, mixed(down, hand, share)], 10., color);
         }
     }
 }
@@ -452,7 +570,7 @@ fn floating(act: Act) -> [At; 2] {
         _ if act.face == Face::Startled => hands(act),
         Mood::Typing | Mood::Scribbling | Mood::Sipping => hands(act),
         _ => {
-            let raised = act.raised * 44.;
+            let raised = act.raised * 50.;
             [(12., 80. + lift - raised), (88., 80. - lift - raised)]
         }
     }
@@ -460,7 +578,27 @@ fn floating(act: Act) -> [At; 2] {
 
 fn props(pen: &mut Pen, act: Act, tones: Tones, hand: Hsla, held: [At; 2]) {
     let [left, right] = held;
-    match act.mood {
+    let origin = pen.origin;
+    for (mood, shown) in [(act.was, 1. - act.eased), (act.mood, act.eased)] {
+        if shown > 0. {
+            pen.origin.y = origin.y + px((1. - shown) * 12. * pen.scale);
+            prop(pen, mood, right, tones.faded(shown));
+        }
+    }
+    pen.origin = origin;
+    let shown: &[At] = match act.mood {
+        Mood::LeaningBack if held == hands(act) => &[],
+        Mood::Sipping => &[left],
+        _ => &[left, right],
+    };
+    for &at in shown {
+        pen.oval(at, (7.6, 6.4), 0., tones.deep);
+        pen.oval(at, (6.2, 5.), 0., hand);
+    }
+}
+
+fn prop(pen: &mut Pen, mood: Mood, right: At, tones: Tones) {
+    match mood {
         Mood::Typing => {
             pen.block((31., 76.), (38., 24.), 4., tones.deep);
             pen.block((33., 78.), (34., 22.), 3., tones.shade);
@@ -492,6 +630,7 @@ fn props(pen: &mut Pen, act: Act, tones: Tones, hand: Hsla, held: [At; 2]) {
                 2.4,
                 tones.paper,
             );
+            pen.block((right.0 - 8., right.1 - 9.), (17., 18.), 4., tones.shade);
             pen.block((right.0 - 7., right.1 - 8.), (15., 16.), 3., tones.paper);
             pen.line(
                 &[(right.0 - 4., right.1 - 3.), (right.0 + 5., right.1 - 3.)],
@@ -500,15 +639,6 @@ fn props(pen: &mut Pen, act: Act, tones: Tones, hand: Hsla, held: [At; 2]) {
             );
         }
         _ => {}
-    }
-    let shown: &[At] = match act.mood {
-        Mood::LeaningBack if held == hands(act) => &[],
-        Mood::Sipping => &[left],
-        _ => &[left, right],
-    };
-    for &at in shown {
-        pen.oval(at, (7.6, 6.4), 0., tones.deep);
-        pen.oval(at, (6.2, 5.), 0., hand);
     }
 }
 
@@ -656,7 +786,7 @@ fn codex(pen: &mut Pen, act: Act, breath: f32, tones: Tones) {
     let glyph = tones.body;
     match mood {
         Mood::Thinking | Mood::Typing | Mood::Scribbling
-            if act.face == Face::Usual && !blinking(time) =>
+            if act.face == Face::Usual && !act.blinks() =>
         {
             let (x, y) = (50. + act.glance.0, y + act.glance.1);
             pen.line(
@@ -739,19 +869,21 @@ fn antigravity(pen: &mut Pen, act: Act, tones: Tones) {
         time,
         ..
     } = act;
-    let float = match mood {
+    let float = act.between(|mood| match mood {
         Mood::Dozing => 5. + (time * 1.1).sin() * 1.5,
         _ => (time * 1.9).sin() * 3.,
-    };
+    });
     let y = 49. + float;
     let middle = (50., y + 8.);
     let (tilt, ring) = (-0.24, (45., 13.));
-    pen.oval(
-        (50., 97.),
-        (22. - float * 0.6, 3.6),
-        0.,
-        tones.shade.opacity(0.45),
-    );
+    if act.pose.about != (50., 50.) {
+        pen.oval(
+            (50., 97.),
+            (22. - float * 0.6, 3.6),
+            0.,
+            tones.shade.opacity(0.45),
+        );
+    }
     pen.arc(middle, ring, tilt, (PI, TAU), 3.2, tones.shade);
     if persona == Persona::Flash {
         pen.polygon(
@@ -830,17 +962,17 @@ pub fn signs(pen: &mut Pen, mood: Mood, time: f32, tones: Tones) {
             }
         }
         Mood::Thinking => {
-            let shown = (time * 2.2).rem_euclid(4.) as usize;
+            let shown = (time * 2.2).rem_euclid(4.);
             for (order, (at, radius)) in [((79., 28.), 2.4), ((87., 19.), 3.4), ((96., 8.), 4.8)]
                 .into_iter()
                 .enumerate()
             {
-                let strength = if time == 0. || order < shown {
+                let lit = if time == 0. {
                     1.
                 } else {
-                    0.25
+                    (shown - order as f32).clamp(0., 1.) * (4. - shown).min(1.)
                 };
-                pen.dot(at, radius, tones.muted.opacity(strength));
+                pen.dot(at, radius, tones.muted.opacity(0.25 + 0.75 * lit));
             }
         }
         Mood::Calling => {

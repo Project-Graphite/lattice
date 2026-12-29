@@ -1,19 +1,25 @@
+mod pets;
+
 use super::cast::{self, Act, At, Face, Pen, Persona, Pose, Tones};
 use super::desk::Desk;
+use super::motion;
 use super::parts::{HubExt, Pressed, tip};
-use super::toss::{self, Body, Clock, GRAVITY, Held, Holds, Room};
+use super::play::goes;
+use super::table::drawn::plaything;
+use super::toss::{self, Body, Clock, Flight, Held, Holds, Room, Strokes};
 use super::{Hub, Open};
 use crate::files;
 use crate::live::{Activity, LiveSession};
 use crate::seats::Mood;
-use crate::settings::Companions;
-use crate::theme::ink;
+use crate::settings::{Companions, TableToy};
+use crate::theme::{Ink, ink};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use pets::{Manner, Pet};
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -21,141 +27,21 @@ const MOST: usize = 24;
 const STRIP: f32 = 46.;
 const FIGURE: f32 = 40.;
 const HANG: f32 = 11.;
-const SHAKE: f32 = 0.6;
 const SPEED: f32 = 24.;
+const TROT: f32 = 84.;
 const STRIDE: f32 = 0.42;
-const FRAME: Duration = Duration::from_millis(70);
+const PLAYS: Duration = Duration::from_millis(12);
 const QUIET_FRAME: Duration = Duration::from_millis(400);
-const SCARVES: [u32; 6] = [0xE5484D, 0xF5A524, 0x30A46C, 0x3E8FD8, 0x8E6FD8, 0xD8598F];
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Pet {
-    Bear,
-    Pup,
-    Cat,
-}
-
-impl Pet {
-    fn of(company: Companions, look: u64) -> Option<Self> {
-        match company {
-            Companions::Bears => Some(Self::Bear),
-            Companions::Pups => Some(Self::Pup),
-            Companions::Cats => Some(Self::Cat),
-            Companions::Mixed => Some([Self::Bear, Self::Pup, Self::Cat][look as usize % 3]),
-            Companions::Characters | Companions::Nobody => None,
-        }
-    }
-
-    fn furs(self) -> [u32; 4] {
-        match self {
-            Self::Bear => [0x9A6A44, 0x6F4E37, 0xC79A6B, 0xE2D2B8],
-            Self::Pup => [0xD29A55, 0xE6C897, 0x7A5A44, 0xBFB7AD],
-            Self::Cat => [0xE08E45, 0x7C7C88, 0x5A5A66, 0xE9DCC6],
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Flight {
-    body: Body,
-    slack: At,
-    squash: f32,
-    squashing: f32,
-    age: f32,
-    shaken: f32,
-}
-
-impl Flight {
-    fn new(body: Body) -> Self {
-        Self {
-            body,
-            slack: (0., 0.),
-            squash: 0.,
-            squashing: 0.,
-            age: 0.,
-            shaken: 0.,
-        }
-    }
-
-    fn hangs(&self, from: At) -> At {
-        let (sin, cos) = self.body.turn.sin_cos();
-        (from.0 - sin * HANG, from.1 + cos * HANG)
-    }
-
-    fn caught(&mut self, by: At) {
-        self.body.turn -= (self.body.turn / TAU).round() * TAU;
-        self.shaken = 0.;
-        let hangs = self.hangs(by);
-        self.slack = (self.body.at.0 - hangs.0, self.body.at.1 - hangs.1);
-    }
-
-    fn passes(&mut self, seconds: f32) {
-        self.age += seconds;
-        self.squashing -= (self.squash * 700. + self.squashing * 18.) * seconds;
-        self.squash = (self.squash + self.squashing * seconds).clamp(-0.3, 0.3);
-    }
-
-    fn dangles(&mut self, seconds: f32, from: At, across: f32, room: &Room) {
-        self.passes(seconds);
-        let lean = (across * 0.0008).clamp(-1., 1.);
-        self.body.spin += ((lean - self.body.turn) * 160. - self.body.spin * 7.) * seconds;
-        self.body.turn += self.body.spin * seconds;
-        let left = 1. - 14. * seconds;
-        self.slack = (self.slack.0 * left, self.slack.1 * left);
-        let hangs = self.hangs(from);
-        self.body.at = (hangs.0 + self.slack.0, hangs.1 + self.slack.1);
-        self.body.at = self.body.kept(room);
-    }
-
-    fn falls(&mut self, seconds: f32, room: &Room) -> bool {
-        self.passes(seconds);
-        let Some(hit) = self.body.moves(seconds, room) else {
-            return true;
-        };
-        let crooked = (self.body.turn / TAU).round() * TAU - self.body.turn;
-        let righting = if crooked.abs() > 0.08 {
-            (crooked.abs() * 85.).max(100.)
-        } else {
-            0.
-        };
-        let up = (hit * 0.46).max(righting);
-        if up > 90. {
-            let tumbles = if hit > 1_000. && self.body.speed.0.abs() > 300. {
-                TAU.copysign(self.body.speed.0)
-            } else {
-                0.
-            };
-            self.squashing += hit * 0.012;
-            self.body.spin = (crooked + tumbles) * GRAVITY / (2. * up);
-            self.body.speed = (self.body.speed.0 * 0.75, -up);
-            return true;
-        }
-        self.body.turn = 0.;
-        self.body.spin = 0.;
-        self.body.slides(1_100. * seconds);
-        if self.body.speed.0 == 0. {
-            self.shaken += seconds;
-        }
-        self.shaken < SHAKE
-    }
-
-    fn kicks(&self) -> bool {
-        self.shaken == 0.
-    }
-
-    fn pose(&self) -> Pose {
-        let shakes = if self.shaken > 0. {
-            (self.shaken * 42.).sin() * 0.2 * (1. - self.shaken / SHAKE)
-        } else {
-            0.
-        };
-        Pose {
-            turn: self.body.turn + shakes,
-            squash: self.squash,
-            about: (50., 50.),
-        }
-    }
-}
+const BOWL: f32 = 44.;
+const BALL: f32 = 8.;
+const CRUMB: f32 = 4.;
+const TREATS: usize = 6;
+const EATS: f32 = 0.9;
+const ENJOYS: f32 = 1.6;
+const HOPS: f32 = 1.5;
+const NODS_OFF: f32 = 0.7;
+const FUN: f32 = 9.;
+const CLOSE: f32 = 44.;
 
 struct Walker {
     look: u64,
@@ -166,6 +52,12 @@ struct Walker {
     walked: f32,
     left: bool,
     flight: Option<Flight>,
+    activity: Activity,
+    asleep: f32,
+    up: f32,
+    joy: f32,
+    hop: f32,
+    alone: f32,
 }
 
 impl Walker {
@@ -180,6 +72,12 @@ impl Walker {
             walked: 0.,
             left: false,
             flight: None,
+            activity: Activity::Working,
+            asleep: 0.,
+            up: 0.,
+            joy: 0.,
+            hop: 0.,
+            alone: 6.,
         };
         this.x = this.roll();
         this.goal = this.roll();
@@ -194,25 +92,70 @@ impl Walker {
         (self.luck >> 40) as f32 / (1 << 24) as f32
     }
 
+    fn steps(&mut self, to: f32, speed: f32, seconds: f32, width: f32) -> bool {
+        let (ahead, step) = ((to - self.x) * width, speed * seconds);
+        if ahead.abs() <= step {
+            self.x = to;
+            return true;
+        }
+        self.left = ahead < 0.;
+        self.x += step.copysign(ahead) / width;
+        self.walked += step * (SPEED / speed).sqrt();
+        false
+    }
+
     fn walk(&mut self, seconds: f32, width: f32) {
         self.rest -= seconds;
-        if self.rests() {
-            return;
-        }
-        let (ahead, step) = ((self.goal - self.x) * width, SPEED * seconds);
-        if ahead.abs() <= step {
-            self.x = self.goal;
+        if !self.rests() && self.steps(self.goal, SPEED, seconds, width) {
             self.goal = self.roll();
             self.rest = 3. + self.roll() * 11.;
-        } else {
-            self.left = ahead < 0.;
-            self.x += step.copysign(ahead) / width;
-            self.walked += step;
         }
     }
 
     fn rests(&self) -> bool {
         self.rest > 0.
+    }
+
+    fn is_free(&self) -> bool {
+        self.flight.is_none() && self.activity != Activity::NeedsYou
+    }
+
+    fn strolls(&self) -> bool {
+        self.flight.is_none() && self.activity == Activity::Working && self.hop <= 0.
+    }
+
+    fn dozes(&self) -> bool {
+        let has_nothing_to_do = matches!(self.activity, Activity::Finished | Activity::Idle);
+        has_nothing_to_do && self.up <= 0. && self.flight.is_none()
+    }
+
+    fn lives(&mut self, seconds: f32) {
+        for left in [&mut self.up, &mut self.joy, &mut self.hop, &mut self.alone] {
+            *left = (*left - seconds).max(0.);
+        }
+        let towards = if self.dozes() { seconds } else { -seconds };
+        self.asleep = (self.asleep + towards / NODS_OFF).clamp(0., 1.);
+    }
+
+    fn waves(&self, time: f32) -> f32 {
+        if self.activity == Activity::NeedsYou {
+            (time.rem_euclid(4.) / 1.6 * PI)
+                .min(PI)
+                .sin()
+                .max(0.)
+                .sqrt()
+        } else {
+            0.
+        }
+    }
+
+    fn moves(&self, time: f32) -> bool {
+        self.flight.is_some()
+            || self.joy > 0.
+            || self.hop > 0.
+            || self.asleep != f32::from(self.dozes())
+            || self.waves(time) > 0.05
+            || self.strolls() && !self.rests()
     }
 
     fn body(&self, width: f32) -> Body {
@@ -228,14 +171,13 @@ impl Walker {
     fn lifted(&mut self, by: At, width: f32) {
         let body = self.body(width);
         self.flight
-            .get_or_insert_with(|| Flight::new(body))
+            .get_or_insert_with(|| Flight::new(body, HANG))
             .caught(by);
     }
 
     fn thrown(&mut self, speed: At) {
         if let Some(flight) = &mut self.flight {
-            flight.body.speed = speed;
-            flight.body.spin += (speed.0 * 0.008).clamp(-14., 14.);
+            flight.thrown(speed);
         }
     }
 
@@ -252,6 +194,7 @@ impl Walker {
             self.flight = None;
             self.goal = self.roll();
             self.rest = 1.;
+            self.up = 4.;
         }
     }
 
@@ -265,21 +208,351 @@ impl Walker {
                 if walker.flight.is_none() {
                     body.speed.1 -= 180.;
                 }
-                walker.flight.get_or_insert_with(|| Flight::new(body)).body = body;
+                walker
+                    .flight
+                    .get_or_insert_with(|| Flight::new(body, HANG))
+                    .body = body;
             }
         }
+    }
+}
+
+struct Treat {
+    body: Body,
+    lies: bool,
+    left: f32,
+}
+
+enum Grabbed {
+    Walker(String),
+    Ball(At),
+}
+
+#[derive(Clone, Copy)]
+enum Wish {
+    Treat(usize),
+    Ball(f32),
+}
+
+struct Yard {
+    walkers: BTreeMap<String, Walker>,
+    ball: Body,
+    rolls: bool,
+    touched: bool,
+    fun: f32,
+    treats: Vec<Treat>,
+    held: Option<Held<Grabbed>>,
+    chased: bool,
+    width: f32,
+    top: f32,
+    time: f32,
+}
+
+impl Yard {
+    fn new() -> Self {
+        Self {
+            walkers: BTreeMap::new(),
+            ball: Body::new((0., 0.), BALL),
+            rolls: false,
+            touched: false,
+            fun: 0.,
+            treats: Vec::new(),
+            held: None,
+            chased: false,
+            width: FIGURE * 2.,
+            top: 0.,
+            time: 0.,
+        }
+    }
+
+    fn follow(&mut self, present: &BTreeMap<&str, &LiveSession>, width: f32, top: f32) {
+        (self.width, self.top) = (width, top);
+        self.walkers
+            .retain(|id, _| present.contains_key(id.as_str()));
+        for (id, session) in present {
+            if let Some(walker) = self.walkers.get_mut(*id) {
+                walker.activity = session.activity;
+            } else {
+                let mut walker = Walker::new(id);
+                walker.activity = session.activity;
+                walker.asleep = f32::from(walker.dozes());
+                self.walkers.insert((*id).to_owned(), walker);
+            }
+        }
+        if self.touched {
+            self.ball.at.0 = self.ball.at.0.min(width - BALL);
+        } else {
+            self.ball.at = (width - 1.5 * BALL, STRIP - BALL);
+        }
+    }
+
+    fn settle(&mut self) {
+        self.held = None;
+        self.treats.clear();
+        self.rolls = false;
+        self.fun = 0.;
+        for walker in self.walkers.values_mut() {
+            walker.flight = None;
+        }
+    }
+
+    fn lift(&mut self) {
+        if let Some(held) = self.held.as_ref().filter(|held| held.lifted)
+            && let Grabbed::Walker(id) = &held.what
+            && let Some(walker) = self.walkers.get_mut(id)
+        {
+            walker.lifted(held.to, self.width);
+        }
+    }
+
+    fn let_go(&mut self, now: Instant) {
+        let Some(held) = self.held.take() else {
+            return;
+        };
+        let speed = held.hand.speed(now);
+        match &held.what {
+            Grabbed::Walker(id) => {
+                if let Some(walker) = self.walkers.get_mut(id).filter(|_| held.lifted) {
+                    walker.thrown(speed);
+                }
+            }
+            Grabbed::Ball(_) => {
+                self.ball.speed = if held.lifted {
+                    speed
+                } else if self.ball.at.0 > self.width / 2. {
+                    (-420., -640.)
+                } else {
+                    (420., -640.)
+                };
+                (self.rolls, self.touched, self.fun) = (true, true, FUN);
+            }
+        }
+    }
+
+    fn gives(&mut self) {
+        if self.treats.len() < TREATS {
+            let luck = files::hashed((self.time.to_bits(), self.treats.len())) % 1_000;
+            let mut body = Body::new((self.width, STRIP - 18.), CRUMB);
+            body.gravity = 1_100.;
+            body.speed = (-120. - luck as f32 * 0.7, -330.);
+            self.treats.push(Treat {
+                body,
+                lies: false,
+                left: 1.,
+            });
+        }
+    }
+
+    fn is_held(&self, id: &str) -> bool {
+        let held = self.held.as_ref();
+        held.is_some_and(|held| matches!(&held.what, Grabbed::Walker(who) if who == id))
+    }
+
+    fn passes(&mut self, seconds: f32, now: Instant) {
+        let room = Room {
+            width: self.width,
+            top: self.top,
+            bottom: STRIP,
+            ledges: &[],
+        };
+        let held = self.held.as_ref().filter(|held| held.lifted);
+        let mut free = Vec::new();
+        for (id, walker) in &mut self.walkers {
+            match held.filter(|held| matches!(&held.what, Grabbed::Walker(who) if who == id)) {
+                Some(held) => {
+                    let pull = held.hand.pull(now);
+                    if pull.speed.0.abs() > 60. {
+                        walker.left = pull.speed.0 < 0.;
+                    }
+                    if let Some(flight) = &mut walker.flight {
+                        flight.dangles(seconds, held.to, pull, &room);
+                    }
+                }
+                None => {
+                    walker.flies(seconds, &room);
+                    free.push(walker);
+                }
+            }
+        }
+        if let Some(Held {
+            what: Grabbed::Ball(away),
+            to,
+            ..
+        }) = held
+        {
+            let was = self.ball.at.0;
+            self.ball.at = (to.0 + away.0, to.1 + away.1);
+            self.ball.at = self.ball.kept(&room);
+            self.ball.turn += (self.ball.at.0 - was) / BALL;
+        } else {
+            for walker in &mut free {
+                if let Some(flight) = &mut walker.flight
+                    && flight.body.bumps(&mut self.ball, 140.)
+                {
+                    (self.rolls, self.touched) = (true, true);
+                }
+            }
+            if self.rolls {
+                let toy = TableToy::RubberBall;
+                self.rolls = goes(toy, &mut self.ball, &mut 1., seconds, &room);
+            }
+        }
+        while let Some(one) = free.pop() {
+            for other in &mut free {
+                one.bumps(other, room.width);
+            }
+        }
+        for treat in self.treats.iter_mut().filter(|treat| !treat.lies) {
+            if treat.body.moves(seconds, &room).is_some() {
+                treat.body.slides(700. * seconds);
+                treat.lies = treat.body.speed.0 == 0.;
+            }
+        }
+    }
+
+    fn wishes(&self) -> BTreeMap<String, Wish> {
+        let mut wishes = BTreeMap::new();
+        let treats = self.treats.iter().enumerate();
+        let treats = treats.filter(|(_, treat)| treat.lies);
+        let mut wanted = treats
+            .map(|(at, treat)| (Wish::Treat(at), treat.body.at.0))
+            .collect::<Vec<_>>();
+        if self.fun > 0. {
+            wanted.extend([0., 30.].map(|behind| (Wish::Ball(behind), self.ball.at.0)));
+        }
+        for (wish, x) in wanted {
+            let free = self.walkers.iter().filter(|(id, walker)| {
+                walker.is_free() && !self.is_held(id) && !wishes.contains_key(*id)
+            });
+            let away = |walker: &Walker| (walker.body(self.width).at.0 - x).abs();
+            if let Some((id, _)) = free.min_by(|(_, one), (_, two)| away(one).total_cmp(&away(two)))
+            {
+                wishes.insert(id.clone(), wish);
+            }
+        }
+        wishes
+    }
+
+    fn lives(&mut self, seconds: f32) {
+        self.time += seconds;
+        self.fun = (self.fun - seconds).max(0.);
+        let wishes = self.wishes();
+        self.chased = !wishes.is_empty();
+        let width = self.width;
+        for (id, walker) in &mut self.walkers {
+            walker.lives(seconds);
+            let Some(wish) = wishes.get(id) else {
+                if walker.strolls() {
+                    walker.walk(seconds, width);
+                }
+                continue;
+            };
+            walker.up = walker.up.max(3.);
+            if walker.asleep > 0.2 {
+                continue;
+            }
+            let own = walker.body(width).at.0;
+            let (target, behind) = match wish {
+                Wish::Treat(at) => (self.treats[*at].body.at.0, 0.),
+                Wish::Ball(behind) => (self.ball.at.0, *behind),
+            };
+            let ahead = target - own;
+            let stands = (target - (13. + behind).copysign(ahead) - FIGURE / 2.) / (width - FIGURE);
+            let is_there = ahead.abs() < 15.
+                || walker.steps(stands.clamp(0., 1.), TROT, seconds, width - FIGURE);
+            if !is_there {
+                continue;
+            }
+            walker.left = ahead < 0.;
+            match wish {
+                Wish::Treat(at) => {
+                    let treat = &mut self.treats[*at];
+                    treat.left -= seconds / EATS;
+                    if treat.left <= 0. {
+                        walker.joy = ENJOYS;
+                    }
+                }
+                Wish::Ball(_) => {
+                    let close = ahead.abs() < 24. && self.ball.at.1 > STRIP - FIGURE;
+                    if close && walker.hop <= 0. && self.held.is_none() {
+                        let side = if target < CLOSE {
+                            1.
+                        } else if target > width - CLOSE {
+                            -1.
+                        } else {
+                            1_f32.copysign(ahead)
+                        };
+                        let strength = 0.6 + 0.6 * walker.roll();
+                        self.ball.speed = (side * 420. * strength, -640. * strength);
+                        self.rolls = true;
+                        walker.hop = 0.5;
+                    }
+                }
+            }
+        }
+        self.treats.retain(|treat| treat.left > 0.);
+        self.meet(&wishes);
+    }
+
+    fn meet(&mut self, wishes: &BTreeMap<String, Wish>) {
+        let width = self.width;
+        let walkers = self.walkers.iter_mut();
+        let mut out = walkers
+            .filter(|(id, walker)| {
+                walker.strolls() && walker.alone <= 0. && !wishes.contains_key(*id)
+            })
+            .map(|(_, walker)| walker)
+            .collect::<Vec<_>>();
+        out.sort_by(|one, two| one.x.total_cmp(&two.x));
+        for [one, two] in out.as_chunks_mut::<2>().0 {
+            let apart = (two.x - one.x) * (width - FIGURE);
+            if (24. ..CLOSE).contains(&apart) {
+                (one.left, two.left) = (false, true);
+                for walker in [one, two] {
+                    walker.hop = HOPS;
+                    walker.rest = HOPS + 0.8;
+                    walker.alone = 20. + 30. * walker.roll();
+                }
+            }
+        }
+    }
+
+    fn plays(&self) -> bool {
+        self.held.is_some()
+            || self.rolls
+            || self.chased
+            || self.treats.iter().any(|treat| !treat.lies)
+            || self.walkers.values().any(|walker| walker.flight.is_some())
+    }
+
+    fn sleeps(&self) -> bool {
+        self.walkers.values().all(|walker| walker.asleep >= 1.)
+    }
+
+    fn is_above(&self) -> bool {
+        let loose = self.treats.iter().map(|treat| &treat.body);
+        loose
+            .chain([&self.ball])
+            .any(|body| body.at.1 < body.radius)
+            || self.walkers.values().any(|walker| walker.flight.is_some())
+    }
+
+    fn moves(&self) -> bool {
+        self.plays() || self.walkers.values().any(|walker| walker.moves(self.time))
     }
 }
 
 pub struct Company {
     hub: Entity<Hub>,
     desk: Entity<Desk>,
-    walkers: BTreeMap<String, Walker>,
-    time: f32,
-    width: f32,
+    yard: Yard,
     strip: Rc<Cell<Point<Pixels>>>,
-    held: Option<Held<String>>,
+    strokes: Strokes<String>,
     clock: Clock,
+    drawn: Option<Instant>,
+    runs: bool,
+    skips: bool,
+    over_page: bool,
     ticking: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
 }
@@ -299,12 +572,14 @@ impl Company {
             ],
             hub,
             desk,
-            walkers: BTreeMap::new(),
-            time: 0.,
-            width: 1.,
+            yard: Yard::new(),
             strip: Rc::default(),
-            held: None,
+            strokes: Strokes::default(),
             clock: Clock::default(),
+            drawn: None,
+            runs: false,
+            skips: false,
+            over_page: false,
             ticking: None,
         }
     }
@@ -326,47 +601,79 @@ impl Company {
         !self.present(cx).is_empty()
     }
 
-    fn pace(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub fn stand_over(&mut self, page: bool, cx: &mut Context<Self>) {
+        if self.over_page != page {
+            self.over_page = page;
+            cx.notify();
+        }
+    }
+
+    fn pace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let goes = window.is_visible() && self.is_out(cx);
         self.ticking = goes.then(|| {
-            cx.spawn(async move |this, cx| {
-                let mut waited = Duration::ZERO;
-                while let Ok(Some(wait)) = this.update(cx, |this, cx| this.step(waited, cx)) {
-                    cx.background_executor().timer(wait).await;
-                    waited = wait;
+            cx.spawn_in(window, async move |this, cx| {
+                while let Ok(true) = this.update_in(cx, |this, window, cx| this.tick(window, cx)) {
+                    cx.background_executor().timer(QUIET_FRAME).await;
                 }
             })
         });
     }
 
-    fn step(&mut self, waited: Duration, cx: &mut Context<Self>) -> Option<Duration> {
-        let present = self.present(cx);
-        if present.is_empty() || cx.reduce_motion() {
+    fn tick(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        if !self.is_out(cx) || cx.reduce_motion() {
             self.ticking = None;
             cx.notify();
-            return None;
+            return false;
         }
-        let seconds = waited.as_secs_f32();
-        self.time += seconds;
-        self.walkers
-            .retain(|id, _| present.contains_key(id.as_str()));
-        let mut lively = false;
-        for (id, session) in &present {
-            let walker = self
-                .walkers
-                .entry((*id).to_owned())
-                .or_insert_with(|| Walker::new(id));
-            match session.activity {
-                Activity::Working if walker.flight.is_none() => {
-                    walker.walk(seconds, self.width);
-                    lively |= !walker.rests();
-                }
-                Activity::NeedsYou => lively = true,
-                _ => {}
+        if !self.runs {
+            self.yard.lives(QUIET_FRAME.as_secs_f32());
+            self.run(window, cx);
+            self.skips = !self.skips && self.yard.sleeps();
+            if !self.skips {
+                cx.notify();
             }
         }
+        true
+    }
+
+    fn run(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.runs && !cx.reduce_motion() && self.yard.moves() {
+            self.runs = true;
+            self.wait(window, cx);
+        }
+    }
+
+    fn wait(&self, window: &Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            this.update(cx, |this, cx| this.frame(window, cx)).ok();
+        });
+    }
+
+    fn frame(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let least = if self.yard.plays() {
+            PLAYS
+        } else {
+            motion::GENTLE
+        };
+        if !motion::is_due(self.drawn, least, now) {
+            return self.wait(window, cx);
+        }
+        self.drawn = Some(now);
+        let mut passed = 0.;
+        for seconds in self.clock.steps(now) {
+            self.yard.passes(seconds, now);
+            passed += seconds;
+        }
+        self.yard.lives(passed);
+        self.runs = !cx.reduce_motion() && window.is_visible() && self.yard.moves();
         cx.notify();
-        Some(if lively { FRAME } else { QUIET_FRAME })
+        if self.runs {
+            self.wait(window, cx);
+        } else {
+            self.clock.rest();
+        }
     }
 
     fn on_strip(&self, at: Point<Pixels>) -> At {
@@ -374,84 +681,42 @@ impl Company {
         (f32::from(at.x), f32::from(at.y))
     }
 
-    fn grab(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if cx.reduce_motion() {
-            return;
+    fn grab(
+        &mut self,
+        what: Grabbed,
+        lifted: bool,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !cx.reduce_motion() {
+            let now = cx.background_executor().now();
+            let mut held = Held::new(what, self.on_strip(at), now);
+            held.lifted = lifted;
+            self.yard.held = Some(held);
+            self.yard.lift();
+            self.run(window, cx);
+            cx.notify();
         }
-        let now = cx.background_executor().now();
-        let mut held = Held::new(id.to_owned(), self.on_strip(at), now);
-        held.lifted = self.is_kicking(id);
-        self.held = Some(held);
-        self.lift();
-        cx.notify();
-    }
-
-    fn lift(&mut self) {
-        if let Some(held) = self.held.as_ref().filter(|held| held.lifted)
-            && let Some(walker) = self.walkers.get_mut(&held.what)
-        {
-            walker.lifted(held.to, self.width);
-        }
-    }
-
-    fn is_aloft(&self, id: &str) -> bool {
-        let walker = self.walkers.get(id);
-        walker.is_some_and(|walker| walker.flight.is_some())
     }
 
     fn is_kicking(&self, id: &str) -> bool {
-        let flight = self.walkers.get(id).and_then(|walker| walker.flight);
+        let flight = self.yard.walkers.get(id).and_then(|walker| walker.flight);
         flight.is_some_and(|flight| flight.kicks())
     }
 
-    fn fly(&mut self, window: &Window, cx: &App) {
-        if cx.reduce_motion() {
-            self.held = None;
-            for walker in self.walkers.values_mut() {
-                walker.flight = None;
-            }
-        }
-        if self.walkers.values().all(|walker| walker.flight.is_none()) {
-            self.clock.rest();
-            return;
-        }
-        window.request_animation_frame();
+    fn strokes(&mut self, id: &str, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let room = Room {
-            width: self.width,
-            top: -f32::from(self.strip.get().y),
-            bottom: STRIP,
-            ledges: &[],
-        };
-        for seconds in self.clock.steps(now) {
-            self.passes(seconds, &room, now);
-        }
-    }
-
-    fn passes(&mut self, seconds: f32, room: &Room, now: Instant) {
-        let held = self.held.as_ref().filter(|held| held.lifted);
-        let mut free = Vec::new();
-        for (id, walker) in &mut self.walkers {
-            match held.filter(|held| held.what == *id) {
-                Some(held) => {
-                    let across = held.hand.speed(now).0;
-                    if across.abs() > 60. {
-                        walker.left = across < 0.;
-                    }
-                    if let Some(flight) = &mut walker.flight {
-                        flight.dangles(seconds, held.to, across, room);
-                    }
-                }
-                None => {
-                    walker.flies(seconds, room);
-                    free.push(walker);
-                }
-            }
-        }
-        while let Some(one) = free.pop() {
-            for other in &mut free {
-                one.bumps(other, room.width);
-            }
+        if self.yard.held.is_none()
+            && !cx.reduce_motion()
+            && self.strokes.is_stroked(id.to_owned(), f32::from(at.x), now)
+            && let Some(walker) = self.yard.walkers.get_mut(id)
+            && walker.joy <= 0.
+        {
+            walker.joy = ENJOYS;
+            walker.rest = walker.rest.max(ENJOYS);
+            self.run(window, cx);
+            cx.notify();
         }
     }
 
@@ -460,99 +725,172 @@ impl Company {
         (at, of): (usize, usize),
         session: &LiveSession,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Option<Stateful<Div>> {
         let still = cx.reduce_motion();
-        let fresh = Walker::new(&session.id);
-        let walker = self.walkers.get(&session.id).unwrap_or(&fresh);
+        let walker = self.yard.walkers.get(&session.id)?;
         let x = if still {
             (at as f32 + 0.5) / of as f32
         } else {
             walker.x
         };
         let flight = walker.flight;
-        let time = if still { 0. } else { self.time };
-        let walks = !still && session.activity == Activity::Working && !walker.rests();
+        let time = if still { 0. } else { self.yard.time };
         let is_kicking = flight.is_some_and(|flight| flight.kicks());
+        let walks =
+            !still && (walker.strolls() && !walker.rests() || self.yard.chased && walker.up >= 3.);
         let gait = match flight {
             Some(flight) => is_kicking.then_some(flight.age * 15.),
             None => walks.then_some(walker.walked * STRIDE),
         };
         let pose = flight.map(|flight| flight.pose()).unwrap_or_default();
-        let (look, left) = (walker.look, walker.left);
+        let hop = (walker.hop * 2. * PI).sin().abs() * (3.5 * motion::vigour()).min(5.);
+        let look = walker.look;
         let pet = Pet::of(self.hub.read(cx).settings.companions, look);
         let tones = Tones::of(ink(cx), cx.theme().is_dark());
         let persona = Persona::of(session.agent, session.model.as_deref());
         let mood = Mood::of(session.activity, session.doing.as_deref());
+        let manner = Manner {
+            mood,
+            gait,
+            left: walker.left,
+            startled: is_kicking,
+            happy: walker.joy > 0. || walker.hop > 0.,
+            asleep: if still {
+                f32::from(walker.dozes())
+            } else {
+                walker.asleep
+            },
+            waves: walker.waves(time),
+            time,
+        };
+        let enjoyed = (walker.joy > 0.).then_some(ENJOYS - walker.joy);
         let says = format!(
             "{}: {}",
             session.title,
             session.activity.label().to_lowercase()
         );
         let id = session.id.clone();
-        let grabbed = id.clone();
+        let (grabbed, stroked) = (id.clone(), id.clone());
+        let left = x * (self.yard.width - FIGURE);
+        let part = if flight.is_some() { 0. } else { left.fract() };
+        Some(
+            div()
+                .id(SharedString::from(format!("companion-{id}")))
+                .named(says.clone())
+                .absolute()
+                .map(|this| match flight {
+                    Some(flight) => this
+                        .block_mouse_except_scroll()
+                        .left(px(flight.body.at.0 - FIGURE / 2.))
+                        .top(px(flight.body.at.1 - FIGURE / 2.)),
+                    None => this.bottom_0().left(px(left.floor())),
+                })
+                .size(px(FIGURE))
+                .cursor_pointer()
+                .tooltip(tip(says))
+                .map(|this| {
+                    let grabs = cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        let lifted = this.is_kicking(&grabbed);
+                        let what = Grabbed::Walker(grabbed.clone());
+                        this.grab(what, lifted, event.position, window, cx);
+                    });
+                    toss::grabbed(this, grabs)
+                })
+                .on_mouse_move(
+                    cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                        this.strokes(&stroked, event.position, window, cx);
+                    }),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.is_kicking(&id) {
+                        this.hub.open(Open::Session(id.clone()), cx);
+                    }
+                }))
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            let origin = bounds.origin + point(px(part), px(-hop));
+                            match pet {
+                                Some(pet) => {
+                                    pet_with_signs(window, origin, (pet, look), pose, manner, tones)
+                                }
+                                None => character(window, origin, persona, pose, manner, tones),
+                            }
+                            if let Some(passed) = enjoyed {
+                                let mut pen = Pen::new(window, origin, FIGURE / 100.);
+                                let x = if manner.left { 25. } else { 75. };
+                                pen.hearts((x, 26.), passed, tones.danger);
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
+        )
+    }
+
+    fn ball(&self, tones: Tones, cx: &Context<Self>) -> Stateful<Div> {
+        let ball = self.yard.ball;
         div()
-            .id(SharedString::from(format!("companion-{id}")))
-            .named(says.clone())
+            .id("pets-ball")
+            .named("Ball")
             .absolute()
-            .map(|this| match flight {
-                Some(flight) => this
-                    .block_mouse_except_scroll()
-                    .left(px(flight.body.at.0 - FIGURE / 2.))
-                    .top(px(flight.body.at.1 - FIGURE / 2.)),
-                None => this.bottom_0().left(px(x * (self.width - FIGURE))),
-            })
-            .size(px(FIGURE))
+            .block_mouse_except_scroll()
+            .left(px(ball.at.0 - BALL))
+            .top(px(ball.at.1 - BALL))
+            .size(px(2. * BALL))
             .cursor_pointer()
-            .tooltip(tip(says))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.grab(&grabbed, event.position, cx);
-                }),
+            .map(|this| {
+                let grabs = cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    let (at, ball) = (this.on_strip(event.position), this.yard.ball.at);
+                    let away = (ball.0 - at.0, ball.1 - at.1);
+                    let lifted = this.yard.rolls;
+                    this.grab(Grabbed::Ball(away), lifted, event.position, window, cx);
+                });
+                toss::grabbed(this, grabs)
+            })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        let mut pen = Pen::new(window, bounds.center(), BALL / 10.);
+                        plaything(&mut pen, TableToy::RubberBall, ball.turn, 1., tones);
+                    },
+                )
+                .size_full(),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.is_kicking(&id) {
-                    this.hub.open(Open::Session(id.clone()), cx);
-                }
+    }
+
+    fn bowl(&self, ink: &Ink, tones: Tones, cx: &Context<Self>) -> Stateful<Div> {
+        div()
+            .id("treats")
+            .named("Give a treat")
+            .absolute()
+            .right_0()
+            .bottom_0()
+            .w(px(BOWL))
+            .h(px(STRIP - 1.))
+            .cursor_pointer()
+            .bg(ink.surface)
+            .tooltip(tip("Give a treat"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.yard.gives();
+                this.run(window, cx);
+                cx.notify();
             }))
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |bounds, (), window, _| match pet {
-                        Some(pet) => {
-                            let mut pen = Pen {
-                                window,
-                                origin: bounds.origin,
-                                scale: FIGURE / 100.,
-                                pose,
-                            };
-                            draw(&mut pen, (pet, look), mood, gait, (left, is_kicking), time);
-                            if !is_kicking || mood != Mood::Dozing {
-                                if left {
-                                    pen.origin.x -= px(FIGURE * 0.72);
-                                }
-                                pen.pose = Pose::default();
-                                cast::signs(&mut pen, mood, time, tones);
-                            }
+                    move |bounds, (), window, _| {
+                        let mut pen = Pen::new(window, bounds.origin, 1.);
+                        for (x, y) in [(15., 29.), (21., 26.), (27., 28.), (18., 30.), (24., 30.)] {
+                            biscuit(&mut pen, (x, y), 1.);
                         }
-                        None => {
-                            let hop = if is_kicking {
-                                0.
-                            } else {
-                                gait.map_or(0., |gait| gait.sin().abs() * 3.)
-                            };
-                            let origin = bounds.origin - point(px(0.), px(hop));
-                            let act = Act {
-                                pose,
-                                face: if is_kicking {
-                                    Face::Startled
-                                } else {
-                                    Face::Usual
-                                },
-                                ..Act::of(persona, mood, time)
-                            };
-                            cast::perform(window, origin, FIGURE, act, tones);
-                        }
+                        pen.polygon(
+                            &[(7., 31.), (35., 31.), (31., 44.), (11., 44.)],
+                            tones.shade,
+                        );
+                        pen.line(&[(7., 31.), (35., 31.)], 2.4, tones.metal);
                     },
                 )
                 .size_full(),
@@ -560,181 +898,130 @@ impl Company {
     }
 }
 
-fn shaded(color: Hsla, by: f32) -> Hsla {
-    Hsla {
-        l: (color.l + by).clamp(0., 1.),
-        ..color
-    }
+fn biscuit(pen: &mut Pen, (x, y): At, left: f32) {
+    let reach = CRUMB * (0.4 + 0.6 * left);
+    pen.dot((x, y), reach, rgb(0xC98A4B).into());
+    pen.dot(
+        (x - reach * 0.3, y - reach * 0.3),
+        reach * 0.3,
+        rgb(0x7A4B24).into(),
+    );
+    pen.dot(
+        (x + reach * 0.4, y + reach * 0.2),
+        reach * 0.25,
+        rgb(0x7A4B24).into(),
+    );
 }
 
-fn draw(
-    pen: &mut Pen,
-    (pet, look): (Pet, u64),
-    mood: Mood,
-    gait: Option<f32>,
-    (left, startled): (bool, bool),
-    time: f32,
+fn pet_with_signs(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    who: (Pet, u64),
+    pose: Pose,
+    manner: Manner,
+    tones: Tones,
 ) {
-    let at = |x: f32, y: f32| -> At { (if left { 100. - x } else { x }, y) };
-    let turned = |turn: f32| if left { -turn } else { turn };
-    let fur: Hsla = rgb(pet.furs()[(look >> 8) as usize % 4]).into();
-    let scarf: Hsla = rgb(SCARVES[(look >> 16) as usize % SCARVES.len()]).into();
-    let (far, pale) = (shaded(fur, -0.1), shaded(fur, 0.16));
-    let night: Hsla = rgb(0x1B1B20).into();
-    let asleep = !startled && matches!(mood, Mood::Dozing | Mood::LeaningBack | Mood::Sipping);
-    let calls = !startled && mood == Mood::Calling;
-    let low = if asleep { 17. } else { 0. };
-    let breath = match gait {
-        Some(gait) => gait.sin().abs() * -2.,
-        None => (time * 1.6).sin() * 0.7,
-    };
-    let body = 63. + low * 0.9 + breath;
-    let (hx, hy) = (75., 41. + low * 1.7 + breath);
-
-    match pet {
-        Pet::Bear => pen.dot(at(23., body - 6.), 5.5, far),
-        Pet::Pup => {
-            let wag = (time * if asleep { 0. } else { 9. }).sin() * 5.;
-            pen.bend(
-                at(27., body - 4.),
-                at(12., body - 8.),
-                at(13. + wag, body - 27.),
-                6.5,
-                far,
-            );
-        }
-        Pet::Cat => {
-            let sway = (time * 1.8).sin() * 5.;
-            let tip = if asleep {
-                at(40., 96.)
-            } else {
-                at(13. + sway, body - 41.)
-            };
-            let over = if asleep {
-                at(6., 98.)
-            } else {
-                at(2., body - 6.)
-            };
-            pen.bend(at(27., body), over, tip, 5.5, far);
-        }
+    let mut pen = Pen::new(window, origin, FIGURE / 100.);
+    pen.pose = pose;
+    pets::draw(&mut pen, who, manner);
+    let is_dozing = manner.mood == Mood::Dozing;
+    if manner.happy || is_dozing && manner.asleep < 1. {
+        return;
     }
-    let leg = |pen: &mut Pen, x: f32, phase: f32, color: Hsla| {
-        let (swing, lift) = gait.map_or((0., 0.), |gait| {
-            let (sin, cos) = (gait + phase).sin_cos();
-            (sin * 7., cos.max(0.) * 4.)
-        });
-        pen.line(&[at(x, body + 6.), at(x + swing, 94. - lift)], 9., color);
-    };
-    if !asleep {
-        leg(pen, 41., PI, far);
-        leg(pen, 67., 0., far);
+    if manner.left {
+        pen.origin.x -= px(FIGURE * 0.72);
     }
-    pen.oval(at(49., body), (28., 17.5), 0., fur);
-    if asleep {
-        pen.oval(at(70., 94.), (12., 5.), 0., far);
+    pen.pose = Pose::default();
+    let time = if manner.mood == Mood::Calling && manner.waves == 0. {
+        PI / 12.
     } else {
-        leg(pen, 33., 0., fur);
-        if calls {
-            let wave = (time * 7.).sin() * 5.;
-            pen.bend(
-                at(62., body + 2.),
-                at(92., body),
-                at(97., 38. + wave),
-                9.,
-                fur,
-            );
+        manner.time
+    };
+    cast::signs(&mut pen, manner.mood, time, tones);
+}
+
+fn character(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    persona: Persona,
+    pose: Pose,
+    manner: Manner,
+    tones: Tones,
+) {
+    let bobs = match manner.gait {
+        Some(gait) if !manner.startled => gait.sin().abs() * 3.,
+        _ => 0.,
+    };
+    let act = Act {
+        pose,
+        face: if manner.startled {
+            Face::Startled
+        } else if manner.happy {
+            Face::Happy
         } else {
-            leg(pen, 59., PI, fur);
-        }
-    }
-    pen.line(&[at(61., hy + 14.), at(82., hy + 17.)], 7., scarf);
-    if !asleep {
-        pen.line(&[at(63., hy + 16.), at(58., hy + 30.)], 6., scarf);
-    }
-
-    match pet {
-        Pet::Bear => {
-            for x in [hx - 12., hx + 9.] {
-                pen.dot(at(x, hy - 14.), 6.5, fur);
-                pen.dot(at(x, hy - 14.), 3.2, pale);
-            }
-        }
-        Pet::Cat => {
-            for (x, lean) in [(hx - 9., -4.), (hx + 8., 4.)] {
-                let ear = [
-                    at(x - 7., hy - 9.),
-                    at(x + lean, hy - 26.),
-                    at(x + 7., hy - 11.),
-                ];
-                pen.polygon(&ear, fur);
-            }
-        }
-        Pet::Pup => {}
-    }
-    pen.dot(at(hx, hy), 17., fur);
-    let (reach, nose) = match pet {
-        Pet::Bear => (9., 3.2),
-        Pet::Pup => (12., 3.4),
-        Pet::Cat => (7., 2.),
+            Face::Usual
+        },
+        ..Act::of(persona, manner.mood, manner.time)
     };
-    pen.oval(at(hx + 10., hy + 6.), (reach, 7.), 0., pale);
-    pen.dot(at(hx + 9. + reach, hy + 3.), nose, night);
-    if pet == Pet::Pup {
-        pen.oval(at(hx - 11., hy + 1.), (6.5, 13.), turned(0.22), far);
-    }
-    if pet == Pet::Cat {
-        for y in [4., 8.] {
-            pen.line(
-                &[at(hx + 12., hy + y), at(hx + 25., hy + y * 1.6 - 3.)],
-                1.1,
-                night,
-            );
-        }
-    } else if look % 5 < 2 {
-        pen.oval(at(hx - 1., hy - 14.), (12.5, 5.5), 0., scarf);
-        pen.dot(at(hx - 1., hy - 21.), 4., pale);
-    }
-    let (ex, ey) = (hx + 4., hy - 3.);
-    if startled {
-        pen.dot(at(ex, ey), 6., rgb(0xFFFFFF).into());
-        pen.dot(at(ex + 1., ey), 2.8, night);
-    } else if asleep {
-        pen.bend(
-            at(ex - 4., ey),
-            at(ex, ey + 4.),
-            at(ex + 4., ey),
-            2.2,
-            night,
-        );
-    } else if mood == Mood::Broken {
-        pen.line(&[at(ex - 3., ey - 3.), at(ex + 3., ey + 3.)], 2.2, night);
-        pen.line(&[at(ex - 3., ey + 3.), at(ex + 3., ey - 3.)], 2.2, night);
-    } else if cast::blinking(time + (look % 7) as f32) {
-        pen.line(&[at(ex - 3., ey), at(ex + 3., ey)], 2.2, night);
-    } else {
-        pen.dot(at(ex, ey), 2.8, night);
-    }
+    cast::perform(window, origin - point(px(0.), px(bobs)), FIGURE, act, tones);
+}
+
+pub fn posing(company: Companions, cx: &App) -> Div {
+    let tones = Tones::of(ink(cx), cx.theme().is_dark());
+    div().bg(ink(cx).surface).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let manner = Manner {
+                    mood: Mood::Sipping,
+                    gait: None,
+                    left: false,
+                    startled: false,
+                    happy: false,
+                    asleep: 0.,
+                    waves: 0.,
+                    time: 0.,
+                };
+                let count = match company {
+                    Companions::Nobody => 0,
+                    Companions::Characters | Companions::Mixed => 2,
+                    _ => 1,
+                };
+                for order in 0..count {
+                    let across = (order as f32 - (count - 1) as f32 / 2.) * FIGURE * 0.9;
+                    let middle = f32::from(bounds.size.width) / 2. + across - FIGURE / 2.;
+                    let down = f32::from(bounds.size.height) - FIGURE - 4.;
+                    let origin = bounds.origin + point(px(middle), px(down));
+                    let look = 2 + order * 0x1_0003;
+                    if let Some(pet) = Pet::of(company, look) {
+                        let mut pen = Pen::new(window, origin, FIGURE / 100.);
+                        pets::draw(&mut pen, (pet, look), manner);
+                    } else {
+                        let persona = [Persona::Opus, Persona::Gemini][order as usize];
+                        cast::draw(window, origin, FIGURE, persona, Mood::Thinking, 0., tones);
+                    }
+                }
+            },
+        )
+        .size_full(),
+    )
 }
 
 impl Holds for Company {
     fn pull(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
         let to = self.on_strip(to);
-        if let Some(held) = &mut self.held {
+        if let Some(held) = &mut self.yard.held {
             let was_lifted = held.lifted;
             held.pulled(to, cx.background_executor().now());
             if !was_lifted {
-                self.lift();
+                self.yard.lift();
             }
         }
         cx.notify();
     }
 
     fn let_go(&mut self, cx: &mut Context<Self>) {
-        if let Some(held) = self.held.take().filter(|held| held.lifted)
-            && let Some(walker) = self.walkers.get_mut(&held.what)
-        {
-            walker.thrown(held.hand.speed(cx.background_executor().now()));
-        }
+        self.yard.let_go(cx.background_executor().now());
         cx.notify();
     }
 }
@@ -742,21 +1029,53 @@ impl Holds for Company {
 impl Render for Company {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = ink(cx);
-        self.width = f32::from(window.viewport_size().width).max(FIGURE * 2.);
-        self.fly(window, cx);
+        let still = cx.reduce_motion();
+        let tones = Tones::of(ink, cx.theme().is_dark());
+        let kept = if still { 0. } else { BOWL };
+        let width = f32::from(window.viewport_size().width).max(FIGURE * 2. + kept) - kept;
         let present = self.present(cx);
-        let count = present.len();
-        let (aloft, standing) = present
-            .into_values()
-            .enumerate()
-            .partition::<Vec<_>, _>(|(_, session)| self.is_aloft(&session.id));
-        let figures = |found: Vec<(usize, &LiveSession)>| {
-            found
-                .into_iter()
-                .map(|(at, session)| self.figure((at, count), session, cx))
+        self.yard
+            .follow(&present, width, -f32::from(self.strip.get().y));
+        let sessions = present.into_values().cloned().collect::<Vec<_>>();
+        if still {
+            self.yard.settle();
+        }
+        self.run(window, cx);
+        let count = sessions.len();
+        let aloft = |session: &LiveSession| {
+            let walker = self.yard.walkers.get(&session.id);
+            walker.is_some_and(|walker| walker.flight.is_some())
+        };
+        let figures = |flying: bool| {
+            let sessions = sessions.iter().enumerate();
+            sessions
+                .filter(|(_, session)| aloft(session) == flying)
+                .filter_map(|(at, session)| self.figure((at, count), session, cx))
                 .collect::<Vec<_>>()
         };
+        let treats = self.yard.treats.iter();
+        let treats = treats.map(|treat| (treat.body.at, treat.left));
+        let treats = treats.collect::<Vec<_>>();
         let strip = self.strip.clone();
+        let loose = div()
+            .absolute()
+            .top_0()
+            .size_full()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        let mut pen = Pen::new(window, bounds.origin, 1.);
+                        for (at, left) in treats {
+                            biscuit(&mut pen, at, left);
+                        }
+                    },
+                )
+                .size_full(),
+            )
+            .when(!still, |this| this.child(self.ball(tones, cx)))
+            .children(figures(true));
+        let is_lifted = self.yard.held.as_ref().map(|held| held.lifted);
         div()
             .relative()
             .w_full()
@@ -769,26 +1088,174 @@ impl Render for Company {
                     .bg(ink.surface)
                     .border_t_1()
                     .border_color(ink.outline)
-                    .children(figures(standing)),
+                    .children(figures(false))
+                    .when(!still, |this| this.child(self.bowl(ink, tones, cx))),
             )
             .child(
                 canvas(
                     move |bounds, _, _| strip.set(bounds.origin),
-                    |_, _, _, _| (),
+                    |_, _, _, _| {},
                 )
                 .absolute()
                 .top_0()
                 .size_full(),
             )
-            .children(figures(aloft))
-            .when(self.held.is_some(), |this| this.child(toss::listening(cx)))
+            .child(if self.over_page && self.yard.is_above() {
+                deferred(loose).beyond_window().into_any_element()
+            } else {
+                loose.into_any_element()
+            })
+            .children(is_lifted.map(|is_lifted| toss::listening(is_lifted, cx)))
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::HubEvent;
+    use crate::ui::saying::tests::live;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::base::TextSelection;
+    use gpui_kit::component::text::TextView;
+    use gpui_kit::component::v_flex;
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use std::prelude::v1::test;
+
+    struct Page(Entity<Company>);
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let words = "Plums ripen late this year\n\nPears came early\n\nApples are still green";
+            v_flex()
+                .size_full()
+                .child(
+                    div()
+                        .flex_1()
+                        .child(TextView::markdown("words", words).selectable(true)),
+                )
+                .child(self.0.clone())
+        }
+    }
+
+    fn middle_of_pear(company: &Company, _: &App) -> Point<Pixels> {
+        let (x, y) = company.yard.walkers["pear"].body(company.yard.width).at;
+        company.strip.get() + point(px(x), px(y))
+    }
+    #[gpui_kit::test]
+    fn dragging_one_over_text_leaves_it_and_the_focus_alone(cx: &mut TestAppContext) {
+        let mut told = Told::new("pets-drag", cx);
+        let hub = told.hub.clone();
+        hub.update(told.cx, |hub, _| {
+            hub.settings.companions = Companions::Bears;
+            hub.live.sessions = vec![live("pear", Activity::NeedsYou, 0)];
+        });
+        let company = told.cx.update(|window, cx| {
+            let desk = cx.new(|_| Desk::new(hub.clone()));
+            cx.new(|cx| Company::new(desk, window, cx))
+        });
+        let page = told.cx.new(|_| Page(company.clone()));
+        told.show(&page);
+        let (left, none) = (MouseButton::Left, Modifiers::none());
+        let selected = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                TextSelection::selected_text(window, cx)
+            })
+        };
+        let drags = |cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>| {
+            cx.simulate_mouse_down(from, left, none);
+            for step in 1..=10 {
+                cx.executor().advance_clock(Duration::from_millis(16));
+                let at = from + (to - from) * (step as f32 / 10.);
+                cx.simulate_mouse_move(at, Some(left), none);
+                cx.run_until_parked();
+            }
+        };
+        let figure = |cx: &mut VisualTestContext| company.read_with(cx, middle_of_pear);
+        let focused = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx));
+        let (start, middle) = (point(px(2.), px(4.)), point(px(300.), px(60.)));
+        told.cx.simulate_click(middle, none);
+        assert_eq!(selected(told.cx), "");
+
+        let focus = focused(told.cx);
+        let from = figure(told.cx);
+        drags(told.cx, from, middle);
+        company.read_with(told.cx, |company, _| {
+            assert!(company.yard.held.as_ref().unwrap().lifted);
+            assert!(company.yard.walkers["pear"].flight.is_some());
+        });
+        assert_eq!(selected(told.cx), "");
+        told.cx.simulate_mouse_up(middle, left, none);
+        assert!(company.read_with(told.cx, |company, _| company.yard.held.is_none()));
+        assert_eq!(selected(told.cx), "");
+        assert_eq!(focused(told.cx), focus);
+
+        drags(told.cx, start, middle);
+        told.cx.simulate_mouse_up(middle, left, none);
+        let text = selected(told.cx);
+        assert!(!text.is_empty());
+        let flies = |cx: &mut VisualTestContext| {
+            company.read_with(cx, |company, _| {
+                company.yard.walkers["pear"].flight.is_some()
+            })
+        };
+        for _ in 0..800 {
+            told.cx.executor().advance_clock(Duration::from_millis(16));
+            told.cx.update(|window, cx| window.simulate_next_frame(cx));
+            told.cx.run_until_parked();
+        }
+        assert!(!flies(told.cx));
+        let from = figure(told.cx);
+        drags(told.cx, from, middle);
+        told.cx.simulate_mouse_up(middle, left, none);
+        assert_eq!(selected(told.cx), text);
+        assert!(flies(told.cx));
+        drop((company, page, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_one_opens_its_session(cx: &mut TestAppContext) {
+        let mut told = Told::new("pets-click", cx);
+        let hub = told.hub.clone();
+        hub.update(told.cx, |hub, _| {
+            hub.settings.companions = Companions::Bears;
+            hub.live.sessions = vec![live("pear", Activity::NeedsYou, 0)];
+        });
+        let company = told.cx.update(|window, cx| {
+            let desk = cx.new(|_| Desk::new(hub.clone()));
+            cx.new(|cx| Company::new(desk, window, cx))
+        });
+        told.show(&company);
+        let opened = Rc::new(Cell::new(0));
+        let counts = opened.clone();
+        let _subscription = told.cx.update(|_, cx| {
+            cx.subscribe(&hub, move |_, event: &HubEvent, _| {
+                if matches!(event, HubEvent::Open(Open::Session(id)) if id == "pear") {
+                    counts.set(counts.get() + 1);
+                }
+            })
+        });
+        let at = company.read_with(told.cx, middle_of_pear);
+
+        told.cx.simulate_click(at, Modifiers::none());
+        told.cx.run_until_parked();
+        assert_eq!(opened.get(), 1);
+        assert!(company.read_with(told.cx, |company, _| company.yard.held.is_none()));
+        drop((company, hub));
+        told.end();
+    }
+
+    #[test]
+    fn only_what_is_above_the_strip_is_drawn_over_a_page() {
+        let mut yard = yard(&[("a", 0.5, Activity::NeedsYou)]);
+        assert!(!yard.is_above());
+        yard.ball.at.1 = -30.;
+        assert!(yard.is_above());
+        yard.ball.at.1 = STRIP - BALL;
+        let walker = yard.walkers.get_mut("a").unwrap();
+        walker.lifted((400., -200.), 900.);
+        assert!(yard.is_above());
+    }
 
     #[test]
     fn a_companion_walks_rests_and_stays_on_the_strip() {
@@ -826,6 +1293,9 @@ mod tests {
             (-1_700., -1_700.),
             (300., 2_300.),
             (-40., -2_400.),
+            (5_200., 0.),
+            (-3_600., -3_700.),
+            (200., 5_200.),
         ] {
             let mut walker = Walker::new("a");
             walker.lifted((450., -300.), ROOM.width);
@@ -890,5 +1360,137 @@ mod tests {
         assert_eq!(Pet::of(Companions::Cats, look("a")), Some(Pet::Cat));
         assert!(Pet::of(Companions::Mixed, look("a")).is_some());
         assert_eq!(Pet::of(Companions::Characters, look("a")), None);
+    }
+
+    fn yard(activities: &[(&str, f32, Activity)]) -> Yard {
+        let mut yard = Yard::new();
+        (yard.width, yard.top) = (900., -600.);
+        for (id, x, activity) in activities {
+            let mut walker = Walker::new(id);
+            (walker.x, walker.activity, walker.rest) = (*x, *activity, 1_000.);
+            walker.asleep = f32::from(walker.dozes());
+            yard.walkers.insert((*id).to_owned(), walker);
+        }
+        yard.ball.at = (888., STRIP - BALL);
+        yard
+    }
+
+    fn until_quiet(yard: &mut Yard, mut each: impl FnMut(&Yard)) {
+        let now = Instant::now();
+        let mut frames = 0;
+        while yard.moves() {
+            for _ in 0..4 {
+                yard.passes(1. / 240., now);
+            }
+            yard.lives(4. / 240.);
+            each(yard);
+            frames += 1;
+            assert!(frames < 60 * 40, "it never rests");
+        }
+    }
+
+    #[test]
+    fn those_who_sleep_or_stand_need_no_frames() {
+        let quiet = yard(&[
+            ("a", 0.2, Activity::Idle),
+            ("b", 0.5, Activity::Finished),
+            ("c", 0.8, Activity::Working),
+        ]);
+        assert!(!quiet.moves());
+        let mut walks = yard(&[("a", 0.2, Activity::Working)]);
+        walks.walkers.get_mut("a").unwrap().rest = 0.;
+        assert!(walks.moves());
+    }
+
+    #[test]
+    fn a_treat_is_eaten_by_the_nearest_who_then_sleeps_again() {
+        let mut yard = yard(&[
+            ("near", 0.6, Activity::Idle),
+            ("far", 0.1, Activity::Idle),
+            ("asks", 0.8, Activity::NeedsYou),
+        ]);
+        yard.time = 2.;
+        yard.gives();
+        let (mut woke, mut enjoyed) = (Vec::new(), Vec::new());
+        for _ in 0..60 * 30 {
+            for _ in 0..4 {
+                yard.passes(1. / 240., Instant::now());
+            }
+            yard.lives(4. / 240.);
+            for (id, walker) in &yard.walkers {
+                if walker.asleep < 0.5 && !woke.contains(id) {
+                    woke.push(id.clone());
+                }
+                if walker.joy > 0. && !enjoyed.contains(id) {
+                    enjoyed.push(id.clone());
+                }
+            }
+        }
+        assert_eq!(
+            (woke, enjoyed),
+            (vec!["asks".into(), "near".into()], vec!["near".to_owned()])
+        );
+        assert!(yard.treats.is_empty());
+        assert_eq!(yard.walkers["near"].asleep, 1.);
+        assert_eq!(yard.walkers["asks"].x, 0.8);
+    }
+
+    #[test]
+    fn a_ball_is_chased_for_a_while_and_then_everyone_rests() {
+        let mut yard = yard(&[("a", 0.7, Activity::Idle), ("b", 0.4, Activity::Working)]);
+        yard.held = Some(Held::new(
+            Grabbed::Ball((0., 0.)),
+            (888., 38.),
+            Instant::now(),
+        ));
+        yard.let_go(Instant::now());
+        assert!(yard.rolls);
+        let mut batted = false;
+        until_quiet(&mut yard, |yard| {
+            batted |= yard.walkers.values().any(|walker| walker.hop > 0.);
+            let (x, y) = yard.ball.at;
+            assert!((BALL..=900. - BALL).contains(&x) && y <= STRIP - BALL + 0.01);
+        });
+        assert!(batted && !yard.rolls);
+        yard.lives(4.);
+        until_quiet(&mut yard, |_| ());
+        assert_eq!(yard.walkers["a"].asleep, 1.);
+    }
+
+    #[test]
+    fn two_who_meet_while_walking_play_once() {
+        let mut yard = yard(&[
+            ("a", 0.5, Activity::Working),
+            ("b", 0.54, Activity::Working),
+        ]);
+        yard.lives(0.1);
+        assert!(yard.walkers.values().all(|walker| walker.hop == 0.));
+        for walker in yard.walkers.values_mut() {
+            walker.alone = 0.;
+        }
+        yard.lives(0.1);
+        assert!(yard.walkers.values().all(|walker| walker.hop == HOPS));
+        assert!(!yard.walkers["a"].left && yard.walkers["b"].left);
+        until_quiet(&mut yard, |_| ());
+        yard.lives(0.1);
+        assert!(yard.walkers.values().all(|walker| walker.hop == 0.));
+    }
+
+    #[test]
+    fn every_kind_of_pet_can_be_chosen_and_turns_up_among_all_pets() {
+        let chosen = Companions::CHOICES.map(|(_, company)| Pet::of(company, 0));
+        assert!(Pet::ALL.iter().all(|pet| chosen.contains(&Some(*pet))));
+        let mixed = (0..6).map(|look| Pet::of(Companions::Mixed, look).unwrap());
+        assert_eq!(mixed.collect::<Vec<_>>(), Pet::ALL);
+    }
+
+    #[test]
+    fn one_that_needs_you_waves_now_and_then() {
+        let mut walker = Walker::new("a");
+        walker.activity = Activity::NeedsYou;
+        let waves = (0..400).map(|step| walker.waves(step as f32 / 100.));
+        let waves = waves.collect::<Vec<_>>();
+        assert!(waves.iter().all(|wave| (0. ..=1.).contains(wave)));
+        assert!(waves[80] > 0.99 && waves[200..].iter().all(|wave| *wave == 0.));
     }
 }

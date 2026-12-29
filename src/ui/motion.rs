@@ -28,6 +28,8 @@ const RING: [(u8, u8); 8] = [
     (0, 1),
 ];
 const DIM: f32 = 0.2;
+pub const GENTLE: Duration = Duration::from_millis(32);
+const TOGETHER: Duration = Duration::from_millis(3);
 
 #[derive(Clone, Copy)]
 struct Pace {
@@ -35,6 +37,7 @@ struct Pace {
     slow: Duration,
     stagger: Duration,
     travel: f32,
+    idles: Duration,
     spring: Spring,
 }
 
@@ -44,6 +47,7 @@ impl Pace {
         slow: Duration::from_millis(160),
         stagger: Duration::from_millis(20),
         travel: 0.4,
+        idles: Duration::from_secs(14),
         spring: Spring::new(Duration::from_millis(200)).with_epsilon(0.2),
     };
     const USUAL: Self = Self {
@@ -51,6 +55,7 @@ impl Pace {
         slow: Duration::from_millis(240),
         stagger: Duration::from_millis(35),
         travel: 1.,
+        idles: Duration::from_secs(8),
         spring: Spring::new(Duration::from_millis(280))
             .with_damping(0.86)
             .with_epsilon(0.2),
@@ -60,6 +65,7 @@ impl Pace {
         slow: Duration::from_millis(360),
         stagger: Duration::from_millis(55),
         travel: 2.,
+        idles: Duration::from_secs(4),
         spring: Spring::new(Duration::from_millis(420))
             .with_damping(0.6)
             .with_epsilon(0.2),
@@ -76,6 +82,7 @@ impl Pace {
 
 thread_local! {
     static PACE: Cell<Pace> = const { Cell::new(Pace::USUAL) };
+    static GENTLY: Cell<Option<Instant>> = const { Cell::new(None) };
     static MARK: Cell<WorkingMark> = const { Cell::new(WorkingMark::Lap) };
 }
 
@@ -90,6 +97,28 @@ pub fn set(motion: Motion, mark: WorkingMark, cx: &mut App) {
         },
         cx,
     );
+}
+
+pub fn idles() -> Duration {
+    PACE.get().idles
+}
+
+pub fn is_due(drawn: Option<Instant>, least: Duration, now: Instant) -> bool {
+    let since = |then: Instant| now.saturating_duration_since(then);
+    let passed = drawn.map_or(least, since);
+    if least < GENTLE {
+        return passed >= least;
+    }
+    let joins = GENTLY.get().is_some_and(|then| since(then) < TOGETHER);
+    let is_due = passed >= least || joins && passed >= least / 2;
+    if is_due {
+        GENTLY.set(Some(now));
+    }
+    is_due
+}
+
+pub fn vigour() -> f32 {
+    PACE.get().travel.sqrt()
 }
 
 pub fn settle(progress: f32) -> f32 {
