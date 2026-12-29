@@ -1,4 +1,5 @@
 use crate::agents::{Agent, accounts};
+use crate::mailbox::locked;
 use crate::setup::{self, commented};
 use crate::tools::toml_text;
 use crate::{files, wsl};
@@ -6,9 +7,10 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::channel;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const TRUSTED: &str = "hasTrustDialogAccepted";
 const IMPORTS: &str = "hasClaudeMdExternalIncludesApproved";
@@ -19,7 +21,11 @@ const LINUX_COMPANY: &str = "/etc/claude-code";
 const WINDOWS_COMPANY: &str = r"C:\Program Files\ClaudeCode";
 const LOCK_WAIT: Duration = Duration::from_secs(1);
 const LOCK_LEFT: Duration = Duration::from_secs(10);
-const CODEX_WAIT: Duration = Duration::from_secs(5);
+const CODEX_WAIT: Duration = Duration::from_secs(2);
+
+type Written = Vec<(PathBuf, SystemTime)>;
+
+static TRUSTED_HOOKS: Mutex<Vec<Written>> = Mutex::new(Vec::new());
 
 struct Root {
     folder: PathBuf,
@@ -179,9 +185,16 @@ fn answered(written: &str, folder: &str) -> Result<Option<String>, String> {
     Ok(text)
 }
 
+fn is_same(folder: &Path, home: &Path) -> bool {
+    match (wsl::split(folder), wsl::split(home)) {
+        (Some((_, folder)), Some((_, home))) => folder == home,
+        _ => folder == home,
+    }
+}
+
 fn save(cwd: &Path, config: &Path, home: &Path) -> Result<(), String> {
     let root = Root::of(cwd).folder;
-    if root == home || !cwd.is_dir() {
+    if root.parent().is_none() || is_same(&root, home) || !cwd.is_dir() {
         return Ok(());
     }
     let folder = Root::key(&root);
@@ -242,7 +255,7 @@ fn is_refused_in_codex(config: &str, folders: &[String]) -> bool {
     config.lines().map(str::trim).any(|line| {
         if let Some(header) = line.strip_prefix('[') {
             let name = header
-                .split_once(']')
+                .rsplit_once(']')
                 .and_then(|(name, _)| name.strip_prefix("projects."))
                 .map(|name| match name.strip_prefix('"') {
                     Some(name) => name.trim_end_matches('"').replace(r"\\", r"\"),
@@ -278,22 +291,36 @@ pub fn in_codex(cwd: &Path, home: &Path) -> Vec<String> {
     ]
 }
 
-fn has_codex_hooks(cwd: &Path) -> bool {
+fn codex_hooks(cwd: &Path) -> Written {
     let main = Root::of(cwd).folder;
-    setup::above(cwd)
-        .into_iter()
-        .chain([main.as_path()])
-        .flat_map(|folder| {
-            ["hooks.json", "config.toml"].map(|name| folder.join(".codex").join(name))
+    let folders = setup::above(cwd).into_iter().chain([main.as_path()]);
+    let files = folders.flat_map(|folder| {
+        let own = folder.join(".codex");
+        let config = own.join("config.toml");
+        let has_hooks = fs::read_to_string(&config).is_ok_and(|text| text.contains("hooks"));
+        [own.join("hooks.json")]
+            .into_iter()
+            .chain(has_hooks.then_some(config))
+    });
+    files
+        .filter_map(|file| {
+            let written = fs::metadata(&file).and_then(|file| file.modified()).ok()?;
+            Some((file, written))
         })
-        .any(|file| file.is_file())
+        .collect()
 }
 
 fn trust_codex_hooks(cwd: &Path, args: &[String], home: &Path) {
+    let hooks = codex_hooks(cwd);
+    if hooks.is_empty() || locked(&TRUSTED_HOOKS).contains(&hooks) {
+        return;
+    }
     let (ends, ended) = channel();
     let (cwd, args, home) = (cwd.to_owned(), args.to_vec(), home.to_owned());
     thread::spawn(move || {
-        let _ = setup::trust_project_in_codex(&home, &cwd, &args);
+        if setup::trust_project_in_codex(&home, &cwd, &args).is_ok() {
+            locked(&TRUSTED_HOOKS).push(hooks);
+        }
         let _ = ends.send(());
     });
     let _ = ended.recv_timeout(CODEX_WAIT);
@@ -315,14 +342,15 @@ pub fn args(
     given: &[String],
     home: &Path,
 ) -> Vec<String> {
-    if is_script && !setup::is_safe_for_cmd(&cwd.to_string_lossy()) {
+    let is_unsafe = is_script && !setup::is_safe_for_cmd(&cwd.to_string_lossy());
+    if is_unsafe || cwd.parent().is_none() {
         return Vec::new();
     }
     match agent {
         Agent::Claude => Vec::new(),
         Agent::Codex => {
             let args = in_codex(cwd, home);
-            if !args.is_empty() && has_codex_hooks(cwd) {
+            if !args.is_empty() {
                 trust_codex_hooks(cwd, &args, home);
             }
             args
@@ -499,6 +527,45 @@ mod tests {
     }
 
     #[test]
+    fn the_top_of_a_drive_is_never_trusted() {
+        let rig = Rig::new("trust-top");
+        let before = fs::read(&rig.config).unwrap();
+        let top = rig.home.ancestors().last().unwrap();
+        rig.start(top, true);
+        assert_eq!(fs::read(&rig.config).unwrap(), before);
+        for agent in [Agent::Codex, Agent::Antigravity] {
+            assert!(super::args(agent, top, false, &[], &rig.home).is_empty());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn both_names_of_a_distribution_lead_to_the_same_home() {
+        let home = Path::new(r"\\wsl.localhost\Ubuntu\home\ada");
+        assert!(is_same(Path::new(r"\\wsl$\Ubuntu\home\ada"), home));
+        assert!(!is_same(Path::new(r"\\wsl$\Ubuntu\home\ada\orchard"), home));
+        assert!(Path::new(r"\\wsl.localhost\Ubuntu\").parent().is_none());
+    }
+
+    #[test]
+    fn hooks_of_a_project_are_looked_at_again_only_when_they_change() {
+        let rig = Rig::new("trust-hooks");
+        let orchard = rig.folder("orchard");
+        let own = rig.folder("orchard/.codex");
+        fs::write(own.join("config.toml"), "model = 'plum'").unwrap();
+        assert!(codex_hooks(&orchard).is_empty());
+        fs::write(own.join("hooks.json"), "{}").unwrap();
+        let before = codex_hooks(&orchard);
+        assert!(!before.is_empty() && before == codex_hooks(&orchard));
+        let file = fs::File::options()
+            .write(true)
+            .open(own.join("hooks.json"))
+            .unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        assert!(before != codex_hooks(&orchard));
+    }
+
+    #[test]
     fn everything_else_in_the_file_keeps_every_byte() {
         let before = "{\r\n  \"cost\": 1.10e2,\r\n  \"id\": 12345678901234567890123,\r\n  \"projects\": {\r\n    \"C:/a\": {\r\n      \"note\": \"\\u00e4 plum\",\r\n      \"hasTrustDialogAccepted\": false\r\n    }\r\n  },\r\n  \"last\": [ 1,2 ]\r\n}\r\n";
         let after = answered(before, "C:/a").unwrap().unwrap();
@@ -592,5 +659,10 @@ mod tests {
             "[projects.'c:\\work\\orchard']\ntrust_level = \"trusted\"\n[projects.'c:\\other']\ntrust_level = \"untrusted\""
         ));
         assert!(!refused(""));
+        let folders = [r"C:\Work\[client]".to_owned()];
+        assert!(is_refused_in_codex(
+            "[projects.'C:\\Work\\[client]']\ntrust_level = 'untrusted'",
+            &folders
+        ));
     }
 }
