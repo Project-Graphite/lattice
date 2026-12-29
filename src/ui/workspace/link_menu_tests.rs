@@ -282,6 +282,8 @@ fn a_link_to_a_file_or_a_folder_offers_what_fits_it(cx: &mut TestAppContext) {
     assert_eq!(labels(&mut window), ["Open in default app", "Copy link"]);
     offers(&workspace, Open::Web("#a-heading".to_owned()), &mut window);
     assert_eq!(labels(&mut window), ["Copy link"]);
+    window.executor().advance_clock(Duration::from_secs(60));
+    window.run_until_parked();
     done(rig, workspace, window);
 }
 
