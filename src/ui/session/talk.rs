@@ -13,6 +13,7 @@ use crate::ui::composer::{Adding, Beside, Composer, ComposerEvent, Situation, pl
 use crate::ui::context::{self, Fill};
 use crate::ui::nearby::Nearby;
 use crate::ui::parts::{HubExt, Pressed};
+use crate::ui::resuming::is_ours;
 use crate::ui::saying::{Message, NOT_READY, as_a_prompt, type_into};
 use crate::ui::scripts::lasted;
 use crate::ui::session_details::SessionDetails;
@@ -156,8 +157,11 @@ impl SessionTab {
     }
 
     pub(super) fn can_go_on(&self, cx: &App) -> bool {
-        self.reading
-            && (!self.is_open_here() || self.is_asleep(cx))
+        self.reading && self.can_continue(cx)
+    }
+
+    pub(super) fn can_continue(&self, cx: &App) -> bool {
+        (!self.is_open_here() || self.is_asleep(cx))
             && self.problem.is_none()
             && self.job(cx).is_none()
             && self.activity(cx).is_none()
@@ -284,14 +288,17 @@ impl SessionTab {
             && (self.agent == Some(Agent::Claude) || self.has_taken_over())
     }
 
-    fn can_send_waiting(&self, cx: &App) -> bool {
+    pub(super) fn can_send_waiting(&self, cx: &App) -> bool {
         self.can_send_now(cx)
             || self.takes_messages(cx) && self.activity(cx) == Some(Activity::Failed)
     }
 
-    fn change_waiting(&self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn change_waiting(&mut self, number: u64, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.id.as_ref();
         let message = id.and_then(|id| self.hub.update(cx, |hub, cx| hub.unsay(id, number, cx)));
+        if let Some(about) = message.as_ref().and_then(|message| message.about.clone()) {
+            return self.change_comment(about, window, cx);
+        }
         self.put_in_box(message.into_iter().collect(), window, cx);
         self.composer
             .update(cx, |composer, cx| composer.focus(window, cx));
@@ -300,7 +307,11 @@ impl SessionTab {
     fn sends_again(&self, cx: &App) -> bool {
         let over = self.direct.over.as_ref();
         over.is_some_and(|over| over.ending == Ending::Failed)
-            && self.direct.failed_with.is_some()
+            && self
+                .direct
+                .failed_with
+                .as_ref()
+                .is_some_and(|sent| !is_ours(&sent.text))
             && !self.was_turn_blocked()
             && !self.is_working
             && self.takes_messages(cx)
@@ -309,6 +320,14 @@ impl SessionTab {
 
     fn say_again(&mut self, at_once: bool, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.direct.failed_with.clone();
+        let about = message.as_ref().and_then(|message| message.about.clone());
+        if let Some(about) = about {
+            self.direct.failed_with = None;
+            return match at_once {
+                true => self.say_comment(about, window, cx),
+                false => self.change_comment(about, window, cx),
+            };
+        }
         self.put_in_box(message.into_iter().collect(), window, cx);
         self.composer
             .update(cx, |composer, cx| composer.focus(window, cx));
@@ -317,7 +336,7 @@ impl SessionTab {
         }
     }
 
-    fn send_waiting(&self, only: Option<u64>, cx: &mut Context<Self>) {
+    pub(super) fn send_waiting(&self, only: Option<u64>, cx: &mut Context<Self>) {
         if let Some(id) = &self.id {
             self.hub.update(cx, |hub, cx| {
                 if let Err(problem) = hub.say_now(id, only, cx) {
@@ -381,9 +400,6 @@ impl SessionTab {
                 this.sending = false;
                 if sent.is_ok() {
                     this.clear_box(window, cx);
-                }
-                for note in std::mem::take(&mut this.held_notes) {
-                    this.take_note(note, window, cx);
                 }
                 this.hub.update(cx, |hub, cx| match sent {
                     Ok(Some(next)) => hub.say(next, cx),
@@ -692,7 +708,13 @@ impl SessionTab {
             .id
             .iter()
             .flat_map(|id| self.hub.read(cx).held_for(id))
-            .map(|message| (message.number, message.shown(), message.is_command()))
+            .map(|message| {
+                let text = match &message.about {
+                    Some(about) => format!("{}: {}", about.on.spot.label(), message.shown()),
+                    None => message.shown(),
+                };
+                (message.number, text, message.is_command())
+            })
             .collect::<Vec<_>>();
         let waiting = |glyph: IconName, text: String| {
             h_flex()

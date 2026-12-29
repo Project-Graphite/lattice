@@ -216,6 +216,8 @@ impl Told {
                 Some(why) => Event::Problem(format!("Couldn't allow: {why}")),
                 None => Event::Allowed(text("id")),
             }],
+            Some("took") => vec![Event::Taken(text("id"))],
+            Some("returned") => vec![Event::Refused(text("id"))],
             Some("fills") => {
                 let fills = pairs(said).map(|(name, tokens)| Some((name, tokens.as_u64()?)));
                 vec![Event::Fills(fills.flatten().collect())]
@@ -413,6 +415,14 @@ mod tests {
     use crate::agents::transcript::Entry;
     use crate::files;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_comment_counts_as_sent_once_claude_code_took_it() {
+        let mut told = Told::default();
+        let mut hears = |k: &str| told.hear(&json!({"k": k, "id": "said-1"}));
+        assert_eq!(hears("took"), [Event::Taken("said-1".to_owned())]);
+        assert_eq!(hears("returned"), [Event::Refused("said-1".to_owned())]);
+    }
 
     #[test]
     fn a_turn_is_told_as_it_is_written() {

@@ -11,11 +11,14 @@ file** with **Open settings.json**.
 - If the file is invalid on startup, Lattice also moves it to `settings.json.bad` and restores the backup from the last
   update (or defaults if none exists).
 
+Restarting has no setting. You choose between **Restart when idle** and **Restart now** in the
+[update banner](install.md#update).
+
 ## Only in the file
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `reuse_preview_tabs` | `true` | Files, diffs, past sessions and links you only preview share one tab |
+| `reuse_preview_tabs` | `true` | Files, diffs and past sessions you only preview share one tab. Links always open in tabs of their own |
 | `playwright_in_tabs` | `true` | When Claude Code uses Playwright's MCP server, its pages open in Lattice in their own layout. Applies to new sessions. Windows only |
 | `terminal_history` | `5000` | How many lines of output each terminal keeps. More lines use more memory |
 | `editor.indent_guides` | `true` | Shows vertical lines at each indent level |

@@ -32,6 +32,15 @@ impl Hub {
     }
 }
 
+impl Hub {
+    pub(super) fn is_used_up(&self, agent: Agent, account: Option<&str>, model: &str) -> bool {
+        let (plan, now) = (self.plan_of(agent, account), now_ms());
+        let plan = plan.filter(|plan| plan.spend.is_none());
+        plan.and_then(|plan| Some(tightest(&plan, model, now)?.used_at(now) >= 100.))
+            .unwrap_or_default()
+    }
+}
+
 fn counts_for(window: &Window, model: &str) -> bool {
     window.scope.as_ref().is_none_or(|scope| {
         let mut words = scope.split_whitespace();

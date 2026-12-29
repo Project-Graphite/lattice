@@ -62,7 +62,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         "Settings file",
         &[
             "Settings file: json config advanced more every option",
-            "Reuse preview tabs: tabs open files diffs links share: reuse_preview_tabs",
+            "Reuse preview tabs: tabs open files diffs sessions share: reuse_preview_tabs",
             "Playwright in Lattice: browser agent automation test pages tabs: playwright_in_tabs",
             "Lines kept: terminal scrollback history memory: terminal_history",
             "Indent guides: editor indentation vertical lines: editor.indent_guides",

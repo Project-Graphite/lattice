@@ -1,4 +1,5 @@
 use super::steps::{Ending, Outcome, Step};
+use super::text::OnCard;
 use super::transcript::{Entry, STOPPED, Transcript, end_steps};
 use super::work::{Background, Progress, Settled, Todo};
 use crate::direct::Event;
@@ -29,6 +30,7 @@ pub struct Conversation {
     pub todos: Vec<Todo>,
     places: Vec<u64>,
     times: HashMap<u64, u64>,
+    on_cards: HashMap<u64, Vec<OnCard>>,
     live: Vec<Live>,
     gone: HashSet<String>,
     numbers: HashMap<String, String>,
@@ -122,6 +124,12 @@ impl Conversation {
         self.times.get(&self.place(index)?).copied()
     }
 
+    pub fn on_cards(&self, index: usize) -> &[OnCard] {
+        let place = self.place(index);
+        let known = place.and_then(|place| self.on_cards.get(&place));
+        known.map(Vec::as_slice).unwrap_or_default()
+    }
+
     pub fn state(&self, index: usize) -> Option<State> {
         let live = self.live.get(index.checked_sub(self.saved())?)?;
         Some(live.state)
@@ -136,6 +144,7 @@ impl Conversation {
             entries,
             places,
             times,
+            on_cards,
             outcomes,
             settled,
             from_the_start,
@@ -176,6 +185,15 @@ impl Conversation {
             }
         }
         self.entries.append(&mut pieces);
+        for (place, card) in on_cards {
+            let said = (0..self.saved())
+                .rev()
+                .find(|&at| self.places[at] <= place && matches!(self.entries[at], Entry::User(_)));
+            if let Some(at) = said {
+                let known = self.on_cards.entry(self.places[at]).or_default();
+                known.push(card);
+            }
+        }
         end_steps(&mut self.entries, outcomes);
         for (place, settled) in settled {
             self.settled(&settled, place);
@@ -294,6 +312,7 @@ impl Conversation {
         self.entries.splice(..saved, unsaved);
         self.places.clear();
         self.times.clear();
+        self.on_cards.clear();
     }
 
     fn keep(&mut self, entry: Entry, place: u64) {

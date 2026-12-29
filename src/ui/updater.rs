@@ -1,6 +1,6 @@
-use super::parts::{button, quiet, spawn_then};
+use super::parts::{button, quiet, spawn_then, tip};
 use super::preferences::{SettingsExt, wanted};
-use super::{Hub, HubEvent, Open, icon, setting, settings_row, settings_section};
+use super::{Hub, Open, icon, setting, settings_row, settings_section, tool};
 use crate::theme::ink;
 use crate::updates::{self, RUNNING, Release};
 use crate::versions::{self, Install, is_installed};
@@ -58,6 +58,10 @@ impl Update {
                 .is_some_and(|release| self.received() == release.size)
     }
 
+    pub fn is_installed(&self) -> bool {
+        self.step == Step::Installed
+    }
+
     fn found(
         &mut self,
         found: Result<Option<Release>, String>,
@@ -102,9 +106,7 @@ impl Update {
             Step::Found => format!("Lattice {version} is available"),
             Step::Updating if self.is_installing() => format!("Installing Lattice {version}"),
             Step::Updating => format!("Downloading Lattice {version}"),
-            Step::Installed => {
-                format!("Lattice {version} is installed. Restart Lattice to use it")
-            }
+            Step::Installed => format!("Lattice {version} is ready"),
             Step::Failed(problem) => problem.clone(),
         }
     }
@@ -199,8 +201,18 @@ impl Hub {
         cx.notify();
     }
 
-    fn restart(&mut self, cx: &mut Context<Self>) {
-        cx.emit(HubEvent::Restart);
+    pub fn what_waits(&self) -> Option<&'static str> {
+        let label = self.update.waits()?;
+        Some(if self.restarting.waits {
+            "Restarts when idle"
+        } else {
+            label
+        })
+    }
+
+    fn hide_update(&mut self, cx: &mut Context<Self>) {
+        self.update.shown = false;
+        cx.notify();
     }
 }
 
@@ -215,7 +227,7 @@ fn act(
 fn next_step(hub: &Entity<Hub>, cx: &App) -> Option<Button> {
     let (id, label, run): (_, _, fn(&mut Hub, &mut Context<Hub>)) = match hub.read(cx).update.step {
         Step::Found => ("take-update", "Update", Hub::take_update),
-        Step::Installed => ("restart", "Restart now", Hub::restart),
+        Step::Installed => ("restart", "Restart now", Hub::restart_now),
         Step::Failed(_) => ("again", "Try again", Hub::take_update),
         _ => return None,
     };
@@ -224,7 +236,7 @@ fn next_step(hub: &Entity<Hub>, cx: &App) -> Option<Button> {
 
 pub fn bar(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
     let ink = ink(cx);
-    let update = &hub.read(cx).update;
+    let (update, restarting) = (&hub.read(cx).update, &hub.read(cx).restarting);
     if !update.shown {
         return None;
     }
@@ -245,6 +257,8 @@ pub fn bar(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
                 icon(
                     if failed {
                         IconName::TriangleAlert
+                    } else if restarting.waits {
+                        IconName::Clock
                     } else {
                         IconName::ArrowDownToLine
                     },
@@ -252,7 +266,14 @@ pub fn bar(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
                 )
                 .text_color(if failed { ink.danger } else { ink.text }),
             )
-            .child(div().min_w_0().truncate().child(update.says()))
+            .child(
+                div()
+                    .id("update-says")
+                    .min_w_0()
+                    .truncate()
+                    .child(restarting.says().unwrap_or_else(|| update.says()))
+                    .when_some(restarting.names(), |this, names| this.tooltip(tip(names))),
+            )
             .when(
                 update.step == Step::Updating && !update.is_installing(),
                 |this| {
@@ -287,19 +308,36 @@ pub fn bar(hub: &Entity<Hub>, cx: &App) -> Option<Div> {
                     },
                 )))
             })
-            .children(next_step(hub, cx).map(ButtonVariants::primary))
-            .child(
-                button(
-                    "later",
-                    if update.step == Step::Updating {
-                        "Hide"
-                    } else {
-                        "Later"
-                    },
-                )
-                .ghost()
-                .on_click(act(hub, Hub::put_off_update)),
-            ),
+            .map(|this| {
+                let when_idle = button("restart-when-idle", "Restart when idle");
+                let when_idle = when_idle.on_click(act(hub, Hub::restart_when_idle));
+                let cancel = button("cancel-restart", "Cancel");
+                let cancel = cancel.on_click(act(hub, Hub::stop_waiting));
+                let next = next_step(hub, cx);
+                let later = |label| {
+                    let later = button("later", label).ghost();
+                    later.on_click(act(hub, Hub::put_off_update))
+                };
+                if restarting.is_counting() {
+                    this.child(cancel)
+                } else if restarting.waits {
+                    this.child(cancel).children(next).child(
+                        tool("hide-update", IconName::Close, "Hide")
+                            .on_click(act(hub, Hub::hide_update)),
+                    )
+                } else if update.is_installed() && restarting.is_at_work() {
+                    this.child(when_idle.primary())
+                        .children(next)
+                        .child(later("Later"))
+                } else {
+                    this.children(next.map(ButtonVariants::primary))
+                        .child(later(if update.step == Step::Updating {
+                            "Hide"
+                        } else {
+                            "Later"
+                        }))
+                }
+            }),
     )
 }
 

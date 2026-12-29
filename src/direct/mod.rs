@@ -281,6 +281,11 @@ pub enum Command {
         text: String,
         pictures: Vec<PathBuf>,
     },
+    Comment {
+        id: String,
+        text: String,
+        about: Option<String>,
+    },
     Stop,
     Answer {
         key: String,

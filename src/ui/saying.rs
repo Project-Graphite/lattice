@@ -1,7 +1,10 @@
 use super::parts::after;
+use super::remarks::{At, Remark};
+use super::resuming::is_ours;
 use super::session::Notice;
 use super::{Hub, HubEvent, now_ms};
 use crate::agents::{Agent, launch};
+use crate::board::Comment;
 use crate::live::Activity;
 use crate::terminal::Terminal;
 use crate::wsl;
@@ -41,6 +44,16 @@ impl Piece {
     }
 }
 
+fn on_card(about: &Comment) -> String {
+    let at = At::Board(about.on.clone(), about.at_ms);
+    format!(
+        "<board_comment on=\"{}\" at=\"{}\">\n{}\n</board_comment>",
+        about.on.spot.name_in_a_tag(),
+        about.at_ms,
+        Remark::new(at, &about.quote).place(None).trim_end()
+    )
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Message {
     pub number: u64,
@@ -48,6 +61,7 @@ pub struct Message {
     pub earlier: Vec<Self>,
     pub pieces: Vec<Piece>,
     pub beside: Option<String>,
+    pub about: Option<Comment>,
     pub pictures: Vec<PathBuf>,
     pub takes_over: bool,
     pub accepts: Option<Notice>,
@@ -63,6 +77,36 @@ impl Message {
             at_ms: now_ms(),
             ..Self::default()
         }
+    }
+
+    pub fn comment(about: Comment) -> Self {
+        Self {
+            about: Some(about.clone()),
+            ..Self::new(about.words, Vec::new())
+        }
+    }
+
+    pub fn is_comment(&self) -> bool {
+        self.about.is_some() && self.earlier.iter().all(Self::is_comment)
+    }
+
+    pub fn is_about(&self, at_ms: u64) -> bool {
+        let mut comments = self.comments().into_iter();
+        comments.any(|about| about.at_ms == at_ms)
+    }
+
+    pub fn has_comments(&self) -> bool {
+        !self.comments().is_empty()
+    }
+
+    pub fn comments(&self) -> Vec<&Comment> {
+        let earlier = self.earlier.iter().flat_map(Self::comments);
+        earlier.chain(&self.about).collect()
+    }
+
+    pub fn on_cards(&self) -> String {
+        let told = self.comments().into_iter().map(on_card);
+        told.collect::<Vec<_>>().join("\n\n")
     }
 
     fn joined(messages: &VecDeque<Self>) -> Option<Self> {
@@ -99,14 +143,14 @@ impl Message {
     }
 
     pub fn is_command(&self) -> bool {
-        self.text.starts_with(['/', '!'])
+        self.about.is_none() && self.text.starts_with(['/', '!'])
     }
 
-    fn laid_out(&self, piece: fn(&Piece) -> String, beside: Option<&String>) -> String {
+    fn laid_out(&self, piece: fn(&Piece) -> String, beside: Option<String>) -> String {
         let typed = Some(self.text.clone()).filter(|text| !text.is_empty());
-        let (first, last) = match self.text.starts_with('/') {
+        let (first, last) = match self.about.is_none() && self.text.starts_with('/') {
             true => (typed, None),
-            false => (beside.cloned(), typed),
+            false => (beside, typed),
         };
         let pieces = self.pieces.iter().map(piece);
         let parts = first.into_iter().chain(pieces).chain(last);
@@ -114,7 +158,8 @@ impl Message {
     }
 
     pub fn whole(&self) -> String {
-        let own = self.laid_out(Piece::wrapped, self.beside.as_ref());
+        let about = self.about.as_ref().map(on_card);
+        let own = self.laid_out(Piece::wrapped, about.or_else(|| self.beside.clone()));
         let earlier = self.earlier.iter().map(Self::whole);
         earlier.chain([own]).collect::<Vec<_>>().join("\n\n")
     }
@@ -150,6 +195,18 @@ impl Queue {
         self.typed_at = Some(since);
         Some(text)
     }
+}
+
+pub(super) fn written(messages: impl IntoIterator<Item = Message>) -> Vec<String> {
+    let messages = messages.into_iter().flat_map(Message::apart);
+    let messages = messages.filter(|message| message.about.is_none() && !is_ours(&message.text));
+    let texts = messages.flat_map(|message| {
+        let text = message.shown();
+        let pictures = message.pictures.into_iter();
+        let pictures = pictures.map(|path| path.display().to_string());
+        [text].into_iter().chain(pictures)
+    });
+    texts.filter(|text| !text.is_empty()).collect()
 }
 
 pub fn rests(activity: Activity) -> bool {
@@ -190,6 +247,30 @@ pub(super) fn type_into(
     })
     .detach();
     Ok(())
+}
+
+pub(super) fn type_comment(
+    terminal: &Entity<Terminal>,
+    agent: Agent,
+    message: &Message,
+    cx: &mut App,
+) {
+    terminal.update(cx, |terminal, cx| {
+        terminal.paste_text(&message.whole(), cx);
+        terminal.hold(agent, String::new());
+    });
+    let pasted = terminal.downgrade();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(PASTE_LANDS).await;
+        let typing = pasted.update(cx, |terminal, cx| {
+            terminal.send();
+            terminal.let_go(cx)
+        });
+        if let Ok(typing) = typing {
+            typing.await;
+        }
+    })
+    .detach();
 }
 
 pub fn as_a_prompt(text: String) -> String {
@@ -320,6 +401,20 @@ impl Hub {
         texts.remove(at)
     }
 
+    pub(super) fn know_comments(&mut self, id: &str, known: &[Comment]) {
+        let texts = self.held.get_mut(id).map(|queue| &mut queue.texts);
+        let texts = texts.into_iter().flatten();
+        for about in texts.filter_map(|message| message.about.as_mut()) {
+            if let Some(now) = known.iter().find(|now| now.at_ms == about.at_ms) {
+                about.clone_from(now);
+            }
+        }
+    }
+
+    fn hears_comments(&self, id: &str) -> bool {
+        self.links.contains_key(id) && !self.has_taken_over(id)
+    }
+
     pub(super) fn put_in_place_of(
         &mut self,
         id: &str,
@@ -348,20 +443,20 @@ impl Hub {
         let is_resting = self
             .turn_of(id, cx)
             .is_some_and(|(activity, _)| rests(activity));
+        let stays = |message: &Message| only.is_some_and(|number| message.number != number);
+        let going = self.held_for(id).filter(|message| !stays(message));
+        let Some(mut message) = Message::joined(&going.cloned().collect()) else {
+            return Ok(());
+        };
+        let goes_by_itself = message.is_comment() && self.hears_comments(id);
         let terminal = self
             .terminal_of(id, cx)
-            .filter(|_| !self.has_taken_over(id));
+            .filter(|_| !self.has_taken_over(id) && !goes_by_itself);
         let has_draft = |terminal: &Entity<Terminal>| terminal.read(cx).unsent().is_some();
         if terminal.as_ref().is_some_and(has_draft) {
             return Err(HAS_DRAFT.to_owned());
         }
         let Some(queue) = self.held.get_mut(id) else {
-            return Ok(());
-        };
-        let stays = |message: &Message| only.is_some_and(|number| message.number != number);
-        let mut going = queue.texts.clone();
-        going.retain(|message| !stays(message));
-        let Some(mut message) = Message::joined(&going) else {
             return Ok(());
         };
         if is_resting {
@@ -386,6 +481,7 @@ impl Hub {
     pub(super) fn type_held(&mut self, cx: &mut Context<Self>) {
         let awake = self.held.keys().filter(|id| !self.is_asleep(id));
         for id in awake.cloned().collect::<Vec<_>>() {
+            let hears_comments = self.hears_comments(&id);
             let state = match self.links.get(&id) {
                 Some(link) if link.takes_words => Some((Activity::Idle, link.since_ms)),
                 _ => self.turn_of(&id, cx),
@@ -401,11 +497,18 @@ impl Hub {
                 continue;
             }
             let takes_over = queue.texts.front().is_some_and(|first| first.takes_over);
+            let is_comment = queue.texts.front().is_some_and(Message::is_comment);
             let is_free = |terminal: &Entity<Terminal>| {
                 let terminal = terminal.read(cx);
-                terminal.held().is_none() && terminal.takes_a_paste() && terminal.unsent().is_none()
+                terminal.held().is_none()
+                    && terminal.takes_a_paste()
+                    && terminal.unsent().is_none()
+                    && (!is_comment || terminal.has_prompt())
             };
-            let is_ready = by_tab || takes_over || terminal.as_ref().is_some_and(is_free);
+            let is_ready = by_tab
+                || takes_over
+                || is_comment && hears_comments
+                || terminal.as_ref().is_some_and(is_free);
             if is_ready && let Some(message) = queue.due(state) {
                 let wait = if message.is_command() {
                     COMMAND_ENDS
@@ -413,7 +516,7 @@ impl Hub {
                     TURN_STARTS
                 };
                 match &terminal {
-                    Some(terminal) if !by_tab && !takes_over => {
+                    Some(terminal) if !by_tab && !takes_over && !is_comment => {
                         if type_into(terminal, &message, cx).is_err() {
                             continue;
                         }
@@ -435,7 +538,11 @@ impl Hub {
             .retain(|_, queue| !queue.texts.is_empty() || queue.typed_at.is_some());
         let has_draft = |queue: &Queue| {
             let terminal = queue.terminal.as_ref().and_then(WeakEntity::upgrade);
-            terminal.is_some_and(|terminal| terminal.read(cx).unsent().is_some())
+            let is_comment = queue.texts.front().is_some_and(Message::is_comment);
+            terminal.is_some_and(|terminal| {
+                let terminal = terminal.read(cx);
+                terminal.unsent().is_some() || is_comment && !terminal.has_prompt()
+            })
         };
         let mut held = self.held.iter();
         let looks_again = held.any(|(id, queue)| self.state_of(id).is_none() || has_draft(queue));
@@ -443,14 +550,26 @@ impl Hub {
             let waited = cx.background_executor().timer(LOOKS_AGAIN);
             after(waited, cx, |this, (), cx| this.type_held(cx))
         });
+        if self.keep_held() {
+            self.save_state(cx);
+        }
+    }
+
+    pub(super) fn keep_held(&mut self) -> bool {
+        let held = self.held.iter();
+        let held = held.map(|(id, queue)| (id.clone(), written(queue.texts.iter().cloned())));
+        let held = held.filter(|(_, texts)| !texts.is_empty());
+        let unsent = held.map(|(id, texts)| (id, texts.join("\n\n"))).collect();
+        std::mem::replace(&mut self.state.unsent, unsent) != self.state.unsent
     }
 
     pub(super) fn hand_on(&mut self, old: &str, new: &str) {
         if let Some(queue) = self.held.remove(old) {
-            let queue = Queue {
+            let mut queue = Queue {
                 typed_at: None,
                 ..queue
             };
+            queue.texts.retain(|message| message.about.is_none());
             self.held.insert(new.to_owned(), queue);
         }
     }

@@ -25,7 +25,8 @@ use crate::ui::linked::Linked;
 use crate::ui::now_ms;
 use crate::ui::plan::Plan;
 use crate::ui::requests::{Keys, RequestCard, WITH_ALT, show_keys};
-use crate::ui::saying::{COMMAND_ENDS, Message, type_into};
+use crate::ui::resuming::is_ours;
+use crate::ui::saying::{COMMAND_ENDS, Message, type_into, written};
 use crate::wsl;
 use beacon_core::PermissionKind;
 use gpui_kit::*;
@@ -108,7 +109,7 @@ pub struct Direct {
     pub question: Option<Question>,
     chose: Option<(usize, String)>,
     _pointing: Option<Task<()>>,
-    seems: Option<Activity>,
+    pub seems: Option<Activity>,
     pub is_returning: bool,
     pub is_stale: bool,
     pub returns_with: Option<Status>,
@@ -664,12 +665,12 @@ impl SessionTab {
     pub(super) fn let_go(&mut self, cx: &mut App) {
         self.diagrams.let_go(cx);
         let is_asleep = self.is_asleep(cx);
+        let terminal = self.terminal.as_ref().filter(|_| self.agent.is_some());
+        let typed = terminal.and_then(|terminal| terminal.read(cx).unsent());
+        let typed = typed.filter(|typed| typed.is_plain).map(|typed| typed.text);
         let direct = &mut self.direct;
-        let Some(id) = self
-            .id
-            .clone()
-            .filter(|_| direct.link.is_some() || direct.taking.is_some() || is_asleep)
-        else {
+        let is_told = direct.link.is_some() || direct.taking.is_some() || typed.is_some();
+        let Some(id) = self.id.clone().filter(|_| is_told || is_asleep) else {
             return;
         };
         let outgoing = std::mem::take(&mut direct.outgoing).into_iter();
@@ -680,13 +681,8 @@ impl SessionTab {
             hub.unlink(&id, cx);
             hub.wake_up(&id, cx);
             let draft = hub.state.drafts.get(&id).cloned();
-            let unsent = unsent.chain(hub.take_back(&id)).flat_map(|message| {
-                let text = message.shown();
-                let pictures = message.pictures.into_iter();
-                let pictures = pictures.map(|path| path.display().to_string());
-                [text].into_iter().chain(pictures)
-            });
-            let texts = unsent.chain(draft).filter(|text| !text.is_empty());
+            let texts = written(unsent.chain(hub.take_back(&id)));
+            let texts = texts.into_iter().chain(draft).chain(typed);
             hub.keep_draft(&id, texts.collect::<Vec<_>>().join("\n\n"), cx);
         });
     }
@@ -718,7 +714,7 @@ impl SessionTab {
     ) {
         let turn = self.conversation.turn();
         let (mut is_saved, mut gives_back) = (false, false);
-        let mut refused = Vec::new();
+        let (mut refused, mut taken_comments) = (Vec::new(), Vec::new());
         for event in events {
             match &event {
                 Event::Ready => self.ready(cx),
@@ -739,6 +735,9 @@ impl SessionTab {
                     let direct = &mut self.direct;
                     let taken = direct.outgoing.extract_if(.., |(sent, _)| sent == id);
                     let taken = taken.map(|(_, message)| (Instant::now(), message));
+                    let taken = taken.collect::<Vec<_>>();
+                    let comments = taken.iter().filter(|(_, message)| message.has_comments());
+                    taken_comments.extend(comments.map(|(_, message)| message.clone()));
                     direct.asked.extend(taken);
                 }
                 Event::Refused(id) => refused.push(id.clone()),
@@ -874,6 +873,9 @@ impl SessionTab {
             .map(|(_, message)| message)
             .collect::<Vec<_>>();
         self.put_in_box(refused, window, cx);
+        for message in &taken_comments {
+            self.comments_went(message, cx);
+        }
         let id = self.id.as_ref();
         let has_more = id.is_some_and(|id| self.hub.read(cx).waiting_for(id).next().is_some());
         if self.direct.is_returning && self.direct.began.is_none() && !has_more {
@@ -1058,6 +1060,16 @@ impl SessionTab {
             self.direct.told = Some((moment, linked.clone()));
             self.hub.update(cx, |hub, cx| hub.link(&id, linked, cx));
         }
+        let (now, started) = (self.settings_now(cx), &self.picks);
+        let status = Status {
+            model: now.model.or_else(|| started.model.clone()),
+            effort: now.effort,
+            speed: now.speed,
+            mode: now.mode.or_else(|| started.permissions.clone()),
+            ..Status::default()
+        };
+        self.hub
+            .update(cx, |hub, cx| hub.know_settings(&id, status, cx));
     }
 
     pub(super) fn asks_after_the_turn(&self) -> bool {
@@ -1232,7 +1244,10 @@ impl SessionTab {
             if let Some(id) = self.id.clone() {
                 self.hub.update(cx, |hub, cx| hub.unlink(&id, cx));
             }
-            return;
+            let outgoing = &mut self.direct.outgoing;
+            let comments = outgoing.extract_if(.., |(_, message)| message.is_comment());
+            let comments = comments.map(|(_, message)| message).collect();
+            return self.put_in_box(comments, window, cx);
         }
         if began.is_some() {
             self.direct.over = Some(Over {
@@ -1298,11 +1313,31 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let messages = messages.into_iter().flat_map(Message::apart);
+        let messages = messages.filter(|message| !is_ours(&message.text));
+        let messages = messages.filter_map(|message| self.back_on_its_card(message, cx));
+        let messages = messages.collect::<Vec<_>>();
         if messages.iter().all(Message::is_empty) {
             return;
         }
         self.composer
             .update(cx, |composer, cx| composer.give_back(messages, window, cx));
+    }
+
+    pub(super) fn on_their_way(&self) -> impl Iterator<Item = &Message> {
+        let outgoing = self.direct.outgoing.iter().map(|(_, message)| message);
+        outgoing.chain(&self.direct.taking)
+    }
+
+    pub(super) fn hand_over(&mut self, message: Message) {
+        let about = self.direct.began.is_none().then(|| message.on_cards());
+        let text = match about {
+            Some(_) => message.shown(),
+            None => message.whole(),
+        };
+        let id = self.show_sent(message.shown());
+        self.direct.outgoing.push((id.clone(), message));
+        self.tell_agent(Command::Comment { id, text, about });
     }
 
     pub(super) fn show_said(&mut self, message: &Message) {
@@ -1315,7 +1350,7 @@ impl SessionTab {
             None => self.direct.asked.push((Instant::now(), message.clone())),
         }
         let text = message.shown();
-        if text.starts_with('/') || text.is_empty() {
+        if message.about.is_none() && text.starts_with('/') || text.is_empty() {
             return;
         }
         self.show_sent(text);
@@ -1381,6 +1416,8 @@ impl SessionTab {
             self.direct.outgoing.push((String::new(), message));
         } else if self.has_taken_over() {
             self.deliver(message, cx);
+        } else if message.is_comment() {
+            self.receive_comment(message, window, cx);
         } else if let Some(terminal) = self.terminal.clone().filter(|_| !self.reading) {
             let has_draft = terminal.read(cx).unsent().is_some();
             let typed = if has_draft || !self.direct.picked.is_empty() {
@@ -1655,14 +1692,18 @@ impl SessionTab {
     }
 
     pub(super) fn keep_settings(&mut self, cx: &App) {
+        self.direct.returns_with = Some(self.settings_now(cx));
+    }
+
+    fn settings_now(&self, cx: &App) -> Status {
         let now = self.direct.now();
-        self.direct.returns_with = Some(Status {
+        Status {
             mode: now
                 .mode
                 .clone()
                 .or_else(|| self.mode(cx).filter(|mode| mode != "skip")),
             ..now
-        });
+        }
     }
 
     pub(super) fn known(&self, cx: &App) -> Status {

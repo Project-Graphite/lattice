@@ -1,8 +1,10 @@
 use super::Hub;
+use crate::direct::Status;
 use crate::live::Activity;
+use crate::settings::Interrupted;
 use crate::system;
 use gpui_kit::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 
 impl Hub {
@@ -14,7 +16,7 @@ impl Hub {
         if mem::replace(&mut self.is_awake, is_awake) != is_awake {
             system::stay_awake(is_awake);
         }
-        if self.screens.leaving {
+        if self.screens.leaving || system::is_ending() {
             return;
         }
         let busy = known().filter(|session| {
@@ -22,21 +24,52 @@ impl Hub {
                 session.turn(),
                 Activity::Working | Activity::Stalled | Activity::NeedsYou
             ) && self.runs_here(&session.id, cx)
+                && self.job(&session.id).is_none()
         });
+        let busy = busy
+            .map(|session| (session.id.clone(), session.turn() != Activity::NeedsYou))
+            .collect::<BTreeMap<_, _>>();
         let cut = self.cut_short.iter();
         let cut = cut
             .filter(|id| !self.runs_here(id, cx) && !self.state.deleted.contains(*id))
             .cloned()
             .collect::<BTreeSet<_>>();
         let at_work = busy
-            .map(|session| session.id.clone())
-            .chain(cut.iter().cloned())
-            .collect();
-        if self.state.at_work != at_work {
+            .keys()
+            .chain(&cut)
+            .chain(self.resuming.coming_up())
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let interrupted = at_work.iter().map(|id| {
+            let known = self.state.interrupted.get(id).cloned().unwrap_or_default();
+            let status = self.settings_of.get(id).filter(|_| busy.contains_key(id));
+            let known = match status.cloned() {
+                Some(status) => Interrupted {
+                    model: status.model,
+                    effort: status.effort,
+                    speed: status.speed,
+                    mode: status.mode,
+                    ..known
+                },
+                None => known,
+            };
+            let worked = busy.get(id).copied().or(known.worked);
+            (id.clone(), Interrupted { worked, ..known })
+        });
+        let interrupted = interrupted.collect::<BTreeMap<_, _>>();
+        if self.state.at_work != at_work || self.state.interrupted != interrupted {
             self.state.at_work = at_work;
+            self.state.interrupted = interrupted;
             self.save_state(cx);
         }
         self.cut_short = cut;
+    }
+
+    pub(super) fn know_settings(&mut self, id: &str, status: Status, cx: &mut Context<Self>) {
+        if self.settings_of.get(id) != Some(&status) {
+            self.settings_of.insert(id.to_owned(), status);
+            self.note_work(cx);
+        }
     }
 
     pub(super) fn was_cut_short(&self, id: &str) -> bool {

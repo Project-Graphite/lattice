@@ -55,6 +55,8 @@ mod preferences;
 mod remarks;
 mod request_body;
 mod requests;
+mod restarting;
+mod resuming;
 mod saying;
 mod scripts;
 mod search_panel;
@@ -98,7 +100,7 @@ use crate::alerts::{Entry, Log};
 use crate::autostart::{self, Start};
 use crate::beacon::{self, Host};
 use crate::custom::Custom;
-use crate::direct::Until;
+use crate::direct::{Status, Until};
 use crate::discord::Discord;
 use crate::git::{self, FileChange};
 use crate::groups::Member;
@@ -338,6 +340,8 @@ pub struct Hub {
     pub on_discord: bool,
     is_awake: bool,
     cut_short: BTreeSet<String>,
+    settings_of: HashMap<String, Status>,
+    resuming: resuming::Resuming,
     unsaved: HashSet<EntityId>,
     opened_ms: u64,
     programs: [Option<PathBuf>; 3],
@@ -382,6 +386,7 @@ pub struct Hub {
     gathered: Vec<gathered::Gathered>,
     called: gathered::Called,
     pub update: updater::Update,
+    restarting: restarting::Restarting,
     left: Left,
     _asks: Option<Task<()>>,
     _mods_watch: Option<Task<()>>,
@@ -413,6 +418,10 @@ impl Hub {
         let is_first = state.panes.is_none().then_some(false);
         state.welcomed = state.welcomed.or(is_first);
         state.toured = state.toured.or(is_first);
+        for (id, unsent) in mem::take(&mut state.unsent) {
+            let draft = state.drafts.remove(&id).map(|draft| format!("\n\n{draft}"));
+            state.drafts.insert(id, unsent + &draft.unwrap_or_default());
+        }
         let custom = if plain {
             Custom::default()
         } else {
@@ -462,6 +471,8 @@ impl Hub {
             paths,
             settings,
             cut_short: mem::take(&mut state.at_work),
+            settings_of: HashMap::new(),
+            resuming: Default::default(),
             state,
             index: Index::default(),
             live: Live::default(),
@@ -485,6 +496,7 @@ impl Hub {
             gathered: Vec::new(),
             called: Default::default(),
             update: Default::default(),
+            restarting: Default::default(),
             left,
             _asks: None,
             _mods_watch: None,
@@ -492,8 +504,11 @@ impl Hub {
             _handed: None,
             _quit: cx.on_app_quit({
                 let host = host.clone();
-                move |_, _| {
+                move |this, cx| {
                     host.want(false);
+                    if this._keeping_drafts.take().is_some() {
+                        this.save_state(cx);
+                    }
                     async {}
                 }
             }),
@@ -532,6 +547,7 @@ impl Hub {
                     cx.notify();
                     this.meet_linked(cx);
                     this.meet_started(cx);
+                    this.begin_resuming(cx);
                 }),
                 on_mail(watched, cx, |this, mut updates, cx| {
                     let mut next = updates.pop_back().unwrap_or_default();
@@ -546,6 +562,7 @@ impl Hub {
         this.show_on_discord(cx);
         this.watch_mods(cx);
         this.watch_releases(cx);
+        this.watch_for_rest(cx);
         this.follow_jobs(cx);
         this.follow_wsl(cx);
         let data = this.paths.data.clone();
@@ -584,6 +601,7 @@ impl Hub {
         self.without_tab
             .retain(|_, view| view.read(cx).is_running(cx));
         self.follow_called(cx);
+        self.follow_resumed(cx);
         self.note_work(cx);
         self.type_held(cx);
         self.publish(cx);
@@ -1010,6 +1028,10 @@ impl Hub {
             self.state.drafts.remove(id);
         } else {
             self.state.drafts.insert(id.to_owned(), text);
+        }
+        self.keep_held();
+        if self.screens.leaving {
+            return self.save_state(cx);
         }
         let rests = cx.background_executor().timer(DRAFT_RESTS);
         self._keeping_drafts = Some(after(rests, cx, |this, (), cx| this.save_state(cx)));
