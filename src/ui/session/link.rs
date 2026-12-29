@@ -77,9 +77,11 @@ struct Moment {
     about: Option<String>,
 }
 
+type Served = (Option<String>, Option<PathBuf>, bool, Option<Vec<String>>);
+
 struct Ahead {
     connection: Option<Connection>,
-    serves: (Option<String>, Option<PathBuf>, bool),
+    serves: Served,
     _ends: Task<()>,
 }
 
@@ -1564,9 +1566,11 @@ impl SessionTab {
         Ok((launch, known))
     }
 
-    fn served(&self, cx: &App) -> (Option<String>, Option<PathBuf>, bool) {
+    fn served(&self, cx: &App) -> Served {
         let is_unchecked = self.mode(cx).as_deref() == Some("skip");
-        (self.id.clone(), self.cwd.clone(), is_unchecked)
+        let given = &self.hub.read(cx).settings.agent_args;
+        let given = given.get(Agent::Antigravity.key()).cloned();
+        (self.id.clone(), self.cwd.clone(), is_unchecked, given)
     }
 
     pub(super) fn get_ahead(&mut self, cx: &mut Context<Self>) {
@@ -3417,6 +3421,14 @@ pub(super) mod tests {
         wire.tab.update(told.cx, |tab, cx| {
             start(tab, cx);
             tab.direct.status = mode("skip");
+            assert!(tab.take_ahead(cx).is_none());
+            start(tab, cx);
+            tab.hub.update(cx, |hub, _| {
+                let given = vec!["--sandbox".to_owned()];
+                hub.settings
+                    .agent_args
+                    .insert("antigravity".to_owned(), given);
+            });
             assert!(tab.take_ahead(cx).is_none());
             start(tab, cx);
             mailbox.send(Event::Gone(None));

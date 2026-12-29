@@ -6,7 +6,7 @@ use super::{Hub, HubEvent, now_ms};
 use crate::agents::{Agent, accounts, launch, send_now};
 use crate::board::Comment;
 use crate::live::Activity;
-use crate::terminal::Terminal;
+use crate::terminal::{Terminal, Unsent};
 use crate::wsl;
 use beacon_core::accounts::config_dir_of_transcript;
 use gpui_kit::*;
@@ -147,11 +147,14 @@ impl Message {
         messages
     }
 
-    fn is_left_in(&self, terminal: &Terminal) -> bool {
+    fn is_left_in(&self, terminal: &Terminal, pasted: Option<&Unsent>) -> bool {
         let letters = |text: &str| text.split_whitespace().collect::<String>();
-        terminal.unsent().is_some_and(|unsent| {
-            !unsent.is_plain || letters(&unsent.text) == letters(&self.whole())
-        })
+        terminal
+            .unsent()
+            .is_some_and(|unsent| match unsent.is_plain {
+                true => letters(&unsent.text) == letters(&self.whole()),
+                false => pasted.is_none_or(|pasted| *pasted == unsent),
+            })
     }
 
     pub fn is_command(&self) -> bool {
@@ -497,6 +500,8 @@ impl Hub {
                 }
             })
             .ok();
+            let pasted = terminal.read_with(cx, |terminal, _| terminal.unsent());
+            let pasted = pasted.ok().flatten();
             for wait in [
                 Some(Duration::ZERO),
                 is_shell_command.then_some(SHELL_COMMAND_LANDS),
@@ -510,7 +515,7 @@ impl Hub {
             }
             cx.background_executor().timer(KEYS_LAND).await;
             let is_left = terminal.update(cx, |terminal, _| {
-                let is_left = message.is_left_in(terminal);
+                let is_left = message.is_left_in(terminal, pasted.as_ref());
                 if is_left {
                     terminal.send();
                 }
@@ -757,7 +762,7 @@ pub(super) mod tests {
                 ],
             )
         } else {
-            ("sh", &["-c", "printf '\\033[?2004h'; exec cat"])
+            ("sh", &["-c", "stty -ixon; printf '\\033[?2004h'; exec cat"])
         };
         Launch {
             program: program.to_owned(),
@@ -1035,6 +1040,32 @@ pub(super) mod tests {
         assert_eq!(*said.borrow(), [ONLY_QUEUED]);
         drop(hub);
         end(told, terminal);
+    }
+
+    #[gpui_kit::test]
+    fn a_draft_pasted_after_sending_now_stays_a_draft(cx: &mut TestAppContext) {
+        let (mut told, terminal) = hears_keys("now-later", cx);
+        shows(&mut told, &terminal, "");
+        assert_eq!(say(&mut told, "oil the hinge"), Ok(true));
+        assert_eq!(first_now(&mut told), Ok(()));
+        shows(&mut told, &terminal, "[Pasted text #1 +40 lines]");
+        told.until(|cx| cx.read(|cx| keys_in(&terminal, cx)) == "11 14");
+        shows(&mut told, &terminal, "[Pasted text #2 +90 lines]");
+        told.cx.executor().advance_clock(KEYS_LAND * 2);
+        told.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(cx_keys(&mut told, &terminal), "11 14");
+
+        shows(&mut told, &terminal, "");
+        assert_eq!(say(&mut told, "oil the hinge"), Ok(true));
+        assert_eq!(first_now(&mut told), Ok(()));
+        shows(&mut told, &terminal, "[Pasted text #3 +40 lines]");
+        told.until(|cx| cx.read(|cx| keys_in(&terminal, cx)) == "11 14 11 14 13");
+        end(told, terminal);
+    }
+
+    fn cx_keys(told: &mut Told, terminal: &Entity<Terminal>) -> String {
+        told.cx.update(|_, cx| keys_in(terminal, cx))
     }
 
     #[gpui_kit::test]

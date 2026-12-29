@@ -36,14 +36,14 @@ impl SessionTab {
         let turn = self.turn_state(cx).or(self.direct.seems);
         let waits = turn == Some(Activity::Waiting);
         let working = match turn {
-            _ if has_more || is_starting => Some(Holds::Working),
-            Some(Activity::Working | Activity::Stalled) => Some(Holds::Working),
+            _ if is_starting => Some(Holds::Working),
             Some(Activity::NeedsYou) => {
                 let state = id.and_then(|id| hub.state_of(id));
                 let since_ms = state.map_or(self.seen_ms, |(_, since)| since);
                 Some(Holds::Asks { since_ms })
             }
-            _ if self.works(cx) => Some(Holds::Working),
+            Some(Activity::Working | Activity::Stalled) => Some(Holds::Working),
+            _ if has_more || self.works(cx) => Some(Holds::Working),
             _ => None,
         };
         let has_draft = terminal
@@ -60,6 +60,21 @@ impl SessionTab {
             .or(waits.then_some(Holds::Tasks(1)))
             .or((self.is_on_call() || has_draft).then_some(Holds::You))
             .or(yours)
+    }
+
+    pub fn may_still_run(&self, cx: &App) -> Option<Holds> {
+        if !self.is_running(cx) || self.is_linked() || self.job(cx).is_some() {
+            return None;
+        }
+        let terminal = self.terminal.as_ref()?.read(cx);
+        match self.agent {
+            None if terminal.is_in_wsl() => None,
+            None => terminal.is_busy().then_some(Holds::Command),
+            Some(Agent::Claude) if self.id.is_none() => {
+                (terminal.typed || self.prompt.is_some()).then_some(Holds::Working)
+            }
+            Some(_) => None,
+        }
     }
 
     pub fn terminal_that_runs(&self) -> Option<&Entity<crate::terminal::Terminal>> {
@@ -182,6 +197,52 @@ mod tests {
             tab.id = id;
         });
         drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_question_counts_before_the_messages_that_wait_for_its_turn(cx: &mut TestAppContext) {
+        let mut told = Told::new("asks-first", cx);
+        let hub = told.hub.clone();
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready, Event::Began]);
+        let holds = |told: &mut Told, activity| {
+            hub.update(told.cx, |hub, cx| {
+                hub.links.get_mut("gate").unwrap().activity = activity;
+                hub.hear(hub.live.clone(), cx);
+            });
+            hub.update(told.cx, |hub, cx| {
+                hub.say_to("gate", "Then the post".to_owned(), cx).unwrap();
+            });
+            wire.tab.read_with(told.cx, |tab, cx| tab.holds(cx))
+        };
+        assert_eq!(holds(&mut told, Activity::Working), Some(Holds::Working));
+        let asks = holds(&mut told, Activity::NeedsYou);
+        assert!(matches!(asks, Some(Holds::Asks { .. })));
+        drop((wire, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn closing_knows_of_a_first_turn_that_nothing_tells_of_yet(cx: &mut TestAppContext) {
+        let mut told = Told::new("untold", cx);
+        let terminal = told.cx.update(|_, cx| {
+            let settings = told.hub.read(cx).settings.clone();
+            Terminal::open(echoing(), &settings, cx).unwrap()
+        });
+        let wire = Wire::new(&mut told, Some(terminal.clone()));
+        wire.tab.update(told.cx, |tab, cx| {
+            let (id, link) = (tab.id.take(), tab.direct.link.take());
+            terminal.update(cx, |terminal, _| terminal.typed = false);
+            assert_eq!(tab.may_still_run(cx), None);
+            terminal.update(cx, |terminal, _| terminal.typed = true);
+            assert_eq!(tab.may_still_run(cx), Some(Holds::Working));
+            tab.id = id;
+            assert_eq!(tab.may_still_run(cx), None);
+            tab.direct.link = link;
+        });
+        terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
+        drop((wire, terminal));
         told.end();
     }
 

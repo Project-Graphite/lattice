@@ -21,6 +21,7 @@ use crate::live::Activity;
 use crate::settings::{Settings, TerminalCursor};
 use crate::system::{self, end_if_it_stays, has_children};
 use crate::wsl;
+pub use draft::Unsent;
 pub use element::TerminalElement;
 pub use question::Question;
 pub use shells::tagged;
@@ -524,6 +525,10 @@ impl Terminal {
             &term.bounds_to_string(GridPoint::new(first, Column(0)), end),
             most,
         )
+    }
+
+    pub fn is_in_wsl(&self) -> bool {
+        self.launch.program == "wsl.exe"
     }
 
     pub fn is_busy(&self) -> bool {
