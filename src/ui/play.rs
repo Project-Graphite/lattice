@@ -446,6 +446,10 @@ pub struct Picked(pub TableToy);
 
 impl EventEmitter<Picked> for Play {}
 
+pub struct Opens(pub u64);
+
+impl EventEmitter<Opens> for Play {}
+
 #[derive(Default)]
 pub struct Play {
     pub stage: Rc<RefCell<Stage>>,
@@ -688,6 +692,10 @@ impl Play {
 
     pub fn is_away(&self, key: u64) -> bool {
         self.aloft.contains_key(&key) || self.returning().any(|one| one == key)
+    }
+
+    pub fn opens(&self, key: u64) -> bool {
+        !self.is_away(key) || self.rides(key) || self.stage.borrow().asks(key)
     }
 
     pub fn arrives(&self, key: u64) -> Option<Instant> {
@@ -1058,6 +1066,10 @@ impl Play {
     pub fn see(&mut self, moods: BTreeMap<u64, Mood>, now: Instant) {
         let was = std::mem::replace(&mut self.moods, moods.clone());
         for (key, mood) in moods {
+            if mood == Mood::Calling && self.arrives(key).is_some() {
+                self.errands.remove(&key);
+                self.reactions.remove(&key);
+            }
             let Some(was) = was.get(&key).filter(|was| **was != mood) else {
                 continue;
             };
@@ -1201,7 +1213,7 @@ impl Play {
     pub fn grab_figure(&mut self, key: u64, at: Point<Pixels>, now: Instant) {
         let at = self.stage.borrow().on_stage(at);
         let mut held = Held::new(Grabbed::Figure(key), at, now);
-        held.lifted = self.aloft.contains_key(&key);
+        held.lifted = self.aloft.contains_key(&key) && !self.opens(key);
         self.held = Some(held);
         self.reacts(key, Reaction::Settles, now);
         self.lift();
@@ -1446,6 +1458,7 @@ impl Play {
             perches.filter_map(|(rider, base)| Some((rider, self.perch(rider, base, stage)?)));
         let perches = perches.collect::<BTreeMap<_, _>>();
         let held = self.held.as_ref().filter(|held| held.lifted);
+        let pressed = self.held.as_ref().filter(|held| !held.lifted);
         let mut landed = Vec::new();
         let mut struck = Vec::new();
         for (key, flight) in &mut self.aloft {
@@ -1463,6 +1476,10 @@ impl Play {
                 {
                     self.stacks.ends(key);
                 }
+                continue;
+            }
+            if pressed.is_some_and(|held| matches!(held.what, Grabbed::Figure(who) if who == *key))
+            {
                 continue;
             }
             if !flight.falls(seconds, &stage.place_of(&flight.body)) {
@@ -2161,6 +2178,53 @@ mod tests {
         let now = after(&mut play, now, 14.);
         assert!(!play.rides(1) && !play.is_away(1));
         assert!(!play.goes_on(now));
+    }
+
+    #[test]
+    fn only_a_drag_lifts_a_rider_off() {
+        let (mut play, now) = stacked(&[Mood::Typing, Mood::Dozing]);
+        let now = after(&mut play, now, 1.);
+        let (x, y) = play.aloft[&1].body.at;
+        play.grab_figure(1, at(x, y), now);
+        let now = after(&mut play, now, 0.1);
+        play.let_go(now);
+        assert!(play.rides(1) && play.opens(1));
+        play.grab_figure(1, at(x, y), now);
+        play.pull(at(x + 30., y), now);
+        assert!(!play.rides(1) && !play.opens(1));
+    }
+
+    #[test]
+    fn whoever_needs_you_opens_even_in_the_air() {
+        let (mut play, now) = stacked(&[Mood::Typing, Mood::Dozing]);
+        play.stage.borrow_mut().spots[1].mood = Mood::Calling;
+        let now = after(&mut play, now, 0.1);
+        assert!(play.is_away(1) && !play.rides(1) && play.opens(1));
+        let there = play.aloft[&1].body.at;
+        play.grab_figure(1, at(there.0, there.1), now);
+        let now = after(&mut play, now, 0.1);
+        assert_eq!(play.aloft[&1].body.at, there);
+        play.let_go(now);
+        until_quiet(&mut play, now, |play| assert!(play.opens(1)));
+        assert!(!play.is_away(1));
+    }
+
+    #[test]
+    fn whoever_needs_you_is_there_without_the_walk() {
+        let mut play = council(&[Mood::Typing; 4]);
+        let now = Instant::now();
+        play.seat(vec![vec![0]], now);
+        play.seat(vec![vec![0, 1, 2, 3]], now);
+        let sees = |play: &mut Play, calling: &[u64]| {
+            let mood = |key| match calling.contains(&key) {
+                true => Mood::Calling,
+                false => Mood::Typing,
+            };
+            play.see((0..4).map(|key| (key, mood(key))).collect(), now);
+            [1, 2, 3].map(|key| play.arrives(key).is_some())
+        };
+        assert_eq!(sees(&mut play, &[3]), [true, true, false]);
+        assert_eq!(sees(&mut play, &[2, 3]), [true, false, false]);
     }
 
     #[test]

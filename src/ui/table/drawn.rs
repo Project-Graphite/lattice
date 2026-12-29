@@ -1,6 +1,6 @@
 use super::super::cast::{self, Act, At, Face, Pen, Persona, Tones};
 use super::super::parts::{Pressed, tip};
-use super::super::play::{BALL, FIGURE, Figure, Picked, Play};
+use super::super::play::{BALL, FIGURE, Figure, Opens, Picked, Play};
 use super::super::toss::{self, Flight, Holds, length};
 use crate::files;
 use crate::seats::Mood;
@@ -416,6 +416,13 @@ impl Play {
                             };
                         toss::grabbed(figure, window.listener_for(this, grabs))
                     })
+                    .on_click(
+                        window.listener_for(this, move |this, _: &ClickEvent, _, cx| {
+                            if this.opens(key) {
+                                cx.emit(Opens(key));
+                            }
+                        }),
+                    )
                     .map(|this| {
                         if rides {
                             this.h(px(FIGURE * (1. - act.persona.chin())))

@@ -96,7 +96,7 @@ impl Work {
     fn shelf(&self) -> (At, f32, f32) {
         let head = self.head.as_ref().map_or((0., 0.), |head| head.at);
         let count = self.guests.len().max(1) as f32;
-        let wide = (count * 11.).clamp(16., self.slot * 0.33 / self.size());
+        let wide = (count * 11.).min(self.slot * 0.33 / self.size()).max(16.);
         let across = (self.slot * 0.42).min(88.);
         ((head.0 + across, head.1), wide, wide / count)
     }
@@ -498,6 +498,21 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_shelf_keeps_its_least_width_in_the_narrowest_pane() {
+        for width in [1., 60., 90., 150.] {
+            let ink = crate::theme::dark();
+            let work = Work {
+                slot: Places::around(5, width, 0.).slot,
+                shelf: [ink.text; 2],
+                head: None,
+                guests: Vec::new(),
+                tones: Tones::of(&ink, true),
+            };
+            assert!(work.shelf().1 >= 16., "{width}");
         }
     }
 

@@ -7,7 +7,7 @@ use super::cast::{At, Pen, Persona, Tones, model_name};
 use super::desk::Desk;
 use super::motion::arriving;
 use super::parts::{HubExt, Pressed, after, one_line, small_button, tip};
-use super::play::{FIGURE, Figure, Picked, Play, Spot, Stage};
+use super::play::{FIGURE, Figure, Opens, Picked, Play, Spot, Stage};
 use super::preferences::SettingsExt;
 use super::toss::{Ledge, grabbed};
 use super::{Hub, Open, agent_icon, ago, heading, icon, now_ms, row, tokens};
@@ -74,7 +74,7 @@ fn outward(x: f32, head: f32) -> f32 {
 impl Places {
     fn around(count: usize, width: f32, most: f32) -> Self {
         let room = width - 2. * OVERHANG;
-        let fit = ((room / NARROWEST) as usize).max(2);
+        let fit = ((room / NARROWEST) as usize).max(1);
         let fit = if most > 0. {
             fit.min(MOST_ABREAST)
         } else {
@@ -266,7 +266,7 @@ pub struct TableTab {
     told: BTreeSet<usize>,
     looking: Option<Task<()>>,
     ticking: Option<Task<()>>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl TableTab {
@@ -280,6 +280,14 @@ impl TableTab {
                 cx.observe(&hub, |_, _, cx| cx.notify()),
                 cx.subscribe(&play, |this, _, Picked(toy), cx| {
                     this.hub.change_settings(|now| now.table_toy = *toy, cx);
+                }),
+                cx.subscribe(&play, |this, _, Opens(key), cx| {
+                    let scene = this.scene(cx);
+                    let mut seats = scene.awake().chain(&scene.bar);
+                    let seat = seats.find(|seat| key_of(seat) == *key);
+                    if let Some(id) = seat.and_then(|seat| seat.id.clone()) {
+                        this.open(id, cx);
+                    }
                 }),
                 cx.observe_window_visibility(window, |this, _, window, cx| this.pace(window, cx)),
             ],
@@ -593,8 +601,7 @@ impl TableTab {
             .when_some(session, |this, id| {
                 this.cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let play = this.play.read(cx);
-                        if !play.is_away(who) || play.rides(who) {
+                        if this.play.read(cx).opens(who) {
                             this.open(id.clone(), cx);
                         }
                     }))
@@ -1071,7 +1078,7 @@ impl TableTab {
     fn vacant(&self, (width, most): (f32, f32), cx: &mut Context<Self>) -> Div {
         let ink = ink(cx);
         let tones = tones(cx);
-        let places = Places::around(3, width, most);
+        let places = Places::around(per_row(width - OVERHANG).min(3), width, most);
         let (_, ledges, mut shown) = self.furnished(&places, width, cx);
         let asleep: Paint = Rc::new(move |pen, play, _| {
             asleep_on_the_table(pen, (width / 2., SURFACE), play.time, tones);
@@ -1516,6 +1523,15 @@ mod tests {
         };
         assert_eq!(head, 528.);
         assert!(right > 528. && left < 528.);
+    }
+
+    #[test]
+    fn a_narrow_pane_seats_one_in_a_row() {
+        for width in [60., 170., 250., 340.] {
+            let places = Places::around(4, width, 0.);
+            assert_eq!(places.tiers, vec![vec![width / 2.]; 4]);
+        }
+        assert_eq!(Places::around(4, 360., 0.).tiers.len(), 2);
     }
 
     #[test]

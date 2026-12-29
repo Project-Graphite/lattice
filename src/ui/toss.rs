@@ -222,6 +222,10 @@ impl<K: Ord + Clone> Stacks<K> {
         self.0.remove(rider);
     }
 
+    pub fn keeps(&mut self, is_here: impl Fn(&K) -> bool) {
+        self.0.retain(|rider, _| is_here(rider));
+    }
+
     pub fn ends(&mut self, one: &K) {
         for (rider, (base, left)) in &mut self.0 {
             if rider == one || base == one {

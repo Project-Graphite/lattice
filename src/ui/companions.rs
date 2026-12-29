@@ -363,6 +363,7 @@ impl Yard {
         (self.width, self.top) = (width, top);
         self.walkers
             .retain(|id, _| present.contains_key(id.as_str()));
+        self.stacks.keeps(|id| present.contains_key(id.as_str()));
         for (id, session) in present {
             if let Some(walker) = self.walkers.get_mut(*id) {
                 if std::mem::replace(&mut walker.activity, session.shown()) != session.shown() {
@@ -509,6 +510,7 @@ impl Yard {
         };
         let perches = self.rides(seconds);
         let held = self.held.as_ref().filter(|held| held.lifted);
+        let pressed = self.held.as_ref().filter(|held| !held.lifted);
         let mut free = Vec::new();
         for (id, walker) in &mut self.walkers {
             match held.filter(|held| matches!(&held.what, Grabbed::Walker(who) if who == id)) {
@@ -525,7 +527,10 @@ impl Yard {
                     if let Some((flight, on)) = walker.flight.as_mut().zip(perches.get(id)) {
                         flight.rides(seconds, *on);
                     } else {
-                        walker.flies(seconds, &room);
+                        let is_pressed = |held: &Held<Grabbed>| matches!(&held.what, Grabbed::Walker(who) if who == id);
+                        if !pressed.is_some_and(is_pressed) {
+                            walker.flies(seconds, &room);
+                        }
                         free.push(walker);
                     }
                 }
@@ -945,7 +950,9 @@ impl Company {
     }
 
     fn is_kicking(&self, id: &str) -> bool {
-        let flight = self.yard.walkers.get(id).and_then(|walker| walker.flight);
+        let walker = self.yard.walkers.get(id);
+        let walker = walker.filter(|walker| walker.activity != Activity::NeedsYou);
+        let flight = walker.and_then(|walker| walker.flight);
         flight.is_some_and(|flight| flight.kicks()) && !self.yard.stacks.rides(&id.to_owned())
     }
 
@@ -1828,6 +1835,15 @@ mod tests {
         assert!(Pet::ALL.iter().all(|pet| chosen.contains(&Some(*pet))));
         let mixed = (0..6).map(|look| Pet::of(Companions::Mixed, look).unwrap());
         assert_eq!(mixed.collect::<Vec<_>>(), Pet::ALL);
+    }
+
+    #[test]
+    fn whoever_carried_one_that_ended_takes_another_at_once() {
+        let mut yard = yard(&[("a", 0.5, Activity::Working), ("b", 0.2, Activity::Working)]);
+        yard.stacks.put("b".to_owned(), "a".to_owned());
+        let session = live("a", Activity::Working, 0);
+        yard.follow(&BTreeMap::from([("a", &session)]), 900., -600.);
+        assert!(yard.stacks.takes(&"a".to_owned()));
     }
 
     #[test]
