@@ -2,19 +2,11 @@ use super::{BoardView, copying};
 use crate::board::Spot;
 use crate::gh;
 use crate::ui::Open;
-use crate::ui::parts::{HubExt, afterwards, entry, spawn_then};
+use crate::ui::parts::{HubExt, afterwards, copies, entry, spawn_then};
 use crate::ui::session::{SessionEvent, SessionTab};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::*;
-
-fn copies(label: &'static str, text: String) -> PopupMenuItem {
-    PopupMenuItem::new(label)
-        .icon(crate::ui::icon(IconName::Copy, 14.))
-        .on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        })
-}
 
 pub(super) fn turns_all(is_folded: bool) -> (IconName, &'static str) {
     if is_folded {

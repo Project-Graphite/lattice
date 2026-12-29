@@ -195,6 +195,14 @@ pub fn menu_item<T: 'static>(
         })
 }
 
+pub fn copies(label: impl Into<SharedString>, text: String) -> PopupMenuItem {
+    PopupMenuItem::new(label)
+        .icon(icon(IconName::Copy, 14.))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        })
+}
+
 pub fn entry<T: 'static>(
     this: &Entity<T>,
     label: impl Into<SharedString>,

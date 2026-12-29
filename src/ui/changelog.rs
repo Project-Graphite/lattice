@@ -1,3 +1,4 @@
+use super::links::on_link;
 use super::motion::fade;
 use super::parts::{HubExt, Pressed, button, chevron, chip, quiet, small_button, spawn_then};
 use super::preferences::wanted;
@@ -163,9 +164,7 @@ impl ChangelogView {
                                     .code_block(StyleRefinement::default().text_size(px(12.))),
                             )
                             .selectable(true)
-                            .on_link_click(move |link, _, _, cx| {
-                                hub.update(cx, |hub, cx| hub.follow_link(link, None, cx));
-                            }),
+                            .on_link_click(on_link(hub, None)),
                     ),
                 ))
             })

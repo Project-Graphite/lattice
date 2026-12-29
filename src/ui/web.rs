@@ -7,15 +7,18 @@ mod loading;
 mod pages;
 mod tools;
 
+use super::browser_links::targets;
 use super::parts::HubExt;
 use super::session::SessionTab;
 use super::web_state::{Browsing, browsing};
+use super::workspace::linking::{Destination, ELSEWHERE, Linking, PRIVATELY};
 use super::{Hub, Open, agent_icon, empty, icon, tool};
 use crate::agents::Agent;
 use crate::browsers::{Saved, encoded, host, is_local};
 use crate::engine::{self, Tally};
 use crate::frame::Frame;
 use crate::mailbox::Mailbox;
+use crate::menus::Listed;
 use crate::terminal::Find;
 use crate::theme::ink;
 use agent::Guests;
@@ -28,9 +31,11 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use gpui_webview::WebView;
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tools::Beside;
@@ -107,6 +112,7 @@ enum Said {
     Covered(String),
     Tools,
     Inspect((i32, i32)),
+    Linked(String, Linking),
     ToolsReady,
     CloseExtension,
     Extended(Vec<String>, Result<bool, String>),
@@ -116,6 +122,7 @@ pub enum WebEvent {
     Changed,
     Key(String),
     Window(String),
+    Link(Open, Destination),
     Duplicate,
 }
 
@@ -150,6 +157,7 @@ pub struct WebTab {
     downloads: usize,
     last_window: Option<Instant>,
     guests: Guests,
+    offers: Rc<RefCell<Vec<Listed<Linking>>>>,
     said: Mailbox<Said>,
     _listening: Task<()>,
     _subscriptions: [Subscription; 2],
@@ -248,6 +256,7 @@ impl WebTab {
             downloads: 0,
             last_window: None,
             guests: Guests::default(),
+            offers: Rc::new(RefCell::new(vec![Destination::Tab.listed()])),
             said,
         }
     }
@@ -264,6 +273,37 @@ impl WebTab {
 
     pub fn icon(&self, cx: &App) -> Option<Arc<Image>> {
         self.browsing.read(cx).icon(&self.url)
+    }
+
+    pub fn offer(&self, mut places: Vec<Listed<Linking>>, cx: &App) {
+        let mut offers = vec![Destination::Tab.listed()];
+        if self.driven.is_none() {
+            if !self.private {
+                let privately = Listed::Item(PRIVATELY.to_owned(), Linking::Privately);
+                places.extend([Listed::Line, privately]);
+            }
+            offers.push(Listed::Under("Open in Lattice".to_owned(), places));
+        }
+        if self.driven.is_none() && !self.private {
+            let found = targets(&self.browsing.read(cx).browsers).into_iter();
+            let found = found.map(|target| Listed::Item(target.label, Linking::In(target.links)));
+            offers.push(Listed::Under(ELSEWHERE.to_owned(), found.collect()));
+        }
+        self.offers.replace(offers);
+    }
+
+    fn follow(&mut self, url: String, linking: Linking, cx: &mut Context<Self>) {
+        self.browsed = true;
+        let tab = |private| Open::Tab {
+            url: url.clone(),
+            private,
+        };
+        match linking {
+            Linking::To(_) if self.driven.is_some() => cx.emit(WebEvent::Window(url)),
+            Linking::To(to) => cx.emit(WebEvent::Link(tab(self.private), to)),
+            Linking::Privately => cx.emit(WebEvent::Link(tab(true), Destination::Tab)),
+            Linking::In(links) => self.hub.update(cx, |hub, cx| hub.open_in(&links, &url, cx)),
+        }
     }
 
     pub fn is_downloading(&self) -> bool {
@@ -334,6 +374,7 @@ impl WebTab {
             Said::Covered(until) => return self.uncover(&until, cx),
             Said::Tools => self.toggle_tools(window, cx),
             Said::Inspect(at) => self.inspect(at, window, cx),
+            Said::Linked(url, linking) => self.follow(url, linking, cx),
             Said::ToolsReady => {
                 if let Some(tools) = &mut self.beside {
                     tools.starting = None;
@@ -533,10 +574,15 @@ impl WebTab {
         });
         match built {
             Ok(view) => {
-                let (keys, menus) = (self.said.clone(), self.said.clone());
+                let [keys, menus, links] = std::array::from_fn(|_| self.said.clone());
                 engine::on_tools_key(view.raw(), "IJC", move || keys.send(Said::Tools))
                     .and_then(|()| {
-                        engine::on_inspect(view.raw(), move |at| menus.send(Said::Inspect(at)))
+                        engine::on_menu(
+                            view.raw(),
+                            move |at| menus.send(Said::Inspect(at)),
+                            self.offers.clone(),
+                            move |url, linking| links.send(Said::Linked(url, linking)),
+                        )
                     })
                     .unwrap_or_else(|error| eprintln!("Inspect opens a window: {error}"));
                 let loading = self.said.clone();
@@ -821,6 +867,62 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(pressed.get(), 0);
+        let links = Rc::new(RefCell::new(Vec::new()));
+        let told = links.clone();
+        let _links = cx.update(|_, cx| {
+            cx.subscribe(&tab, move |_, event: &WebEvent, _| {
+                if let WebEvent::Link(Open::Tab { url, private }, to) = event {
+                    told.borrow_mut().push((url.clone(), *private, *to));
+                }
+            })
+        });
+        tab.update_in(cx, |tab, window, cx| {
+            let labels = |tab: &WebTab| {
+                let named = |offer: &Listed<Linking>| match offer {
+                    Listed::Item(label, _) => label.clone(),
+                    Listed::Under(label, within) => format!("{label} {}", within.len()),
+                    Listed::Line => "-".to_owned(),
+                };
+                tab.offers.borrow().iter().map(named).collect::<Vec<_>>()
+            };
+            tab.browsing
+                .update(cx, |browsing, _| browsing.browsers.clear());
+            let browsers = targets(&[]).len();
+            tab.offer(vec![Destination::Behind.listed()], cx);
+            let wanted = [
+                "Open in a new tab".to_owned(),
+                "Open in Lattice 3".to_owned(),
+                format!("Open in another browser {browsers}"),
+            ];
+            assert_eq!(labels(tab), wanted);
+            for private in [false, true] {
+                tab.private = private;
+                for linking in [Linking::To(Destination::Behind), Linking::Privately] {
+                    tab.hear(
+                        Said::Linked("https://a.test".to_owned(), linking),
+                        window,
+                        cx,
+                    );
+                }
+            }
+            tab.offer(vec![Destination::Behind.listed()], cx);
+            assert_eq!(labels(tab), ["Open in a new tab", "Open in Lattice 1"]);
+        });
+        cx.run_until_parked();
+        let told = links
+            .borrow()
+            .iter()
+            .map(|(_, private, to)| (*private, *to))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            told,
+            [
+                (false, Destination::Behind),
+                (true, Destination::Tab),
+                (true, Destination::Behind),
+                (true, Destination::Tab),
+            ]
+        );
         drop(tab);
         cx.update(|window, cx| {
             window.remove_window();

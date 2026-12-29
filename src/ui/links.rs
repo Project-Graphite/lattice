@@ -1,10 +1,10 @@
 use super::parts::spawn_then;
-use super::{Hub, Open};
+use super::{Hub, Open, TerminalEvent};
 use crate::files;
 use crate::finder::split_position;
 use crate::lsp::text;
 use crate::system::is_program;
-use gpui_kit::Context;
+use gpui_kit::{App, ClickEvent, Context, Entity, Pixels, Point, SharedString, Window};
 use std::path::{Path, PathBuf};
 
 const PROGRAMS: [&str; 25] = [
@@ -91,6 +91,62 @@ impl Hub {
         let (link, folder) = (link.to_owned(), folder.map(Path::to_owned));
         let looking = async move { open_link(&link, folder.as_deref()) };
         spawn_then(cx, looking, |this, open, cx| this.open(open, cx)).detach();
+    }
+
+    pub fn offer_link(
+        &self,
+        link: &str,
+        folder: Option<&Path>,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(screen) = self.screens.of(window.window_handle()).cloned() else {
+            return;
+        };
+        let (link, folder) = (link.to_owned(), folder.map(Path::to_owned));
+        let looking = async move { open_link(&link, folder.as_deref()) };
+        spawn_then(cx, looking, move |_, open, cx| {
+            screen.update(cx, move |workspace, window, cx| {
+                workspace.offer_link(open, at, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn offer_from_terminal(
+        &self,
+        named: &TerminalEvent,
+        folder: Option<&Path>,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let TerminalEvent::OpenUrl(url) = named {
+            return self.offer_link(url, folder, at, window, cx);
+        }
+        let screen = self.screens.of(window.window_handle()).cloned();
+        if let Some((screen, open)) = screen.zip(Open::from_terminal(named)) {
+            screen.update(cx, move |workspace, window, cx| {
+                workspace.offer_link(open, at, window, cx);
+            });
+        }
+    }
+}
+
+pub fn on_link(
+    hub: Entity<Hub>,
+    folder: Option<PathBuf>,
+) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
+    move |link, event, window, cx| {
+        let folder = folder.as_deref();
+        hub.update(cx, |hub, cx| {
+            if event.is_right_click() {
+                hub.offer_link(link, folder, event.position(), window, cx);
+            } else {
+                hub.follow_link(link, folder, cx);
+            }
+        });
     }
 }
 

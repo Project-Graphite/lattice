@@ -2,6 +2,7 @@ use super::Shown;
 use super::media::{Picture, linked};
 use crate::office::ending;
 use crate::ui::Hub;
+use crate::ui::links::on_link;
 use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::EditorState;
@@ -147,9 +148,7 @@ impl Preview {
                         TextView::new(state)
                             .image_source(move |link| linked(link, Some((&root, &images))))
                             .selectable(true)
-                            .on_link_click(move |link, _, _, cx| {
-                                hub.update(cx, |hub, cx| hub.follow_link(link, Some(&folder), cx));
-                            })
+                            .on_link_click(on_link(hub, Some(folder)))
                             .scrolls_by(state.read(cx).list_state())
                             .size_full()
                             .px_8()

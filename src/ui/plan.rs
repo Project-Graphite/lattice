@@ -1,3 +1,4 @@
+use super::links::on_link;
 use super::parts::{button, confirm, plural, small_button};
 use super::remarks::{At, Remark, Remarking, Remarks, card, write};
 use super::requests::RequestCard;
@@ -290,10 +291,7 @@ impl PlanTab {
                                 TextView::markdown("plan", plan.text.clone())
                                     .image_source(|link| linked(link, None))
                                     .selectable(true)
-                                    .on_link_click(move |link, _, _, cx| {
-                                        let folder = folder.as_deref();
-                                        hub.update(cx, |hub, cx| hub.follow_link(link, folder, cx));
-                                    }),
+                                    .on_link_click(on_link(hub, folder)),
                             ),
                     ),
             )

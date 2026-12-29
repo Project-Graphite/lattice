@@ -114,6 +114,7 @@ pub enum TerminalEvent {
     Held,
     OpenUrl(String),
     OpenFile(PathBuf, Option<(u32, u32)>),
+    Offered(Point<Pixels>, Box<TerminalEvent>),
     Asked(About),
 }
 
@@ -121,6 +122,27 @@ pub enum TerminalEvent {
 enum Target {
     Url(String),
     File(PathBuf, Option<(u32, u32)>),
+}
+
+type Link = (GridPoint, GridPoint, Target);
+
+impl Target {
+    fn opens(self) -> TerminalEvent {
+        match self {
+            Self::Url(url) => TerminalEvent::OpenUrl(url),
+            Self::File(path, position) => TerminalEvent::OpenFile(path, position),
+        }
+    }
+}
+
+fn found(names: &links::Names) -> Option<Link> {
+    let (start, end, path, position) = names.file()?;
+    let target = if !links::is_out_of_reach(&path) && path.is_file() {
+        Target::File(path, position)
+    } else {
+        Target::Url(path.display().to_string())
+    };
+    Some((start, end, target))
 }
 
 #[cfg(test)]
@@ -806,9 +828,11 @@ impl Terminal {
         if event.modifiers.control
             && let Some((_, _, target)) = self.hovered_link.clone()
         {
-            cx.emit(match target {
-                Target::Url(url) => TerminalEvent::OpenUrl(url),
-                Target::File(path, position) => TerminalEvent::OpenFile(path, position),
+            cx.emit(match event.button {
+                MouseButton::Right => {
+                    TerminalEvent::Offered(event.position, Box::new(target.opens()))
+                }
+                _ => target.opens(),
             });
             return;
         }
@@ -840,7 +864,7 @@ impl Terminal {
                 self.selecting = true;
                 cx.notify();
             }
-            MouseButton::Right if !self.copy(cx) => self.paste(cx),
+            MouseButton::Right if !self.copy(cx) => self.offer_or_paste(event.position, cx),
             _ => {}
         }
     }
@@ -879,19 +903,7 @@ impl Terminal {
             self.report_mouse(code, true, event.position, event.modifiers);
         }
         let (link, names) = if event.modifiers.control {
-            let term = self.term.lock();
-            let (point, _) = self.grid_point(event.position, term.grid().display_offset());
-            match links::link_at(&term, point) {
-                Some((start, end, url)) => (Some((start, end, Target::Url(url))), None),
-                None => {
-                    let reported = self.tags.folder_above(&term, point.line);
-                    let folder = reported.as_ref().or(self.launch.cwd.as_ref());
-                    (
-                        None,
-                        links::names_at(&term, point, folder.map(PathBuf::as_path)),
-                    )
-                }
-            }
+            self.named_at(event.position)
         } else {
             (None, None)
         };
@@ -904,7 +916,45 @@ impl Terminal {
         }
     }
 
-    fn hover(&mut self, link: Option<(GridPoint, GridPoint, Target)>, cx: &mut Context<Self>) {
+    fn named_at(&self, position: Point<Pixels>) -> (Option<Link>, Option<links::Names>) {
+        let term = self.term.lock();
+        let (point, _) = self.grid_point(position, term.grid().display_offset());
+        match links::link_at(&term, point) {
+            Some((start, end, url)) => (Some((start, end, Target::Url(url))), None),
+            None => {
+                let reported = self.tags.folder_above(&term, point.line);
+                let folder = reported.as_ref().or(self.launch.cwd.as_ref());
+                (
+                    None,
+                    links::names_at(&term, point, folder.map(PathBuf::as_path)),
+                )
+            }
+        }
+    }
+
+    fn offer_or_paste(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let offer = move |(_, _, target): Link, cx: &mut Context<Self>| {
+            cx.emit(TerminalEvent::Offered(at, Box::new(target.opens())));
+        };
+        match self.named_at(at) {
+            (Some(link), _) => offer(link, cx),
+            (None, None) => self.paste(cx),
+            (None, Some(names)) => {
+                let looking = cx.background_spawn(async move { found(&names) });
+                cx.spawn(async move |this, cx| {
+                    let found = looking.await;
+                    this.update(cx, |this, cx| match found {
+                        Some(link) => offer(link, cx),
+                        None => this.paste(cx),
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn hover(&mut self, link: Option<Link>, cx: &mut Context<Self>) {
         if link != self.hovered_link {
             self.hovered_link = link;
             cx.notify();
@@ -920,15 +970,7 @@ impl Terminal {
             return;
         }
         let looked = names.clone();
-        let looking = cx.background_spawn(async move {
-            let (start, end, path, position) = looked.file()?;
-            let target = if !links::is_out_of_reach(&path) && path.is_file() {
-                Target::File(path, position)
-            } else {
-                Target::Url(path.display().to_string())
-            };
-            Some((start, end, target))
-        });
+        let looking = cx.background_spawn(async move { found(&looked) });
         let telling = cx.spawn(async move |this, cx| {
             let found = looking.await;
             this.update(cx, |this, cx| this.hover(found, cx)).ok();
@@ -1210,9 +1252,11 @@ impl Render for Terminal {
 pub mod tests {
     use super::*;
     use crate::system::SHELL_RUN;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use std::cell::{Cell, RefCell};
     use std::path::Path;
     use std::prelude::v1::test;
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
 
     fn command(args: &[&str], cwd: Option<PathBuf>) -> Launch {
@@ -1286,7 +1330,7 @@ pub mod tests {
     fn a_program_that_ends_before_it_is_followed_reports_it_too(cx: &mut TestAppContext) {
         use alacritty_terminal::tty::{EventedReadWrite, PTY_CHILD_EVENT_TOKEN};
         use polling::{Event, Events, PollMode, Poller};
-        use std::{cell::Cell, io::Write, rc::Rc};
+        use std::io::Write;
 
         cx.executor().allow_parking();
         let launch = command(&["/c", "echo last words& set /p go=& exit 3"], None);
@@ -1476,6 +1520,151 @@ pub mod tests {
             );
         });
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_right_click_offers_a_link_and_pastes_everywhere_else(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let folder = std::env::temp_dir().join(format!("lattice-offers-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("gate.md"), "").unwrap();
+        let args: &[&str] = if cfg!(windows) {
+            &[
+                "/q",
+                "/k",
+                "echo https://a.test/gate& echo gate.md& echo plain",
+            ]
+        } else {
+            &[
+                "-c",
+                "echo https://a.test/gate; echo gate.md; echo plain; cat",
+            ]
+        };
+        let launch = command(args, Some(folder.clone()));
+        let terminal = cx
+            .update(|cx| Terminal::open(launch, &Settings::default(), cx))
+            .unwrap();
+        wait_for(&terminal, cx, |terminal| {
+            terminal.screen_text().contains("plain")
+        });
+        let offered = Rc::new(RefCell::new(Vec::new()));
+        let heard = offered.clone();
+        let _hearing = cx.update(|cx| {
+            cx.subscribe(&terminal, move |_, event, _| match event {
+                TerminalEvent::Offered(at, named) => {
+                    let named = match &**named {
+                        TerminalEvent::OpenUrl(url) => url.clone(),
+                        TerminalEvent::OpenFile(path, _) => path.display().to_string(),
+                        _ => panic!("nothing else is offered"),
+                    };
+                    heard.borrow_mut().push((*at, named));
+                }
+                TerminalEvent::OpenUrl(_) | TerminalEvent::OpenFile(..) => {
+                    panic!("a right click followed the link");
+                }
+                _ => {}
+            })
+        });
+        let place = |words: &str, terminal: &Terminal| {
+            let text = terminal.screen_text();
+            let row = text.lines().position(|line| line.starts_with(words));
+            let cell = terminal.size.cell;
+            terminal.bounds.origin
+                + point(cell.width * 1.5, cell.height * (row.unwrap() as f32 + 0.5))
+        };
+        let cx = cx.add_empty_window();
+        let press = |words: &str, cx: &mut VisualTestContext| {
+            terminal.update_in(cx, |terminal, window, cx| {
+                let position = place(words, terminal);
+                let event = MouseDownEvent {
+                    button: MouseButton::Right,
+                    position,
+                    click_count: 1,
+                    ..MouseDownEvent::default()
+                };
+                terminal.mouse_down(&event, window, cx);
+                position
+            })
+        };
+        let until = |count: usize, cx: &mut VisualTestContext| {
+            let started = Instant::now();
+            while offered.borrow().len() < count {
+                assert!(started.elapsed() < Duration::from_secs(20), "nothing came");
+                std::thread::sleep(Duration::from_millis(20));
+                cx.run_until_parked();
+            }
+            offered.borrow().last().unwrap().clone()
+        };
+        let link = press("https://a.test/gate", cx);
+        let (at, named) = until(1, cx);
+        assert_eq!(at, link);
+        assert_eq!(named, "https://a.test/gate");
+        let file = press("gate.md", cx);
+        let (at, named) = until(2, cx);
+        assert_eq!(at, file);
+        assert_eq!(Path::new(&named), folder.join("gate.md"));
+
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("pasted words".to_owned()));
+        });
+        press("plain", cx);
+        wait_for(&terminal, cx, |terminal| {
+            terminal.screen_text().contains("pasted words")
+        });
+        terminal.update_in(cx, |terminal, window, cx| {
+            terminal.term.lock().selection = Some(Selection::new(
+                SelectionType::Lines,
+                GridPoint::new(Line(0), Column(0)),
+                Side::Left,
+            ));
+            let position = place("https://a.test/gate", terminal);
+            let event = MouseDownEvent {
+                button: MouseButton::Right,
+                position,
+                ..MouseDownEvent::default()
+            };
+            terminal.mouse_down(&event, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(offered.borrow().len(), 2);
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|held| held.text()));
+        assert_ne!(copied.as_deref(), Some("pasted words"));
+        terminal.update(cx, |terminal, cx| terminal.stop(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_program_that_takes_the_mouse_keeps_its_right_click(cx: &mut TestAppContext) {
+        let terminal = cx.update(|cx| Terminal::replay((60, 10), &Settings::default(), cx));
+        let offered = Rc::new(Cell::new(0));
+        let heard = offered.clone();
+        let _hearing = cx.update(|cx| {
+            cx.subscribe(&terminal, move |_, event, _| {
+                if matches!(event, TerminalEvent::Offered(..)) {
+                    heard.set(heard.get() + 1);
+                }
+            })
+        });
+        let cx = cx.add_empty_window();
+        for (mode, shift, wanted) in [("h", false, 0), ("h", true, 1), ("l", false, 2)] {
+            terminal.update_in(cx, |terminal, window, cx| {
+                terminal.feed(
+                    format!("\x1b[?1000{mode}\x1b[Hhttps://a.test/gate").as_bytes(),
+                    cx,
+                );
+                let event = MouseDownEvent {
+                    button: MouseButton::Right,
+                    position: point(px(20.), px(8.)),
+                    modifiers: Modifiers {
+                        shift,
+                        ..Modifiers::none()
+                    },
+                    ..MouseDownEvent::default()
+                };
+                terminal.mouse_down(&event, window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(offered.get(), wanted, "{mode} {shift}");
+        }
     }
 
     #[gpui_kit::test]

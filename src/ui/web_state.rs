@@ -47,6 +47,7 @@ pub struct Browsing {
     fitted: Option<BTreeSet<PathBuf>>,
     is_fitting: bool,
     pub browsers: Vec<Browser>,
+    pub is_ready: bool,
     from: BTreeSet<PathBuf>,
     chosen: Vec<Saved>,
     pub visits: Vec<Saved>,
@@ -104,6 +105,7 @@ impl Browsing {
             let (browsers, visits, cleared) = loading.await;
             this.update(cx, |this, cx| {
                 this.browsers = browsers;
+                this.is_ready = true;
                 if let Err(problem) = cleared {
                     this.hub.fail(problem, cx);
                 }
@@ -131,6 +133,7 @@ impl Browsing {
             fitted: None,
             is_fitting: false,
             browsers: Vec::new(),
+            is_ready: false,
             from: BTreeSet::new(),
             chosen: Vec::new(),
             visits: Vec::new(),

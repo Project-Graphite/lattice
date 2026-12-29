@@ -14,6 +14,9 @@ mod grouped;
 mod layout;
 mod layouts;
 mod lending;
+#[cfg(test)]
+mod link_menu_tests;
+pub mod linking;
 mod looking;
 pub mod packing;
 #[cfg(test)]
@@ -46,6 +49,7 @@ use crossing::Carried;
 use custom::{RunMod, bind_shortcuts, saved_feature};
 use layouts::NewLayout;
 pub use layouts::SwitchWorkspace;
+use linking::Destination;
 use packing::{PackedPane, Parcel};
 use saved::SavedSpace;
 use spaces::Space;
@@ -1099,6 +1103,8 @@ pub struct Workspace {
     picked: Vec<u64>,
     into_group: Option<u64>,
     opener: Option<u64>,
+    sending: Option<Destination>,
+    _offering: Option<Subscription>,
     _greeting: Option<(Subscription, Task<()>)>,
     _message: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -1454,6 +1460,8 @@ impl Workspace {
             picked: Vec::new(),
             into_group: None,
             opener: None,
+            sending: None,
+            _offering: None,
             _greeting: None,
             _message: None,
             _subscriptions: subscriptions,
@@ -1759,6 +1767,16 @@ impl Workspace {
                         this.duplicate(tab, window, cx);
                     }
                 }
+                WebEvent::Link(open, to) => {
+                    let shows = |tab: &Tab| {
+                        matches!(&tab.view, View::Web(known) | View::Strata(known) if known == view)
+                    };
+                    let tab = this.tabs_where(shows).next();
+                    if let Some(tab) = tab {
+                        this.come_to(tab, cx);
+                    }
+                    this.send_to(open.clone(), *to, window, cx);
+                }
                 WebEvent::Window(url) => {
                     let driven = view.read(cx).driven.as_ref();
                     if let Some(session) = driven.and_then(|driven| driven.session.upgrade()) {
@@ -1985,7 +2003,10 @@ impl Workspace {
         target = target.or_else(|| self.vacancy());
         let is_free = target.is_none();
         self.latch(cx);
-        let (subject, sort) = subject_of(&open);
+        let (mut subject, sort) = subject_of(&open);
+        if self.sending.is_some() && matches!(open, Open::Tab { .. }) {
+            subject = Subject::Own;
+        }
         let this = &*self;
         let seen = this
             .all_panes()
@@ -4012,6 +4033,7 @@ impl Render for Workspace {
             }
         });
         self.suit_window(window, cx);
+        self.offer_places(window, cx);
         let switcher = self.has_switcher(cx).then(|| self.switcher_row(window, cx));
         let body = self.docked(window, cx);
         let tour_ring = self.tour_ring(window, cx);

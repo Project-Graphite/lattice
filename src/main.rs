@@ -44,6 +44,7 @@ mod local_history;
 mod log_text;
 mod lsp;
 mod mailbox;
+mod menus;
 #[cfg(windows)]
 mod mixer;
 mod mods;

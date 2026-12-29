@@ -2,6 +2,7 @@ use super::SessionTab;
 use super::code::Shape;
 use super::diagram::MERMAID;
 use super::finding::Search;
+use super::offering::{COPY_MESSAGE, SAVE_ANSWER};
 use crate::agents::conversation::{Conversation, State};
 use crate::agents::edits::Kind;
 use crate::agents::steps::{Change, Ending, Picture, Step};
@@ -10,6 +11,7 @@ use crate::files;
 use crate::system::local_time;
 use crate::theme::{Ink, corner, ink, mono};
 use crate::ui::kinds::file_icon;
+use crate::ui::links::on_link;
 use crate::ui::parts::{HubExt, Pressed, after, chevron, one_line, plural, tip};
 use crate::ui::request_body::{CODE_LINE, small};
 use crate::ui::resuming::is_ours;
@@ -482,7 +484,13 @@ impl SessionTab {
 
     pub(super) fn row(&self, at: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (index, row) = match self.rows.get(at) {
-            Some(&Row::Entry(index)) => (index, self.entry(index, at, window, cx)),
+            Some(&Row::Entry(index)) => {
+                let offers = cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                    this.offer_message(index, event.position, window, cx);
+                });
+                let entry = self.entry(index, at, window, cx);
+                (index, entry.on_mouse_up(MouseButton::Right, offers))
+            }
             Some(&Row::Steps(from, to)) => (from, self.steps(from, to, cx)),
             None => return div().into_any_element(),
         };
@@ -618,9 +626,7 @@ impl SessionTab {
                 .when(draws, |view| {
                     view.markdown_extensions(self.drawn_blocks(at, cx))
                 })
-                .on_link_click(move |link, _, _, cx| {
-                    hub.update(cx, |hub, cx| hub.follow_link(link, folder.as_deref(), cx));
-                })
+                .on_link_click(on_link(hub, folder))
         };
         let is_reached = self.reached == Some(index);
         let time = self.said().at_ms(index);
@@ -630,7 +636,7 @@ impl SessionTab {
         };
         let this = cx.weak_entity();
         let copy = |text: &String, saves: bool| {
-            let (text, saved, this) = (text.clone(), text.clone(), this.clone());
+            let (text, this) = (text.clone(), this.clone());
             h_flex()
                 .absolute()
                 .right_4()
@@ -646,26 +652,18 @@ impl SessionTab {
                 .children(time.map(|at_ms| div().pr_2().child(said_at(at_ms, now_ms()))))
                 .children(branches)
                 .child(
-                    tool(("copy", index), IconName::Copy, "Copy message").on_click(
+                    tool(("copy", index), IconName::Copy, COPY_MESSAGE).on_click(
                         move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                         },
                     ),
                 )
                 .when(saves, |buttons| {
-                    buttons.child(
-                        tool(("save", index), IconName::Save, "Save answer as Markdown").on_click(
-                            move |_, _, cx| {
-                                this.update(cx, |this, cx| {
-                                    let (title, text) = (this.title(cx), saved.clone());
-                                    this.hub.update(cx, |hub, cx| {
-                                        hub.save_markdown(&title, move || Ok(text), cx);
-                                    });
-                                })
-                                .ok();
-                            },
-                        ),
-                    )
+                    buttons.child(tool(("save", index), IconName::Save, SAVE_ANSWER).on_click(
+                        move |_, _, cx| {
+                            this.update(cx, |this, cx| this.save_answer(index, cx)).ok();
+                        },
+                    ))
                 })
         };
         let line = |words: String| {

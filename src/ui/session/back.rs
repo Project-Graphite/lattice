@@ -65,6 +65,9 @@ fn look(
     Ok(Some((point, files)))
 }
 
+type Goes = fn(&mut SessionTab, usize, &mut Window, &mut Context<SessionTab>);
+type WayBack = (&'static str, IconName, &'static str, Goes);
+
 impl SessionTab {
     fn can_branch(&self, index: usize, cx: &App) -> bool {
         self.said().place(index).is_some()
@@ -84,7 +87,7 @@ impl SessionTab {
             && !earlier.any(|entry| entry.begins_an_answer() || matches!(entry, Entry::Summary(_)))
     }
 
-    pub(super) fn branches(&self, index: usize, cx: &mut Context<Self>) -> Vec<Button> {
+    pub(super) fn ways_back(&self, index: usize, cx: &App) -> Vec<WayBack> {
         let is_yours = match self.said().entries.get(index) {
             Some(Entry::User(_)) => true,
             Some(Entry::Reply(_)) => false,
@@ -94,12 +97,9 @@ impl SessionTab {
             return Vec::new();
         }
         let back = (is_yours && !self.is_mid_turn(cx)).then(|| {
-            tool(
-                ("back", index),
-                IconName::CornerUpLeft,
-                "Rewind before the message",
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.look_back(index, window, cx)))
+            let goes: Goes = Self::look_back;
+            let tip = "Rewind before the message";
+            ("back", IconName::CornerUpLeft, tip, goes)
         });
         let copy = (!is_yours || !self.is_first(index)).then(|| {
             let tip = if is_yours {
@@ -107,10 +107,19 @@ impl SessionTab {
             } else {
                 "Copy session up to the answer"
             };
-            tool(("branch", index), IconName::GitFork, tip)
-                .on_click(cx.listener(move |this, _, _, cx| this.branch(index, cx)))
+            let goes: Goes = |this, index, _, cx| this.branch(index, cx);
+            ("branch", IconName::GitFork, tip, goes)
         });
         back.into_iter().chain(copy).collect()
+    }
+
+    pub(super) fn branches(&self, index: usize, cx: &mut Context<Self>) -> Vec<Button> {
+        let ways = self.ways_back(index, cx).into_iter();
+        ways.map(|(id, glyph, tip, goes)| {
+            tool((id, index), glyph, tip)
+                .on_click(cx.listener(move |this, _, window, cx| goes(this, index, window, cx)))
+        })
+        .collect()
     }
 
     fn branch(&mut self, index: usize, cx: &mut Context<Self>) {
