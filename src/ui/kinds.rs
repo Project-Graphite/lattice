@@ -158,7 +158,9 @@ impl RenderOnce for FileMark {
                 .into_any_element();
         }
         let scale = window.scale_factor();
-        let side = (self.size * scale).round();
+        let drawn = if self.size < 13. { 14. } else { 16. };
+        let side = (drawn * scale).round();
+        let spare = (self.size - drawn) / 2.;
         let wanted = Wanted {
             picture: self.icon.picture,
             is_open: self.icon.is_open,
@@ -167,9 +169,13 @@ impl RenderOnce for FileMark {
         };
         img(move |window: &mut Window, cx: &mut App| window.use_asset::<Drawing>(&wanted, cx))
             .size(px(side / scale))
+            .mt(px(spare.ceil()))
+            .ml(px(spare.ceil()))
+            .mb(px(spare.floor()))
+            .mr(px(spare.floor()))
             .flex_shrink_0()
             .object_fit(ObjectFit::Fill)
-            .when(self.is_dimmed, |this| this.opacity(0.5))
+            .when(self.is_dimmed, |this| this.opacity(0.6))
             .into_any_element()
     }
 }
@@ -391,7 +397,7 @@ mod tests {
     fn every_picture_draws_at_the_exact_size_of_every_scale(cx: &mut TestAppContext) {
         let renderer = cx.update(|cx| cx.svg_renderer());
         for (at, (name, source)) in PICTURES.iter().enumerate() {
-            let side = DevicePixels([14, 18, 21, 28][at % 4]);
+            let side = DevicePixels([16, 20, 24, 32][at % 4]);
             let drawing = renderer.parse_svg(source.as_bytes()).unwrap();
             let size = size(side, side);
             let image = renderer

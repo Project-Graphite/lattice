@@ -101,7 +101,7 @@ impl FileTab {
                         let picture = file_icon(&self.path)
                             .only_coloured(13.)
                             .filter(|_| at == last)
-                            .map(IntoElement::into_any_element);
+                            .map(|mark| div().ml_1().child(mark).into_any_element());
                         let mark = (at < last).then(|| mark().into_any_element());
                         picture.into_iter().chain([part]).chain(mark)
                     }),

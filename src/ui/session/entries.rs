@@ -887,7 +887,9 @@ impl SessionTab {
         });
         let file = match &step.changes[..] {
             [only] => Some(only.path.as_str()),
-            [] if glyph(step) == IconName::FileText => step.detail.lines().next(),
+            [] if matches!(glyph(step), IconName::FileText | IconName::FilePen) => {
+                step.detail.lines().next()
+            }
             _ => None,
         };
         let mark = file.and_then(|file| file_icon(Path::new(file)).only_coloured(14.));
