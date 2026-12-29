@@ -341,7 +341,6 @@ mod tests {
     use crate::settings::{Settings, State};
     use crate::terminal::Terminal;
     use crate::ui::saying::tests::{echoing, live};
-    use crate::ui::session::SessionTab;
     use crate::ui::session::tests::Told;
     use crate::ui::{Paths, now_ms};
     use gpui_kit::TestAppContext;

@@ -77,6 +77,7 @@ pub struct Launch {
 #[derive(Clone, Default)]
 pub struct Back {
     pub id: String,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub launch: Launch,
     pub cwd: Option<PathBuf>,
     pub script: Option<Script>,
@@ -722,7 +723,7 @@ impl Terminal {
             .is_some()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn leave_behind(&mut self) {
         self.kept.take().unwrap().let_go();
     }
