@@ -9,6 +9,15 @@ The connection is active only while Lattice is running and either the **Slate** 
 Agents mod) and blocks whichever mod is turned off. Any other program is allowed while either mod is enabled. This check
 is a preference, not a security boundary: any program running under your user account can read the token.
 
+**Customise > Mods** shows what Lattice sees of Slate and Duet. While that page is on screen, it looks every two seconds.
+
+| Shown | When |
+| :--- | :--- |
+| **Not installed** | The app is not in its usual folder and not running. |
+| **Not open** | The app is installed but not running. |
+| **Open** | The app is running but has no `subscribe` request open. Slate opens one while the tablet shows a Lattice widget, Duet while the phone shows your agents. |
+| **Connected** | The app has a `subscribe` request open. |
+
 ## Opening the connection
 
 Lattice writes a text file named `endpoint` in `LATTICE_DATA` (or `%LOCALAPPDATA%\Lattice` if unset), with one value per

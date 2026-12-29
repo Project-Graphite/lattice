@@ -30,7 +30,7 @@ use crate::settings::DiscordSettings;
 use crate::strata::{self, CREDENTIAL};
 use crate::theme::{corner, ink};
 use crate::versions::{self, Install};
-use crate::{beacon, settings, system};
+use crate::{beacon, remote, settings, system};
 use added::{Added, Line, boxed, line, review, runs};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -48,6 +48,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const EVERYDAY: usize = 8;
+const LOOK_EVERY: Duration = Duration::from_secs(2);
 const PLACES: [(&str, Area, End); 5] = [
     ("Top of the bar", Area::Left, End::Top),
     ("Bottom of the bar", Area::Left, End::Bottom),
@@ -158,6 +159,8 @@ pub struct Customise {
     landing: Option<(ElementId, bool)>,
     open: HashSet<String>,
     found: Option<Found>,
+    running: Option<Vec<&'static str>>,
+    _looking: Option<Task<()>>,
     form: Option<Form>,
     capturing: Option<(SharedString, Subscription)>,
     find: Entity<InputState>,
@@ -173,6 +176,16 @@ pub struct Customise {
     is_shown: bool,
     added: Entity<Added>,
     _subscriptions: [Subscription; 4],
+}
+
+fn connection(watched: Option<bool>, runs: bool, is_installed: bool) -> (bool, &'static str) {
+    match watched {
+        Some(true) => (true, "Connected"),
+        None => (false, "Start failed"),
+        Some(false) if runs => (false, "Open"),
+        Some(false) if is_installed => (false, "Not open"),
+        Some(false) => (false, "Not installed"),
+    }
 }
 
 fn install() -> Result<Install, String> {
@@ -249,6 +262,8 @@ impl Customise {
             landing: None,
             open: HashSet::new(),
             found: None,
+            running: None,
+            _looking: None,
             form: None,
             capturing: None,
             find,
@@ -299,9 +314,29 @@ impl Customise {
             self.added.update(cx, |added, cx| added.unfold(wanted, cx));
         }
         let reads = is_shown && self.section == Section::Mods;
+        self._looking = (reads && system::RUNS_SLATE_AND_DUET).then(|| Self::follow_running(cx));
         cx.defer(move |cx| {
             shared.update(cx, |shared, cx| shared.read_list(page, reads, cx));
         });
+    }
+
+    fn follow_running(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let running = cx.background_spawn(async { remote::running() }).await;
+                let told = this.update(cx, |this, cx| {
+                    this.hub.read(cx).let_go_of_gone();
+                    if this.running.as_ref() != Some(&running) {
+                        this.running = Some(running);
+                        cx.notify();
+                    }
+                });
+                if told.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(LOOK_EVERY).await;
+            }
+        })
     }
 
     fn look_around(&mut self, cx: &mut Context<Self>) {
@@ -338,6 +373,10 @@ impl Customise {
         .detach();
     }
 
+    fn runs(&self, feature: &Feature) -> Option<bool> {
+        Some(self.running.as_ref()?.contains(&feature.id))
+    }
+
     fn standing(&self, feature: &Feature, cx: &App) -> Option<(bool, &'static str)> {
         let hub = self.hub.read(cx);
         if feature.is_mod && !hub.settings.custom.on(feature.id) {
@@ -352,12 +391,11 @@ impl Customise {
             Check::Beacon => answer(found.beacon, "Connected", "No agent connected"),
             Check::Strata => answer(found.strata, "Signed in", "Not signed in"),
             Check::Discord => answer(hub.on_discord, "Connected", "Discord is not open"),
-            Check::Slate | Check::Duet => match hub.is_watched_by(feature.id) {
-                Some(true) => (true, "Connected"),
-                Some(false) if found.has(feature.check) => (false, "Waiting for connection"),
-                Some(false) => (false, "Not installed"),
-                None => (false, "Start failed"),
-            },
+            Check::Slate | Check::Duet => connection(
+                hub.is_watched_by(feature.id),
+                self.runs(feature)?,
+                found.has(feature.check),
+            ),
             Check::Nothing => return None,
         })
     }
@@ -374,7 +412,7 @@ impl Customise {
             }
             Check::Git if !found.git => ("Get Git".to_owned(), feature.get?.to_owned()),
             Check::Slate | Check::Duet
-                if !found.has(feature.check) && hub.is_watched_by(feature.id) != Some(true) =>
+                if !found.has(feature.check) && self.runs(feature) == Some(false) =>
             {
                 (format!("Get {}", feature.name), feature.get?.to_owned())
             }
@@ -399,7 +437,14 @@ impl Customise {
         let is_met = feature.needs == "Nothing" || state.is_some_and(|(yes, _)| yes);
         let is_discord = feature.check == Check::Discord && on;
         let is_open = self.open.contains(feature.id);
-        let needs = (!is_met).then(|| tinted(12., ink.faint, format!("Needs: {}", feature.needs)));
+        let needs = (!is_met).then(|| {
+            let needs = if state == Some((false, "Open")) {
+                feature.once_open.to_owned()
+            } else {
+                format!("Needs: {}", feature.needs)
+            };
+            tinted(12., ink.faint, needs)
+        });
         let remedy = self.remedy(feature, cx).map(IntoElement::into_any_element);
         let switch = Switch::new(feature.id)
             .small()
@@ -1849,7 +1894,75 @@ impl Render for Customise {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use crate::ui::session::tests::Told;
+    #[cfg(windows)]
+    use gpui_kit::TestAppContext;
+    #[cfg(windows)]
+    use std::io::Write;
     use std::prelude::v1::test;
+
+    #[test]
+    fn slate_and_duet_say_whether_they_are_there_open_or_connected() {
+        for (watched, runs, is_installed, says) in [
+            (Some(false), false, false, "Not installed"),
+            (Some(false), false, true, "Not open"),
+            (Some(false), true, true, "Open"),
+            (Some(false), true, false, "Open"),
+            (Some(true), true, true, "Connected"),
+            (Some(true), false, false, "Connected"),
+            (None, true, true, "Start failed"),
+        ] {
+            let is_well = says == "Connected";
+            assert_eq!(connection(watched, runs, is_installed), (is_well, says));
+        }
+        for id in features::CONNECTED {
+            let feature = FEATURES.iter().find(|feature| feature.id == id).unwrap();
+            assert!(feature.once_open.contains(feature.name));
+        }
+    }
+
+    #[cfg(windows)]
+    #[gpui_kit::test]
+    fn the_page_is_told_when_a_program_connects_and_leaves(cx: &mut TestAppContext) {
+        let mut told = Told::new("customise", cx);
+        let hub = told.hub.clone();
+        hub.update(told.cx, |hub, cx| {
+            for agent in Agent::ALL {
+                hub.switch_feature(agent.key(), false, cx);
+            }
+            hub.switch_feature("slate", true, cx);
+        });
+        let page = told
+            .cx
+            .update(|window, cx| cx.new(|cx| Customise::new(hub, window, cx)));
+        page.update(told.cx, |page, cx| {
+            page.show(true, cx);
+            page.go(Section::Mods, cx);
+        });
+        let program = std::env::current_exe().unwrap();
+        let program = program.file_stem().unwrap().to_string_lossy();
+        let program = program.to_ascii_lowercase();
+        let seen = Rc::new(Cell::new(None));
+        let sees = seen.clone();
+        let _seeing = told.cx.update(|_, cx| {
+            cx.observe(&page, move |page, cx| {
+                sees.set(page.read(cx).hub.read(cx).is_watched_by(&program));
+            })
+        });
+        told.until(|cx| page.read_with(cx, |page, _| page.running.is_some()));
+        let data = told.hub.read_with(told.cx, |hub, _| hub.paths.data.clone());
+        let endpoint = std::fs::read_to_string(data.join("endpoint")).unwrap();
+        let (name, token) = endpoint.split_once('\n').unwrap();
+        let hello = format!("LAT1{}{{\"op\":\"subscribe\"}}\n", &token[..64]);
+        let mut pipe = crate::pipe::connect(name).unwrap();
+        pipe.write_all(hello.as_bytes()).unwrap();
+        told.until(|_| seen.get() == Some(true));
+        drop(pipe);
+        told.until(|_| seen.get() == Some(false));
+        page.update(told.cx, |page, cx| page.show(false, cx));
+        page.read_with(told.cx, |page, _| assert!(page._looking.is_none()));
+    }
 
     #[test]
     fn the_form_writes_a_mod_that_reads_back() {

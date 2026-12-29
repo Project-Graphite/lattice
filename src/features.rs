@@ -22,6 +22,7 @@ pub struct Feature {
     pub needs: &'static str,
     pub check: Check,
     pub get: Option<&'static str>,
+    pub once_open: &'static str,
     pub is_mod: bool,
     pub actions: &'static [&'static str],
 }
@@ -34,6 +35,7 @@ const PLAIN: Feature = Feature {
     needs: "Nothing",
     check: Check::Nothing,
     get: None,
+    once_open: "",
     is_mod: false,
     actions: &[],
 };
@@ -82,8 +84,8 @@ pub const FEATURES: &[Feature] = &[
         needs: "Git on this PC",
         check: Check::Git,
         get: Some(system::GET_GIT),
-        is_mod: false,
         actions: &["lattice::ShowGit"],
+        ..PLAIN
     },
     Feature {
         id: "scripts",
@@ -159,7 +161,6 @@ pub const FEATURES: &[Feature] = &[
         icon: IconName::NotebookPen,
         needs: "A Strata account, and an access token for the notes",
         check: Check::Strata,
-        get: None,
         is_mod: true,
         actions: &[
             "lattice::ShowStrata",
@@ -167,6 +168,7 @@ pub const FEATURES: &[Feature] = &[
             "lattice::NewNote",
             "lattice::SendToStrata",
         ],
+        ..PLAIN
     },
     Feature {
         id: "usage",
@@ -190,22 +192,24 @@ pub const FEATURES: &[Feature] = &[
         name: "Slate",
         about: "See your sessions, usage and limits on a tablet, and open, continue or start a session from there.",
         icon: IconName::Tablet,
-        needs: "Slate installed with its Lattice mod enabled",
+        needs: "Slate open on this PC, with its Lattice mod on",
         check: Check::Slate,
         get: Some("https://github.com/Project-Graphite/slate/releases/latest"),
+        once_open: "Your tablet shows nothing from Lattice right now. Put a Lattice widget on its page, with the Lattice mod on in Slate.",
         is_mod: true,
-        actions: &[],
+        ..PLAIN
     },
     Feature {
         id: "duet",
         name: "Duet",
         about: "Start, continue, message and stop your sessions from your phone.",
         icon: IconName::Smartphone,
-        needs: "Duet installed with its Agents mod enabled",
+        needs: "Duet open on this PC, with its Agents mod on",
         check: Check::Duet,
         get: Some("https://github.com/Project-Graphite/duet/releases/latest"),
+        once_open: "Your phone shows no agents right now. Open Agents on it, with the Agents mod on in Duet.",
         is_mod: true,
-        actions: &[],
+        ..PLAIN
     },
     Feature {
         id: "discord",
