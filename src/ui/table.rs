@@ -515,7 +515,17 @@ impl TableTab {
         let title = seat.title.clone();
         let session = seat.id.clone();
         let bubble = self.bubble(seat, width, cx);
+        let now = cx.background_executor().now();
         let bubble = match self.play.read(cx).arrives(who) {
+            Some(sits) if sits > now => {
+                let arrives = cx.background_executor().timer(sits - now);
+                cx.spawn(async move |this, cx| {
+                    arrives.await;
+                    this.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .detach();
+                bubble.opacity(0.)
+            }
             Some(sits) => arriving(bubble, sits, window, cx),
             None => bubble,
         };

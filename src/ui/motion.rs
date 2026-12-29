@@ -31,7 +31,10 @@ const RING: [(u8, u8); 8] = [
     (0, 1),
 ];
 const DIM: f32 = 0.2;
-pub const BREATHES: Duration = Duration::from_millis(32);
+pub const BREATHES: Duration = Duration::from_millis(64);
+const CALM: Duration = Duration::from_micros(16_667);
+const EARLIEST: Duration = Duration::from_millis(4);
+const TOGETHER: Duration = Duration::from_millis(1);
 
 #[derive(Clone, Copy)]
 struct Pace {
@@ -84,6 +87,7 @@ impl Pace {
 
 thread_local! {
     static PACE: Cell<Pace> = const { Cell::new(Pace::USUAL) };
+    static CALMLY: Cell<Option<Instant>> = const { Cell::new(None) };
     static MARK: Cell<WorkingMark> = const { Cell::new(WorkingMark::Lap) };
 }
 
@@ -108,15 +112,39 @@ pub fn refresh(window: &Window, cx: &App) -> Duration {
     window.refresh_interval(cx).unwrap_or_default()
 }
 
+fn calm(window: &Window, cx: &App) -> Duration {
+    window.refresh_interval(cx).map_or(CALM, calmed)
+}
+
+fn calmed(refresh: Duration) -> Duration {
+    refresh * (CALM.div_duration_f32(refresh).round() as u32).max(1)
+}
+
 #[derive(Default)]
 pub struct Beat(Option<Instant>);
 
 impl Beat {
     pub fn falls(&mut self, every: Duration, now: Instant) -> bool {
-        let (next, early) = (self.0.unwrap_or(now), now + every / 2);
+        let (next, early) = (self.0.unwrap_or(now), now + EARLIEST.min(every / 2));
         let falls = early >= next;
         if falls {
             self.0 = Some(next.max(now) + every);
+        }
+        falls
+    }
+
+    pub fn falls_calmly(&mut self, window: &Window, cx: &App, now: Instant) -> bool {
+        self.joins(calm(window, cx), now)
+    }
+
+    fn joins(&mut self, every: Duration, now: Instant) -> bool {
+        let since = |then: Instant| now.saturating_duration_since(then);
+        if CALMLY.get().is_some_and(|then| since(then) < TOGETHER) {
+            self.0 = None;
+        }
+        let falls = self.falls(every, now);
+        if falls {
+            CALMLY.set(Some(now));
         }
         falls
     }
@@ -677,6 +705,47 @@ mod tests {
             "{}",
             falls(180, 240, 0)
         );
+    }
+
+    #[test]
+    fn calm_motion_takes_an_even_share_of_every_screen() {
+        for (screen, calm) in [
+            (60, 60),
+            (75, 75),
+            (120, 60),
+            (144, 72),
+            (180, 60),
+            (240, 60),
+        ] {
+            let refresh = Duration::from_secs(1) / screen;
+            assert_eq!(calmed(refresh), refresh * (screen / calm), "{screen}");
+            let (mut beat, mut breath) = (Beat::default(), Beat::default());
+            let (start, mut fallen, mut breaths) = (Instant::now(), 0, 0);
+            for now in (0..screen * 4).map(|at| start + refresh * at) {
+                if beat.falls(calmed(refresh), now) {
+                    fallen += 1;
+                    breaths += u32::from(breath.falls(BREATHES, now));
+                }
+            }
+            assert_eq!(fallen, calm * 4, "{screen}");
+            assert!((45..=64).contains(&breaths), "{screen}: {breaths}");
+        }
+    }
+
+    #[test]
+    fn calm_motions_end_up_in_the_same_frames() {
+        let (mut first, mut second) = (Beat::default(), Beat::default());
+        let (start, refresh) = (Instant::now(), Duration::from_secs(1) / 240);
+        let mut frames = Vec::new();
+        for at in 0..480 {
+            let now = start + refresh * at;
+            let falls = at >= 2 && first.joins(calmed(refresh), now);
+            let joins = second.joins(calmed(refresh), now + Duration::from_micros(20));
+            frames.push((falls, joins));
+        }
+        let drawn = |frames: &[(bool, bool)]| frames.iter().filter(|(a, b)| *a || *b).count();
+        assert!(frames[60..].iter().all(|(falls, joins)| falls == joins));
+        assert_eq!(drawn(&frames[240..]), 60);
     }
 
     struct Loads(usize, Instant);

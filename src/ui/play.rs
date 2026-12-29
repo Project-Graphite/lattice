@@ -383,6 +383,7 @@ pub struct Play {
     reseated: bool,
     strokes: Strokes<u64>,
     clock: Clock,
+    quick: motion::Beat,
     beat: motion::Beat,
     breath: motion::Beat,
     runs: bool,
@@ -422,23 +423,33 @@ impl Play {
 
     fn frame(&mut self, window: &Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        if !self.beat.falls(motion::refresh(window, cx), now) {
+        let travels = self.travels();
+        if travels && !self.quick.falls(motion::refresh(window, cx), now) {
             return self.wait(window, cx);
         }
-        let (was_quick, was_looking, carried) =
-            (self.is_quick(), self.is_looking(), self.carries());
-        let acted = self.reactions.keys().copied().collect::<BTreeSet<_>>();
+        let calmly = self.beat.falls_calmly(window, cx, now);
+        if !travels && !calmly {
+            return self.wait(window, cx);
+        }
+        let (floated, was_looking, carried) = (self.floats(), self.is_looking(), self.carries());
+        let mut travelled = self.travellers().collect::<BTreeSet<_>>();
+        let acted = self.reactions.keys().chain(self.turns.keys()).copied();
+        let acted = acted.collect::<BTreeSet<_>>();
         self.runs = !cx.reduce_motion() && self.goes_on(now) && window.is_visible();
-        if let Some(above) = self.above.filter(|_| was_quick || self.is_quick()) {
+        if let Some(above) = self.above.filter(|_| floated || self.floats()) {
             App::notify(cx, above);
         }
-        let breathes = self.breath.falls(motion::BREATHES, now) || !self.runs;
-        let all = breathes || carried || was_looking || self.is_looking();
+        travelled.extend(self.travellers());
+        let breathes = !self.runs || calmly && self.breath.falls(motion::BREATHES, now);
+        let all = breathes || calmly && (was_looking || self.is_looking());
         for painting in &self.paintings {
             let is_due = match painting.read(cx).stirs {
                 Stirs::Never => false,
                 Stirs::Slowly => breathes,
-                Stirs::With(key) => all || acted.contains(&key) || self.stirs(key),
+                Stirs::With(key) => {
+                    all || travelled.contains(&key)
+                        || calmly && (acted.contains(&key) || self.stirs(key))
+                }
                 Stirs::WhenCarried => carried || self.carries() || !self.runs,
             };
             if is_due {
@@ -452,6 +463,7 @@ impl Play {
 
     fn stirs(&self, key: u64) -> bool {
         self.reactions.contains_key(&key)
+            || self.turns.contains_key(&key)
             || self
                 .figures
                 .get(&key)
@@ -472,6 +484,23 @@ impl Play {
             }
             (target, gaze) => target.is_some() || gaze.is_some(),
         }
+    }
+
+    fn floats(&self) -> bool {
+        self.rolls
+            || self.held.is_some()
+            || !self.aloft.is_empty()
+            || !self.left.is_empty()
+            || self.returning().next().is_some()
+    }
+
+    fn travels(&self) -> bool {
+        self.floats() || self.travellers().next().is_some()
+    }
+
+    fn travellers(&self) -> impl Iterator<Item = u64> {
+        let walking = self.errands.keys().chain(self.slides.keys());
+        walking.chain(self.aloft.keys()).copied()
     }
 
     fn is_quick(&self) -> bool {

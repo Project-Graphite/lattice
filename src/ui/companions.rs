@@ -240,6 +240,13 @@ struct Shown {
     enjoyed: Option<f32>,
 }
 
+impl Shown {
+    fn looks_like(self, mut other: Self) -> bool {
+        other.manner.time = self.manner.time;
+        self == other
+    }
+}
+
 struct Picture(Rc<Cell<Shown>>);
 
 impl Render for Picture {
@@ -631,6 +638,7 @@ pub struct Company {
     strokes: Strokes<String>,
     pictures: BTreeMap<String, (Rc<Cell<Shown>>, Entity<Picture>)>,
     clock: Clock,
+    quick: motion::Beat,
     beat: motion::Beat,
     breath: motion::Beat,
     runs: bool,
@@ -660,6 +668,7 @@ impl Company {
             strokes: Strokes::default(),
             pictures: BTreeMap::new(),
             clock: Clock::default(),
+            quick: motion::Beat::default(),
             beat: motion::Beat::default(),
             breath: motion::Beat::default(),
             runs: false,
@@ -706,7 +715,7 @@ impl Company {
             self.run(window, cx);
             self.skips = !self.skips && self.yard.sleeps();
             if !self.skips {
-                cx.notify();
+                self.redraw(true, cx.background_executor().now(), cx);
             }
         }
         true
@@ -728,7 +737,12 @@ impl Company {
 
     fn frame(&mut self, window: &Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        if !self.beat.falls(motion::refresh(window, cx), now) {
+        let plays = self.yard.plays();
+        if plays && !self.quick.falls(motion::refresh(window, cx), now) {
+            return self.wait(window, cx);
+        }
+        let calmly = self.beat.falls_calmly(window, cx, now);
+        if !plays && !calmly {
             return self.wait(window, cx);
         }
         let mut passed = 0.;
@@ -738,7 +752,7 @@ impl Company {
         }
         self.yard.lives(passed);
         self.runs = !cx.reduce_motion() && window.is_visible() && self.yard.moves();
-        self.redraw(now, cx);
+        self.redraw(calmly, now, cx);
         if self.runs {
             self.wait(window, cx);
         } else {
@@ -746,15 +760,18 @@ impl Company {
         }
     }
 
-    fn redraw(&mut self, now: Instant, cx: &mut Context<Self>) {
-        let (yard, breathes) = (&self.yard, self.breath.falls(motion::BREATHES, now));
+    fn redraw(&mut self, calmly: bool, now: Instant, cx: &mut Context<Self>) {
+        let breathes = !self.runs || calmly && self.breath.falls(motion::BREATHES, now);
+        let yard = &self.yard;
         let mut walkers = yard.walkers.values();
         if !self.runs || yard.has_loose_ends() || walkers.any(|walker| walker.strays(yard.width)) {
-            return cx.notify();
+            cx.notify();
         }
         for (id, (shown, picture)) in &self.pictures {
             if let Some(walker) = yard.walkers.get(id)
-                && (breathes || walker.moves(yard.time))
+                && (breathes
+                    || walker.moves(yard.time)
+                    || calmly && walker.activity == Activity::Working)
             {
                 shown.set(self.shown(walker, shown.get(), false));
                 App::notify(cx, picture.entity_id());
@@ -881,12 +898,14 @@ impl Company {
             enjoyed: None,
         };
         let shown = self.shown(self.yard.walkers.get(&session.id)?, known, still);
-        let (_, picture) = self.pictures.entry(session.id.clone()).or_insert_with(|| {
+        let (kept, picture) = self.pictures.entry(session.id.clone()).or_insert_with(|| {
             let shown = Rc::new(Cell::new(shown));
             (shown.clone(), cx.new(|_| Picture(shown)))
         });
-        picture.update(cx, |picture, _| picture.0.set(shown));
         let picture = picture.clone();
+        if !shown.looks_like(kept.get()) {
+            picture.update(cx, |picture, _| picture.0.set(shown));
+        }
         let says = format!(
             "{}: {}",
             session.title,
