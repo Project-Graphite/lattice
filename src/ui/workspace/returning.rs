@@ -389,7 +389,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_kept_terminal_comes_back_to_one_tab_only(cx: &mut TestAppContext) {
-        let rig = Rig::new("returning", cx);
+        let rig = Rig::new("one-tab-only", cx);
         let (workspace, mut window) = rig.open(State::default(), cx);
         let home = Home::new("returning-keeper");
         let back = |tab, window: &gpui_kit::VisualTestContext| {
