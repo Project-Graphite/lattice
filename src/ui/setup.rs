@@ -1,6 +1,7 @@
 mod connection;
 
 use super::connect::Connect;
+use super::controls::{Card, cards, tracks};
 use super::motion::turned;
 use super::parts::{HubExt, button, confirm, menu_item, picks, quiet, spawn_then};
 use super::parts::{Pressed, small_button, tip};
@@ -63,6 +64,7 @@ impl Adding {
 }
 
 pub struct SetupPage {
+    pub columns: usize,
     hub: Entity<Hub>,
     place: Place,
     is_open: bool,
@@ -173,6 +175,7 @@ impl SetupPage {
         let agent = known.agents().next().unwrap_or(Agent::Claude);
         let home = known.paths.home.clone();
         Self {
+            columns: 1,
             place: Place {
                 agent,
                 folder: known.state.folder.clone().unwrap_or(home.clone()),
@@ -665,6 +668,7 @@ impl SetupPage {
             .child(
                 h_flex()
                     .id(kind.name())
+                    .debug_selector(|| kind.name().to_owned())
                     .pressable(kind.name(), ink)
                     .aria_expanded(is_open)
                     .h(px(38.))
@@ -1106,7 +1110,7 @@ impl SetupPage {
         page
     }
 
-    fn agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) -> Card {
         let ink = ink(cx);
         let shows = |name: &str| wanted::setting(name, cx);
         let is_searched = wanted::searching(cx)
@@ -1151,7 +1155,7 @@ impl SetupPage {
         if is_open && has_settings && is_readable && is_unread {
             self.load(cx);
         }
-        let details = is_open.then(|| {
+        let opened = is_open.then(|| {
             let program = self.hub.read(cx).programs[agent as usize].as_ref();
             let program = program.map(|program| program.display().to_string());
             let in_wsl = |(_, folder): &(String, PathBuf)| wsl::split(folder).is_some();
@@ -1163,20 +1167,23 @@ impl SetupPage {
                         .flex_1()
                         .child(Input::new(&self.args[agent as usize]).small()),
                 );
-            v_flex()
-                .pl(px(26.))
-                .pb_4()
-                .child(self.connections(agent, cx))
-                .child(arguments)
-                .children((has_settings && is_readable).then(|| self.settings(window, cx)))
-                .children(
-                    (has_settings && !is_readable && self.folders.iter().any(in_wsl))
-                        .then(|| self.top(cx)),
-                )
+            let about = v_flex().child(self.connections(agent, cx)).child(arguments);
+            let kinds = if has_settings && is_readable {
+                Some(self.settings(window, cx))
+            } else {
+                let has_wsl = has_settings && self.folders.iter().any(in_wsl);
+                has_wsl.then(|| self.top(cx))
+            };
+            match self.columns {
+                1 => v_flex().child(about).children(kinds),
+                columns => tracks(columns, [about].into_iter().chain(kinds)),
+            }
         });
-        v_flex()
-            .child(settings_row(cx).py_0().child(name).child(act))
-            .children(details)
+        Card {
+            name: agent.name().into(),
+            row: settings_row(cx).py_0().child(name).child(act),
+            opened,
+        }
     }
 }
 
@@ -1193,9 +1200,9 @@ impl Render for SetupPage {
             .into_iter()
             .map(|agent| self.agent(agent, window, cx))
             .collect::<Vec<_>>();
+        let rows = rows.into_iter().chain(self.copilot(cx));
         settings_section("Your agents", cx)
-            .children(rows)
-            .children(self.copilot(cx))
+            .child(cards(self.columns, rows, cx))
             .when(is_empty, |section| {
                 section.child(quiet(13., "Every agent is turned off in Customise", cx))
             })
@@ -1306,6 +1313,21 @@ pub mod tests {
         assert_eq!(opened.borrow().len(), 1);
         drop(page);
         told.end();
+    }
+
+    pub fn fill_lists(page: &mut SetupPage, cx: &mut Context<SetupPage>) -> Place {
+        let parts = Kind::ALL.map(|kind| Part {
+            kind,
+            rows: vec![row("gate", "You"), row("well", "You")],
+            forms: Vec::new(),
+            has_more: false,
+        });
+        page.read = Some(Ok(Setup {
+            parts: parts.into(),
+            notes: Vec::new(),
+        }));
+        cx.notify();
+        page.place.clone()
     }
 
     pub fn fill_in(

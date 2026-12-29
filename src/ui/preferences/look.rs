@@ -7,7 +7,7 @@ use crate::system;
 use crate::tall::WindowLayout;
 use crate::theme::{self, Ink, corner, corner_of, ink};
 use crate::ui::companions::posing;
-use crate::ui::controls::{PICTURE, choice, pictured, sections, small_window};
+use crate::ui::controls::{PICTURE, choice, page, pictured, sections, small_window};
 use crate::ui::motion::{glide_as, working_as};
 use crate::ui::parts::{HubExt, quiet, tip};
 use crate::ui::{Hub, Setting, setting, settings_row, settings_section};
@@ -62,7 +62,7 @@ fn sample(ink: &Ink) -> Div {
     h_flex()
         .items_start()
         .bg(ink.background)
-        .text_size(px(10.5))
+        .text_size(px(10.))
         .child(
             div()
                 .w(px(18.))
@@ -92,6 +92,7 @@ fn sample(ink: &Ink) -> Div {
                 .child(
                     div()
                         .text_color(ink.text)
+                        .whitespace_nowrap()
                         .child("The hinge was bent, so I replaced it."),
                 )
                 .child(div().text_color(ink.muted).child("Read gate.rs"))
@@ -198,6 +199,7 @@ fn filled(colour: Hsla) -> Div {
 }
 
 pub struct LookSettings {
+    pub columns: usize,
     hub: Entity<Hub>,
     pickers: [Entity<ColorPickerState>; 4],
     _picked: Option<Task<()>>,
@@ -226,6 +228,7 @@ impl LookSettings {
             .collect::<Vec<_>>();
         subscriptions.push(cx.observe(&hub, |_, _, cx| cx.notify()));
         Self {
+            columns: 1,
             hub,
             pickers,
             _picked: None,
@@ -284,27 +287,31 @@ impl LookSettings {
     }
 
     fn themes(&self, chosen: ThemeName, cx: &mut Context<Self>) -> Div {
+        let fills = self.columns > 1;
+        let wide = if fills { relative(1.) } else { px(204.).into() };
         settings_section("Themes", cx).child(
             settings_row(cx).child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .items_start()
+                div()
+                    .flex_1()
+                    .map(|this| match fills {
+                        true => this.grid().grid_cols(5),
+                        false => this.flex().flex_wrap().items_start(),
+                    })
                     .gap_2()
-                    .ml(px(-6.))
+                    .mx(px(-6.))
                     .children(ThemeName::ALL.into_iter().zip(theme::themes(cx)).map(
                         |(name, theme)| {
                             let side = theme::side(theme, cx);
                             choice(
                                 &theme.name,
                                 name == chosen,
-                                size(px(204.), px(116.)),
+                                size(wide.into(), px(116.).into()),
                                 sample(&side.ink),
                                 cx,
                             )
                             .child(
                                 v_flex()
-                                    .w(px(204.))
+                                    .w(wide)
                                     .px_1()
                                     .child(div().font_medium().child(theme.name.as_str()))
                                     .child(quiet(12., side.about.as_str(), cx)),
@@ -565,11 +572,12 @@ impl Render for LookSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.hub.read(cx).settings.clone();
         self.fill_pickers(&settings, window, cx);
-        sections(vec![
-            self.themes(settings.theme, cx).into_any_element(),
-            self.colours(&settings, cx).into_any_element(),
-            self.window(&settings, cx).into_any_element(),
-            self.movement(&settings, cx).into_any_element(),
-        ])
+        let themes = self.themes(settings.theme, cx).into_any_element();
+        let parts = [
+            ([0, 0], self.colours(&settings, cx)),
+            ([1, 1], self.window(&settings, cx)),
+            ([0, 2], self.movement(&settings, cx)),
+        ];
+        page([themes, sections(self.columns, parts).into_any_element()])
     }
 }

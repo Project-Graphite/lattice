@@ -7,11 +7,12 @@ use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
 use super::changelog::ChangelogView;
 use super::controls::{
-    COLUMN, PAGES_FIT, PICTURE, page_link, page_list, pictured, sections, small_window, tick, ticks,
+    PICTURE, Room, page, page_link, page_list, pictured, sections, small_window, tick, ticks,
+    tracks,
 };
 use super::motion::fade;
 use super::notes::NotesPanel;
-use super::parts::{HubExt, ask_for_folders, button, follow_width, quiet};
+use super::parts::{HubExt, ask_for_folders, button, quiet};
 use super::setup::SetupPage;
 use super::viewer::sample::Sample;
 use super::{
@@ -100,7 +101,7 @@ impl Render for CarriedPart {
 pub struct Preferences {
     page: Page,
     search: Entity<InputState>,
-    wide: Rc<Cell<bool>>,
+    room: Rc<Cell<Room>>,
     hub: Entity<Hub>,
     notes: Entity<NotesPanel>,
     beacon: Entity<BeaconSettings>,
@@ -298,7 +299,7 @@ impl Preferences {
         Self {
             page: Page::General,
             search,
-            wide: Rc::new(Cell::new(true)),
+            room: Rc::new(Cell::new(Room::of(window.viewport_size().width))),
             beacon,
             alerts,
             browser,
@@ -441,44 +442,52 @@ impl Preferences {
     }
 
     fn body(&self, page: Page, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let columns = self.room.get().columns;
+        let mut across = None;
         let parts = match page {
-            Page::General => vec![self.starting(cx), self.shell(cx), self.file(cx)],
-            Page::Look => return vec![self.look.clone().into_any_element()],
+            Page::General => vec![
+                ([0, 0], self.starting(cx)),
+                ([1, 1], self.shell(cx)),
+                ([1, 1], self.file(cx)),
+            ],
+            Page::Look => {
+                self.look.update(cx, |look, _| look.columns = columns);
+                return vec![self.look.clone().into_any_element()];
+            }
             Page::Text => self.text(cx),
             Page::Editor => self.editor(cx),
             Page::Agents => {
-                return [self.setup.clone().into_any_element()]
-                    .into_iter()
-                    .chain(
-                        self.agents(cx)
-                            .into_iter()
-                            .map(IntoElement::into_any_element),
-                    )
-                    .collect();
+                self.setup.update(cx, |setup, _| setup.columns = columns);
+                across = Some(self.setup.clone().into_any_element());
+                self.agents(cx)
             }
             Page::Alerts => {
                 let [notifications, pill] =
                     self.alerts.update(cx, |alerts, cx| alerts.sections(cx));
                 let away = self.beacon.update(cx, |beacon, cx| beacon.away_section(cx));
-                vec![notifications, pill, away]
+                vec![([0, 0], notifications), ([1, 1], pill), ([0, 2], away)]
             }
-            Page::Workspaces => vec![self.workspaces(cx), self.folders(cx)],
+            Page::Workspaces => vec![([0, 0], self.workspaces(cx)), ([1, 1], self.folders(cx))],
             Page::Web => self.web(cx),
             Page::About => {
-                return vec![
-                    updater::about(&self.hub, cx).into_any_element(),
-                    self.changelog.clone().into_any_element(),
-                ];
+                let has_changelog = wanted::section("Changelog", cx);
+                vec![
+                    ([0, 0], updater::about(&self.hub, cx)),
+                    (
+                        [1, 1],
+                        div()
+                            .when(!has_changelog, |this| this.hidden())
+                            .child(self.changelog.clone()),
+                    ),
+                ]
             }
-            Page::Customise => vec![self.customise(cx)],
+            Page::Customise => vec![([0, 0], self.customise(cx))],
         };
-        parts
-            .into_iter()
-            .map(IntoElement::into_any_element)
-            .collect()
+        let parts = sections(columns, parts).into_any_element();
+        across.into_iter().chain([parts]).collect()
     }
 
-    fn web(&self, cx: &mut Context<Self>) -> Vec<Div> {
+    fn web(&self, cx: &mut Context<Self>) -> Vec<([usize; 2], Div)> {
         let hub = self.hub.read(cx);
         let (web, strata) = (hub.on("web"), hub.on("strata"));
         let has_home_page = !hub.settings.start_page || wanted::searching(cx);
@@ -491,17 +500,19 @@ impl Preferences {
         });
         [
             web.then(|| {
-                self.browser
-                    .update(cx, |browser, cx| browser.section(home_page, cx))
+                let browser = self
+                    .browser
+                    .update(cx, |browser, cx| browser.section(home_page, cx));
+                ([0, 0], browser)
             }),
-            strata.then(|| self.strata(cx)),
+            strata.then(|| ([1, 1], self.strata(cx))),
         ]
         .into_iter()
         .flatten()
         .collect()
     }
 
-    fn editor(&self, cx: &mut Context<Self>) -> Vec<Div> {
+    fn editor(&self, cx: &mut Context<Self>) -> Vec<([usize; 2], Div)> {
         let mut editor = self.hub.read(cx).settings.editor.clone();
         let flags = EditorSettings::FLAGS
             .into_iter()
@@ -519,29 +530,29 @@ impl Preferences {
             self.hub
                 .tick("Code lens", |now| &mut now.language.code_lens, cx),
         ];
-        vec![
-            settings_section("Text in files", cx).child(
-                settings_row(cx)
-                    .child(div().w_full().child(self.sample.clone()))
-                    .child(ticks(flags.into_iter().chain(help)).w_full()),
-            ),
-            settings_section("Saving", cx)
-                .child(setting("Autosave").child(self.hub.choice(
+        let text = settings_section("Text in files", cx).child(
+            settings_row(cx)
+                .child(div().w_full().child(self.sample.clone()))
+                .child(ticks(flags.into_iter().chain(help)).w_full()),
+        );
+        let saving = settings_section("Saving", cx)
+            .child(
+                setting("Autosave").child(self.hub.choice(
                     &Autosave::CHOICES,
                     |now| &mut now.editor.autosave,
                     cx,
-                )))
-                .child(self.hub.switch(
-                    "Format on save",
-                    |now| &mut now.language.format_on_save,
-                    cx,
-                ))
-                .child(self.hub.switch(
-                    "Organise imports on save",
-                    |now| &mut now.language.organise_on_save,
-                    cx,
                 )),
-        ]
+            )
+            .child(
+                self.hub
+                    .switch("Format on save", |now| &mut now.language.format_on_save, cx),
+            )
+            .child(self.hub.switch(
+                "Organise imports on save",
+                |now| &mut now.language.organise_on_save,
+                cx,
+            ));
+        vec![([0, 0], text), ([1, 1], saving)]
     }
 
     fn shell(&self, cx: &mut Context<Self>) -> Div {
@@ -670,7 +681,7 @@ impl Preferences {
                 )
     }
 
-    fn agents(&self, cx: &mut Context<Self>) -> Vec<Div> {
+    fn agents(&self, cx: &mut Context<Self>) -> Vec<([usize; 2], Div)> {
         let hub = self.hub.read(cx);
         let claude = hub.on(Agent::Claude.key());
         let headless = hub.live.config.filter(|_| hub.on("beacon"));
@@ -705,9 +716,9 @@ impl Preferences {
             );
         let headless = headless.map(|config| self.headless(config.answer_unattended, cx));
         let beacon = has_beacon.then(|| self.beacon.read(cx).section(headless, cx));
-        [self.conversations(cx), sessions]
+        [([0, 0], self.conversations(cx)), ([1, 1], sessions)]
             .into_iter()
-            .chain(beacon)
+            .chain(beacon.map(|beacon| ([0, 2], beacon)))
             .collect()
     }
 
@@ -1007,9 +1018,10 @@ impl Render for Preferences {
             )
         } else {
             let parts = shown.into_iter().flat_map(|page| self.body(page, cx));
-            sections(parts.collect())
+            page(parts.collect::<Vec<_>>())
         };
-        let is_wide = self.wide.get();
+        let room = self.room.get();
+        let is_wide = room.is_wide;
         let this = cx.weak_entity();
         let listed = pages.into_iter().map(|page| (page, page.shown()));
         let now = (!searching).then_some(self.page);
@@ -1024,7 +1036,7 @@ impl Render for Preferences {
             "Settings",
             &listed.collect::<Vec<_>>(),
             now,
-            is_wide,
+            room,
             window,
             cx,
             move |page, window, cx| {
@@ -1039,10 +1051,12 @@ impl Render for Preferences {
                 .border_color(ink(cx).outline)
                 .child(customise),
         );
-        let around = if is_wide { px(32.) } else { px(16.) };
-        follow_width(h_flex(), px(PAGES_FIT), &self.wide, cx)
-            .size_full()
-            .items_start()
+        let field = Input::new(&self.search)
+            .cleanable(true)
+            .prefix(icon(IconName::Search, 14.).text_color(ink(cx).muted));
+        let field = tracks(room.columns, [div().child(field)]).into_any_element();
+        let around = room.around();
+        Room::follow(&self.room, cx)
             .capture_key_down(cx.listener(Self::key))
             .child(list)
             .child(
@@ -1050,18 +1064,7 @@ impl Render for Preferences {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .max_w(px(COLUMN) + 2. * around)
-                            .px(around)
-                            .pt_6()
-                            .child(
-                                Input::new(&self.search)
-                                    .cleanable(true)
-                                    .prefix(icon(IconName::Search, 14.).text_color(ink(cx).muted)),
-                            ),
-                    )
+                    .child(div().flex_shrink_0().px(around).pt_6().child(page([field])))
                     .child(
                         div()
                             .id(("preferences", at))
@@ -1086,7 +1089,9 @@ mod tests {
     use crate::theme;
     use crate::ui::Paths;
     use crate::ui::desk::Desk;
-    use crate::ui::setup::tests::fill_in;
+    use crate::ui::session::tests::Told;
+    use crate::ui::setup::tests::{fill_in, fill_lists};
+    use crate::ui::web_state;
     use gpui_kit::TestAppContext;
     use gpui_kit::component::Root;
     use std::fs;
@@ -1197,6 +1202,60 @@ mod tests {
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
         fs::remove_dir_all(folder).ok();
+    }
+
+    #[gpui_kit::test]
+    fn sections_keep_their_column_and_a_way_in_reaches_the_second(cx: &mut TestAppContext) {
+        let mut told = Told::new("settings-columns", cx);
+        told.hub
+            .update(told.cx, |hub, _| hub.installed = Agent::ALL.into());
+        let view = told.cx.update(|window, cx| {
+            let desk = cx.new(|_| Desk::new(told.hub.clone()));
+            let notes = cx.new(|cx| NotesPanel::new(desk, window, cx));
+            cx.new(|cx| Preferences::new(told.hub.clone(), notes, window, cx))
+        });
+        told.show(&view);
+        told.cx.simulate_resize(size(px(1320.), px(500.)));
+        let left = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            [
+                cx.debug_bounds("Conversations").unwrap().left(),
+                cx.debug_bounds("Sessions").unwrap().left(),
+            ]
+        };
+        view.update_in(told.cx, |view, window, cx| {
+            view.go(Page::Agents, window, cx);
+        });
+        let columns = left(told.cx);
+        assert!(columns[1] - columns[0] > px(400.));
+        let setup = view.read_with(told.cx, |view, _| view.setup.clone());
+        setup.update(told.cx, |setup, cx| setup.open(Agent::Codex, cx));
+        assert_eq!(left(told.cx), columns, "an opened agent moves no section");
+        let place = setup.update(told.cx, fill_lists);
+        assert_eq!(left(told.cx), columns, "nor does a list that loads");
+        view.update_in(told.cx, |view, window, cx| {
+            view.set_up((place, Kind::Account, None), window, cx);
+        });
+        setup.update(told.cx, fill_lists);
+        told.cx.run_until_parked();
+        told.cx.update(|window, cx| window.simulate_next_frame(cx));
+        assert_eq!(left(told.cx), columns);
+        let reached = told.cx.debug_bounds(Kind::Account.name()).unwrap();
+        assert!(reached.left() >= columns[1]);
+        assert!(reached.top() > px(0.) && reached.bottom() < px(500.));
+        view.update_in(told.cx, |view, window, cx| {
+            view.search
+                .update(cx, |search, cx| search.set_value("agent", window, cx));
+        });
+        assert_eq!(left(told.cx), columns, "a search keeps them too");
+        told.cx.simulate_resize(size(px(900.), px(500.)));
+        let [first, second] = left(told.cx);
+        assert_eq!(first, second);
+        drop((view, setup));
+        told.cx.update(|_, cx| {
+            cx.remove_global::<web_state::Shared>();
+        });
+        told.end();
     }
 
     #[test]

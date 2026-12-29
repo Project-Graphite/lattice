@@ -1,6 +1,7 @@
 use super::note;
 use crate::shared_mods;
 use crate::theme::{corner, ink, mono};
+use crate::ui::controls::{Card, tracks};
 use crate::ui::parts::{
     HubExt, Pressed, button, chevron, chip, confirm, quiet, small_button, tinted,
 };
@@ -36,7 +37,7 @@ pub struct Line {
     pub inside: Vec<AnyElement>,
 }
 
-pub fn line(shown: Line, cx: &App) -> Div {
+pub fn line(columns: usize, shown: Line, cx: &App) -> Card {
     let ink = ink(cx);
     let is_open = shown.fold.as_ref().map(|(is_open, _)| *is_open);
     let edge = px(if shown.is_indented { 51. } else { 26.5 });
@@ -75,13 +76,13 @@ pub fn line(shown: Line, cx: &App) -> Div {
         );
     let name = match shown.fold {
         Some((is_open, turn)) => name
-            .pressable(shown.name, ink)
+            .pressable(shown.name.clone(), ink)
             .aria_expanded(is_open)
             .cursor_pointer()
             .on_click(turn),
         None => name,
     };
-    v_flex()
+    let row = v_flex()
         .child(
             settings_row(cx)
                 .py_0()
@@ -90,10 +91,21 @@ pub fn line(shown: Line, cx: &App) -> Div {
         )
         .when(!shown.notes.is_empty(), |this| {
             this.child(v_flex().pl(edge).pb_3().gap_2().children(shown.notes))
-        })
-        .when(is_open == Some(true), |this| {
-            this.child(v_flex().pl(edge).pb_4().gap_3().children(shown.inside))
-        })
+        });
+    let mut inside = shown.inside.into_iter();
+    let opened = (is_open == Some(true)).then(|| match columns {
+        2.. if inside.len() > 1 => {
+            let first = div().children(inside.next());
+            tracks(columns, [first, v_flex().gap_3().children(inside)])
+        }
+        _ => v_flex().gap_3().children(inside),
+    });
+    let opened = opened.map(|inside| inside.pt_2());
+    Card {
+        name: shown.name,
+        row,
+        opened,
+    }
 }
 
 pub fn review(id: &str) -> Button {
@@ -531,7 +543,7 @@ impl Added {
             )
     }
 
-    fn one(&self, listed: &Listed, cx: &mut Context<Self>) -> Div {
+    fn one(&self, columns: usize, listed: &Listed, cx: &mut Context<Self>) -> Card {
         let ink = ink(cx);
         let shared = self.shared.read(cx);
         let said = shared.said.get(&listed.id).cloned();
@@ -594,6 +606,7 @@ impl Added {
         inside.push(self.tools(listed, cx).into_any_element());
         let turned = listed.id.clone();
         line(
+            columns,
             Line {
                 id: listed.id.clone().into(),
                 icon: shared_icon(&listed.icon),
@@ -614,9 +627,11 @@ impl Added {
         )
     }
 
-    pub fn lines(&self, cx: &mut Context<Self>) -> Vec<Div> {
+    pub fn lines(&self, columns: usize, cx: &mut Context<Self>) -> Vec<Card> {
         let mods = self.shared.read(cx).mods.clone();
-        mods.iter().map(|listed| self.one(listed, cx)).collect()
+        mods.iter()
+            .map(|listed| self.one(columns, listed, cx))
+            .collect()
     }
 
     fn offer(
@@ -651,6 +666,7 @@ impl Added {
             getting.map(|part| self.progress(&id, part, cx)),
         ];
         line(
+            1,
             Line {
                 id: id.into(),
                 icon: shared_icon(&said_by(entry, "icon")),
@@ -670,6 +686,7 @@ impl Added {
             },
             cx,
         )
+        .row
     }
 
     pub fn more(&self, cx: &mut Context<Self>) -> Div {

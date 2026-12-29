@@ -1571,6 +1571,7 @@ pub fn settings_row(cx: &App) -> Div {
 
 pub fn settings_section(title: &'static str, cx: &App) -> Div {
     v_flex()
+        .debug_selector(|| title.to_owned())
         .when(!wanted::section(title, cx), |section| section.hidden())
         .child(div().pb_2().text_size(px(14.)).font_semibold().child(title))
 }
