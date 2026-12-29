@@ -198,6 +198,7 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
         "Sessions",
         &[
             "Status line: claude terminal model context limits percent",
+            "Trust folders automatically: workspace ask again question external imports hooks allow always claude codex antigravity",
             "Started elsewhere: open tab automatically session vs code terminal",
             "Closing its tab: close tab keep running stop agent ask",
             "Put idle sessions to sleep: sleep wake memory hour claude end program",
