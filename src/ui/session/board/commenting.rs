@@ -907,7 +907,6 @@ mod tests {
         wire.say(&mut told, [Event::Session("gate".to_owned()), Event::Ready]);
         asks(&wire, &mut told, shown("waiting"));
         assert_eq!(wire.press(&mut told, "o i l"), "oil");
-        show_a_prompt(told.cx, &terminal, "Oil");
         let told_so_far = |wire: &Wire| {
             let commands = locked(&wire.commands);
             let comments = commands.iter().filter_map(|command| match command {
@@ -919,6 +918,7 @@ mod tests {
         for (reading, reply) in [(false, "a"), (true, "b")] {
             locked(&wire.commands).clear();
             wire.tab.update(told.cx, |tab, _| tab.reading = reading);
+            show_a_prompt(told.cx, &terminal, "Oil");
             comment(&wire, "Plums", "r i p e enter", &mut told);
             told.until(|_| told_so_far(&wire).len() == 1);
             let (text, about) = told_so_far(&wire).remove(0);
@@ -959,9 +959,10 @@ mod tests {
                 [Event::AsksInTerminal(false), Event::Over(Ending::Done)],
             );
         }
-        terminal.read_with(told.cx, |terminal, _| {
-            assert_eq!(terminal.unsent().unwrap().text.trim(), "Oil");
-        });
+        let screen = terminal.read_with(told.cx, |terminal, _| terminal.screen_text());
+        for words in ["ripe", "sweet", "soft"] {
+            assert!(!screen.contains(words), "{screen}");
+        }
         assert_eq!(wire.written(&mut told), "oil");
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));

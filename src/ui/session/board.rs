@@ -1436,16 +1436,15 @@ mod tests {
         };
         rests(told.cx, "Oil");
         comment(&wire, "Plums", "r i p e enter", &mut told);
+        let ripe = |went| ("Plums".to_owned(), "ripe".to_owned(), went, false);
         for _ in 0..4 {
             told.cx.executor().advance_clock(Duration::from_secs(1));
             told.cx.run_until_parked();
+            assert_eq!(commented(&wire.tab, &mut told), [ripe(Went::Unsent)]);
+            let screen = terminal.read_with(told.cx, |terminal, _| terminal.screen_text());
+            assert!(!screen.contains("ripe"), "{screen}");
+            rests(told.cx, "Oil");
         }
-        let ripe = |went| ("Plums".to_owned(), "ripe".to_owned(), went, false);
-        assert_eq!(commented(&wire.tab, &mut told), [ripe(Went::Unsent)]);
-        terminal.read_with(told.cx, |terminal, _| {
-            assert_eq!(terminal.unsent().unwrap().text.trim(), "Oil");
-            assert!(!terminal.screen_text().contains("ripe"));
-        });
         told.until(|cx| {
             let text = terminal.read_with(cx, |terminal, _| terminal.screen_text());
             let is_typed = text.contains("ripe");
