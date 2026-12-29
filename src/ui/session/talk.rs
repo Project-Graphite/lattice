@@ -909,7 +909,7 @@ impl SessionTab {
             return live;
         }
         if self.is_working {
-            return Standing::new(Doing::Working, self.began(cx).unwrap_or_default());
+            return direct.now.at_work(self.began(cx).unwrap_or_default());
         }
         let lost = direct.failed.as_ref();
         let lost = lost.filter(|_| direct.link.is_none() && !self.is_running(cx));

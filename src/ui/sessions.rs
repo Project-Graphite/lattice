@@ -722,6 +722,10 @@ impl SessionsPanel {
         let hub = self.hub.read(cx);
         let fill = hub.fill(&id);
         let (look, words) = told.unzip();
+        let detail = match words {
+            Some(_) if !detail.is_empty() => format!("· {detail}"),
+            _ => detail,
+        };
         let mark = match look {
             None | Some((Mark::None | Mark::Stopped | Mark::Done, _))
                 if hub.state.unread.contains(&id) =>

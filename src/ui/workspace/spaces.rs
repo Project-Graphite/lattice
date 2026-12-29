@@ -1159,8 +1159,8 @@ pub(super) mod tests {
 
         pub fn remove(self) {
             let started = Instant::now();
-            while std::fs::remove_dir_all(&self.folder).is_err() {
-                assert!(started.elapsed() < Duration::from_secs(10));
+            while let Err(error) = std::fs::remove_dir_all(&self.folder) {
+                assert!(started.elapsed() < Duration::from_secs(10), "{error}");
                 std::thread::sleep(Duration::from_millis(50));
             }
         }

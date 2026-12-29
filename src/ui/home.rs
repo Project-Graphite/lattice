@@ -559,9 +559,6 @@ impl Focusable for Home {
 
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::env::var_os("RIG_STATES").is_some() {
-            return standing::rig_gallery(cx).into_any_element();
-        }
         let ink = ink(cx);
         let (idle, sessions) = self
             .live_here(cx)
@@ -726,6 +723,5 @@ impl Render for Home {
                             }),
                     )),
             )
-            .into_any_element()
     }
 }

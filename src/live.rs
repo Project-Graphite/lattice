@@ -383,10 +383,13 @@ fn standing(session: &Session, activity: Activity) -> Standing {
         _ => activity.into(),
     };
     Standing {
-        since_ms: match activity {
-            Activity::Stalled => session.last_event_ms,
-            Activity::Waiting => session.turn_ended_ms.unwrap_or(session.last_event_ms),
-            _ => session.turn_started_ms.unwrap_or(session.last_event_ms),
+        since_ms: match (&doing, activity) {
+            (_, Activity::Stalled) => session.last_event_ms,
+            (Doing::Working, _) => session.turn_started_ms.unwrap_or(session.last_event_ms),
+            (Doing::Finished | Doing::Stopped | Doing::Failed(_), _) | (_, Activity::Waiting) => {
+                session.turn_ended_ms.unwrap_or(session.last_event_ms)
+            }
+            _ => 0,
         },
         took_ms: session
             .turn_ended_ms
@@ -827,8 +830,11 @@ mod tests {
         let live = live_session(&session, None);
         assert_eq!(live.activity, Activity::Working);
         assert_eq!(live.standing().line(1_000).text(), "Waiting for 2 agents");
+        session.turn_started_ms = Some(1_000);
+        let first_seen = live_session(&session, None).standing();
+        assert_eq!(first_seen.line(69_000).text(), "Waiting for 2 agents");
 
-        (session.turn_started_ms, session.turn_ended_ms) = (Some(1_000), Some(9_000));
+        session.turn_ended_ms = Some(9_000);
         session.last_event_ms = 9_000;
         session.step_current = None;
         session.overlays.background_tasks = 2;

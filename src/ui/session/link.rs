@@ -1093,24 +1093,24 @@ impl SessionTab {
         let known = known.filter(|(known, _)| *known == moment);
         let since_ms = known.map_or_else(now_ms, |(_, known)| known.since_ms);
         let now = &self.direct.now;
+        let doing_now = match activity {
+            Activity::NeedsYou => match link.asks.first().or(link.in_terminal.first()) {
+                Some(asked) => wants(asked),
+                None if plan.is_some() => Doing::Plan,
+                None => Doing::InTerminal,
+            },
+            Activity::Waiting => awaited.unwrap_or(Doing::Waiting),
+            Activity::Failed => now.trouble().cloned().unwrap_or(Doing::Failed(None)),
+            Activity::Idle if over.is_some() => Doing::Stopped,
+            activity => activity.into(),
+        };
+        let standing = match self.direct.began {
+            Some(began) if activity == Activity::Working => now.at_work(began),
+            _ => Standing::new(doing_now, since_ms),
+        };
         let standing = Standing {
-            doing: match activity {
-                Activity::NeedsYou => match link.asks.first().or(link.in_terminal.first()) {
-                    Some(asked) => wants(asked),
-                    None if plan.is_some() => Doing::Plan,
-                    None => Doing::InTerminal,
-                },
-                Activity::Working => now.in_front(),
-                Activity::Waiting => awaited.unwrap_or(Doing::Waiting),
-                Activity::Failed => now.trouble().cloned().unwrap_or(Doing::Failed(None)),
-                Activity::Idle if over.is_some() => Doing::Stopped,
-                activity => activity.into(),
-            },
-            since_ms: match self.direct.began {
-                Some(began) if activity == Activity::Working => began,
-                _ => since_ms,
-            },
             took_ms: over.map(|over| over.took_ms),
+            ..standing
         };
         let linked = Linked {
             tasks: self.conversation.tasks(),
@@ -2616,7 +2616,7 @@ pub(super) mod tests {
     fn a_turn_that_left_work_waits_for_it_and_finishes_when_it_does_not_go_on(
         cx: &mut TestAppContext,
     ) {
-        let mut told = Told::new("waits", cx);
+        let mut told = Told::new("work-left", cx);
         let wire = Wire::new(&mut told, None);
         let hub = told.hub.clone();
         let shown = |told: &mut Told| {
@@ -2672,6 +2672,35 @@ pub(super) mod tests {
         let stopped = (Activity::Idle, "Stopped by you".to_owned());
         assert_eq!(shown(&mut told), stopped);
         drop((wire, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn the_time_counts_from_what_it_does_now_and_not_from_the_turn(cx: &mut TestAppContext) {
+        let mut told = Told::new("own-time", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.tab.update(told.cx, |tab, _| tab.id = None);
+        wire.say(&mut told, [Event::Ready, Event::Began]);
+        let began = now_ms() - 60_000;
+        wire.tab
+            .update(told.cx, |tab, _| tab.direct.began = Some(began));
+        let writes = Event::Text {
+            at: "a".to_owned(),
+            piece: "The gate opens again.".to_owned(),
+        };
+        wire.say(&mut told, [writes]);
+        wire.tab.read_with(told.cx, |tab, cx| {
+            let standing = tab.standing(cx);
+            assert_eq!(standing.doing, Doing::Writing);
+            assert!(standing.since_ms >= began + 60_000);
+        });
+        wire.say(&mut told, [Event::Session("gate".to_owned())]);
+        told.hub.read_with(told.cx, |hub, _| {
+            let standing = &hub.links["gate"].standing;
+            assert_eq!(standing.doing, Doing::Writing);
+            assert!(standing.since_ms >= began + 60_000);
+        });
+        drop(wire);
         told.end();
     }
 

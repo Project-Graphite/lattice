@@ -1,7 +1,8 @@
 use super::{Awaited, Event, Wait};
 use crate::agents::steps::{Ending, Step};
 use crate::live::Activity;
-use crate::standing::Doing;
+use crate::standing::{Doing, Standing};
+use crate::ui::now_ms;
 
 #[derive(Default)]
 pub struct Now {
@@ -11,10 +12,19 @@ pub struct Now {
     tells: Option<Doing>,
     waits: Vec<Wait>,
     is_told: bool,
+    since_ms: u64,
 }
 
 impl Now {
     pub fn hear(&mut self, event: &Event) {
+        let before = self.in_front();
+        self.learn(event);
+        if before != self.in_front() {
+            self.since_ms = now_ms();
+        }
+    }
+
+    fn learn(&mut self, event: &Event) {
         match event {
             Event::Began => *self = Self::default(),
             Event::Text { .. } => self.goes_on(Doing::Writing),
@@ -85,6 +95,15 @@ impl Now {
             known.map(|(_, name)| name.clone()).unwrap_or_default()
         };
         Doing::ForAgents(self.steps.iter().map(name).collect())
+    }
+
+    pub fn at_work(&self, began: u64) -> Standing {
+        let doing = self.in_front();
+        let since_ms = match doing {
+            Doing::Working => began,
+            _ => self.since_ms,
+        };
+        Standing::new(doing, since_ms)
     }
 
     pub fn awaited(&self) -> Option<Doing> {
