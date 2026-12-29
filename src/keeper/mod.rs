@@ -13,6 +13,8 @@ mod wire;
 pub use client::{Keeper, Line, News, pids};
 pub use proof::{Held, Program};
 pub use start::{HELPER, KEEPER};
+#[cfg(test)]
+pub use wire::MOST_NOTED;
 pub use wire::{Listed, Look, Size, Start};
 
 use crate::{TITLE, system};

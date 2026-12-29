@@ -21,7 +21,7 @@ use crate::agents::background::{self as jobs, Job};
 use crate::agents::conversation::Conversation;
 use crate::agents::options::Picks;
 use crate::agents::transcript::{self, Transcript};
-use crate::agents::{Agent, Origin, SessionRecord, launch};
+use crate::agents::{Agent, Origin, SessionRecord, antigravity, launch};
 use crate::files;
 use crate::live::{Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
@@ -1355,8 +1355,11 @@ impl SessionTab {
         let saved = hub.index.sessions.iter();
         let saved = saved.map(|saved| (&saved.id, Some(saved.agent), &saved.cwd));
         let began_since = |id: &str| {
-            let started = hub.session(id).map(|saved| saved.tally.started_ms);
-            started.is_some_and(|started| started >= Some(self.noted.since_ms))
+            let began = hub.session(id).and_then(|saved| match saved.agent {
+                Agent::Antigravity => antigravity::began_ms(&saved.transcript),
+                _ => saved.tally.started_ms,
+            });
+            began.is_some_and(|began| began >= self.noted.since_ms)
         };
         let is_new = |id: &String| match self.known.is_empty() && self.noted.since_ms > 0 {
             true => began_since(id),
@@ -1366,8 +1369,8 @@ impl SessionTab {
             *agent == self.agent
                 && cwd.is_some()
                 && **cwd == self.cwd
-                && is_new(id)
                 && !hub.claimed.contains(*id)
+                && is_new(id)
         });
         if let Some(id) = found.map(|(id, ..)| id.clone()) {
             self.hub.update(cx, |hub, _| hub.claimed.insert(id.clone()));

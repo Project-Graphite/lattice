@@ -2332,7 +2332,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> u64 {
         let id = match &view {
-            View::Session(view) => view.update(cx, |view, _| view.take_number(fresh)),
+            View::Session(view) => view.update(cx, |view, _| {
+                let is_taken = |number| self.tabs.iter().any(|tab| tab.id == number);
+                view.take_number(is_taken, fresh)
+            }),
             _ => fresh(),
         };
         self.tabs.push(Tab {

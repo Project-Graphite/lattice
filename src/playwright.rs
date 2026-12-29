@@ -42,7 +42,7 @@ pub struct Page {
 
 #[derive(Clone)]
 pub struct Door {
-    port: u16,
+    pub port: u16,
     keys: Arc<Mutex<HashMap<String, usize>>>,
     pub wishes: Mailbox<Wish>,
 }

@@ -195,9 +195,14 @@ impl SessionTab {
         self.noted.opener.clone_from(&session.read(cx).id);
     }
 
-    pub fn take_number(&mut self, fresh: impl FnOnce() -> u64) -> u64 {
+    pub fn take_number(
+        &mut self,
+        is_taken: impl Fn(u64) -> bool,
+        fresh: impl FnOnce() -> u64,
+    ) -> u64 {
         let is_first = !std::mem::replace(&mut self.has_number, true);
-        let number = self.noted.number.filter(|_| is_first);
+        let number = self.noted.number;
+        let number = number.filter(|number| is_first && !is_taken(*number));
         let number = number.unwrap_or_else(fresh);
         self.noted.number = Some(number);
         number
@@ -357,11 +362,14 @@ impl SessionTab {
             Some(script) => Some(SavedTab::Script {
                 script: Box::new(script.without_values()),
                 kept: kept?,
+                number: self.noted.number,
             }),
             None if self.program.is_some() => None,
             None if self.agent.is_some() => Some(SavedTab::Agent { kept: kept? }),
             None => Some(SavedTab::Shell {
                 cwd: self.folder(cx),
+                number: self.noted.number.filter(|_| kept.is_some()),
+                opener: self.noted.opener.clone().filter(|_| kept.is_some()),
                 kept,
             }),
         }
@@ -512,6 +520,7 @@ impl SessionTab {
 mod tests {
     use super::super::tests::Told;
     use super::*;
+    use crate::agents::{SessionRecord, Tally, antigravity};
     use crate::keeper::tests::Home;
     use crate::scripts::Script;
     use crate::settings::State;
@@ -659,6 +668,59 @@ mod tests {
         let written = std::fs::read_to_string(&state).unwrap();
         let written = serde_json::from_str::<State>(&written).unwrap();
         assert_eq!(written.drafts["gate"], "Half a");
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn an_antigravity_session_that_returned_unnamed_finds_its_conversation(
+        cx: &mut TestAppContext,
+    ) {
+        let told = Told::new("unnamed-antigravity", cx);
+        let gemini = told
+            .hub
+            .read_with(told.cx, |hub, _| hub.paths.home.join(".gemini"));
+        let conversations = gemini.join("antigravity-cli").join("conversations");
+        std::fs::create_dir_all(&conversations).unwrap();
+        let begins = |id: &str| {
+            let place = conversations.join(id).with_extension("db");
+            std::fs::write(place, "").unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        begins("older");
+        let since_ms = crate::ui::now_ms();
+        begins("own");
+        let folder = gemini.join("one");
+        told.hub.clone().update(told.cx, |hub, _| {
+            let known = hub.index.sessions[0].clone();
+            hub.index.sessions = ["older", "own"]
+                .map(|id| SessionRecord {
+                    id: id.to_owned(),
+                    agent: Agent::Antigravity,
+                    cwd: Some(folder.clone()),
+                    transcript: antigravity::transcript(&gemini, "antigravity-cli", id),
+                    tally: Tally::default(),
+                    ..known.clone()
+                })
+                .into();
+        });
+        let back = Back {
+            tab: TabNote {
+                agent: Some(Agent::Antigravity),
+                folder: Some(folder),
+                since_ms,
+                ..TabNote::default()
+            },
+            ..Back::default()
+        };
+        let hub = told.hub.clone();
+        let tab = told
+            .cx
+            .update(|window, cx| cx.new(|cx| SessionTab::back(hub, back, window, cx)));
+        tab.update(told.cx, |tab, cx| {
+            tab.adopt(cx);
+            assert_eq!(tab.id.as_deref(), Some("own"));
+        });
+        drop(tab);
         told.end();
     }
 }
