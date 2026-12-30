@@ -3823,8 +3823,8 @@ dependencies = [
 
 [[package]]
 name = "graphite-notifications"
-version = "0.4.0"
-source = "git+https://github.com/Project-Graphite/modules?tag=notifications%2Fv0.4.0#e21ab443e0b578452ccee295647780b5b08a727b"
+version = "0.5.0"
+source = "git+https://github.com/Project-Graphite/modules?tag=notifications%2Fv0.5.0#6bedf11d8e0714723c77bcdc44097654ae7b6177"
 dependencies = [
  "serde",
  "serde_json",
@@ -4787,7 +4787,7 @@ dependencies = [
 
 [[package]]
 name = "lattice"
-version = "1.12.0"
+version = "1.13.0"
 dependencies = [
  "alacritty_terminal",
  "beacon-cli",
