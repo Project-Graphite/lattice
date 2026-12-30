@@ -1,4 +1,5 @@
 use super::SessionTab;
+use super::board::{Pair, nudged};
 use super::entries::image_of;
 use crate::agents::steps::Picture;
 use crate::agents::transcript::Entry;
@@ -25,6 +26,8 @@ use std::sync::Arc;
 
 const SMALL: Pixels = px(88.);
 const SLOT: Pixels = px(96.);
+const HEAD: Pixels = px(37.);
+const MARGIN: Pixels = px(16.);
 
 pub struct Gallery {
     hub: Entity<Hub>,
@@ -33,6 +36,7 @@ pub struct Gallery {
     images: HashMap<usize, Arc<Image>>,
     at: usize,
     large: Entity<media::Picture>,
+    compared: Option<(Pair, f32)>,
     pub(super) focus: FocusHandle,
     scroll: VirtualListScrollHandle,
     _closing: Subscription,
@@ -93,6 +97,9 @@ impl SessionTab {
                         image.remove_asset(cx);
                     }
                 }
+                if let Some((pair, _)) = &mut this.compared {
+                    pair.let_go(cx);
+                }
             }),
             hub,
             folder,
@@ -100,6 +107,7 @@ impl SessionTab {
             images: HashMap::from([(at, image.clone())]),
             at,
             large: cx.new(|_| media::Picture::of(image)),
+            compared: None,
             focus: cx.focus_handle(),
             scroll,
         });
@@ -111,6 +119,19 @@ impl SessionTab {
         window.focus(&gallery.read(cx).focus.clone(), cx);
         self.gallery = Some((gallery, closing));
         cx.notify();
+    }
+
+    pub(super) fn open_compared(
+        &mut self,
+        pair: Pair,
+        line: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_large(Vec::new(), 0, Arc::new(Image::empty()), window, cx);
+        if let Some((gallery, _)) = &self.gallery {
+            gallery.update(cx, |gallery, _| gallery.compared = Some((pair, line)));
+        }
     }
 }
 
@@ -134,8 +155,47 @@ impl Gallery {
         self.show(at as usize, cx);
     }
 
+    fn draw_line(&mut self, to: f32, cx: &mut Context<Self>) {
+        if let Some((_, line)) = &mut self.compared {
+            *line = to;
+        }
+        cx.notify();
+    }
+
+    fn compared(
+        &self,
+        pair: &Pair,
+        line: f32,
+        room: Size<Pixels>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let frame = pair.frame();
+        let scale = (room.width / frame.width).min(room.height / frame.height);
+        let frame = frame.map(|side| side * scale.min(1.));
+        let gallery = cx.weak_entity();
+        let shown = pair
+            .clone()
+            .view("compared-large", line, cx, move |line, _, cx| {
+                gallery.update(cx, |this, cx| this.draw_line(line, cx)).ok();
+            });
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().w(frame.width).h(frame.height).child(shown))
+            .into_any_element()
+    }
+
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let line = self.compared.as_ref().map(|(_, line)| *line);
         match event.keystroke.key.as_str() {
+            key @ ("left" | "right") if let Some(line) = line => {
+                self.draw_line(nudged(line, key == "right"), cx);
+            }
+            "home" if line.is_some() => self.draw_line(0., cx),
+            "end" if line.is_some() => self.draw_line(1., cx),
+            "up" | "down" if line.is_some() => {}
             "left" | "up" => self.step(-1, cx),
             "right" | "down" => self.step(1, cx),
             "escape" => cx.emit(DismissEvent),
@@ -230,6 +290,16 @@ impl Render for Gallery {
         let is_tall = self.hub.read(cx).is_tall(window);
         let count = self.pictures.len();
         let whole = window.viewport_size();
+        let room = whole - size(MARGIN * 2., HEAD + MARGIN * 2.);
+        let compared = self.compared.as_ref();
+        let shown = match compared {
+            Some((pair, line)) => self.compared(pair, *line, room, cx),
+            None => self.large.clone().into_any_element(),
+        };
+        let told = match compared {
+            Some(_) => Some("Before and after".to_owned()),
+            None => (count > 1).then(|| format!("{} of {count}", self.at + 1)),
+        };
         let content = v_flex()
             .id("gallery")
             .track_focus(&self.focus)
@@ -241,7 +311,7 @@ impl Render for Gallery {
             .child(
                 h_flex()
                     .relative()
-                    .h(px(37.))
+                    .h(HEAD)
                     .flex_shrink_0()
                     .pl_4()
                     .pr(px(WINDOW_BUTTONS + 8.))
@@ -258,19 +328,15 @@ impl Render for Gallery {
                             .w_full()
                             .child(window_controls()),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .children((count > 1).then(|| format!("{} of {count}", self.at + 1))),
-                    )
+                    .child(div().flex_1().children(told))
                     .child(
                         h_flex()
                             .occlude()
                             .gap_2()
-                            .child(
+                            .children(compared.is_none().then(|| {
                                 tool("save-picture", IconName::Save, "Save picture")
-                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                            )
+                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+                            }))
                             .child(
                                 tool("close-picture", IconName::Close, "Close it. Esc")
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
@@ -283,7 +349,7 @@ impl Render for Gallery {
                     .when(is_tall, Styled::flex_col)
                     .flex_1()
                     .min_h_0()
-                    .child(div().flex_1().min_w_0().min_h_0().child(self.large.clone()))
+                    .child(div().flex_1().min_w_0().min_h_0().child(shown))
                     .when(count > 1, |this| this.child(self.others(is_tall, cx))),
             );
         deferred(

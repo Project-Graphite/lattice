@@ -311,7 +311,7 @@
             "read",
             "remove"
           ],
-          "description": "show puts this board in place of the last one, change alters only what is in changes, read returns what stands on it, with answers and the questions still waiting, remove takes it away"
+          "description": "show puts this board in place of the last one, which the person can still look back at, change alters only what is in changes, read returns what stands on it, with answers and the questions still waiting, remove takes it away"
         },
         "title": {
           "type": "string",
@@ -554,11 +554,15 @@
               },
               "picture": {
                 "type": "object",
-                "description": "A picture file from this PC. Six on a board at most.",
+                "description": "A picture file from this PC. Six files on a board at most.",
                 "properties": {
                   "file": {
                     "type": "string",
                     "description": "Path of a png, jpg, gif, webp, bmp, ico or svg up to 16 MB in this session's folders, or in Claude Code's scratchpad"
+                  },
+                  "before": {
+                    "type": "string",
+                    "description": "Path of an older picture of the same thing. The person then drags a line between the two."
                   },
                   "text": {
                     "type": "string",

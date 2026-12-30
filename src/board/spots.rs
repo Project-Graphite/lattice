@@ -6,6 +6,7 @@ use serde_json::json;
 
 const LONG: usize = 90;
 const LABEL: usize = 40;
+const COMPARED: &str = "Before and after";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -122,7 +123,7 @@ impl Spot {
 
     pub fn takes_comments(&self) -> Self {
         match self.kind {
-            Kind::Question | Kind::Progress => self.section(),
+            Kind::Question | Kind::Progress | Kind::Picture => self.section(),
             _ => self.clone(),
         }
     }
@@ -262,6 +263,7 @@ impl<'a> Section<'a> {
                 choices.map(|choice| choice.text.as_str()).collect()
             }
             Holds::Progress(_) | Holds::Column(_) | Holds::Timeline(_) => self.lines(),
+            Holds::Picture(picture) => picture.before.iter().map(|_| COMPARED).collect(),
             _ => Vec::new(),
         }
     }
@@ -296,7 +298,7 @@ impl<'a> Section<'a> {
         }
     }
 
-    fn lines(&self) -> Vec<&'a str> {
+    pub(super) fn lines(&self) -> Vec<&'a str> {
         let trimmed = |text: &'a str| {
             let lines = text.lines().map(str::trim);
             lines.filter(|line| !line.is_empty()).collect()

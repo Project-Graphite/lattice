@@ -38,7 +38,10 @@ pub(super) fn section(section: &Section, answer: Option<&Comment>) -> String {
         Holds::Diagram(source) => return format!("```mermaid\n{}\n```", source.trim()),
         Holds::Picture(picture) => {
             let text = picture.text.as_deref().unwrap_or("Picture");
-            return format!("![{text}](<{}>)", picture.file);
+            let before = picture.before.as_ref();
+            let before = before.map(|before| format!("![Before](<{before}>)\n"));
+            let before = before.unwrap_or_default();
+            return format!("{before}![{text}](<{}>)", picture.file);
         }
         Holds::Question(question) => {
             let choices = question.choices.iter().map(|choice| {

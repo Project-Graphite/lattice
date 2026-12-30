@@ -320,6 +320,7 @@ impl SessionTab {
         self.is_working = false;
         let is_new = copy.is_none();
         self.id = copy;
+        self.fetch_board(cx);
         if is_new {
             self.start_new(cx);
             self.launch(window, cx);
@@ -999,6 +1000,33 @@ pub(super) mod tests {
         bring(&mut told, 0);
         shows(&mut told, "copy", &[&["b.txt", "c.txt", "d.txt"]]);
         assert_eq!(yard.files()[0].as_deref(), Some("top\noiled\nmine\n"));
+        drop(tab);
+        yard.end(told);
+    }
+
+    #[gpui_kit::test]
+    fn a_copy_leaves_the_earlier_boards_with_the_session_that_drew_them(cx: &mut TestAppContext) {
+        let mut told = Told::new("copied-boards", cx);
+        let yard = Yard::new("yard-of-copied-boards", &mut told);
+        yard.saves("fence", yard.lines.len(), &mut told);
+        yard.saves("copy", 4, &mut told);
+        let data = told.hub.read_with(told.cx, |hub, _| hub.paths.data.clone());
+        for title in ["Posts", "Boards"] {
+            let text = format!("{title} are left");
+            let said = json!({"action": "show", "title": title, "parts": [{"text": text}]});
+            crate::board::answer(&said, &data, "fence", 1).unwrap();
+        }
+        crate::board::answer(&json!({"action": "remove"}), &data, "fence", 2).unwrap();
+        let tab = yard.opens(&mut told);
+        let asked = yard.asked("Now paint it", &tab, &mut told);
+        tab.update(told.cx, |tab, cx| tab.turn_board(cx));
+        let looks = |tab: &SessionTab, _: &App| (tab.past.is_some(), tab.earlier.len());
+        assert_eq!(tab.read_with(told.cx, looks), (true, 2));
+        tab.update(told.cx, |tab, cx| {
+            tab.go_with(copied(Ok("copy")), asked, false, cx);
+        });
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.id.as_deref() == Some("copy")));
+        assert_eq!(tab.read_with(told.cx, looks), (false, 0));
         drop(tab);
         yard.end(told);
     }

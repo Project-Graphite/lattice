@@ -96,6 +96,8 @@ On a session's board, after `Ctrl+Shift+D`:
 | `Left`, `Right` | Fold or open a part. On a card, `Left` goes to its heading |
 | `Enter`, `Space` | Fold or open a part or a long note, or answer with the selected choice. `Enter` on a card that names a file opens the file |
 | `Ctrl+Enter` | Send the answers you chose |
+| `[`, `]` | Earlier or newer version of the board. `Esc` goes back to now |
+| `Left`, `Right`, `Enter` | On two pictures compared: move the line, open them large |
 | `Shift+Alt+K` | Comment on it (`Enter` sends, `Shift+Enter` starts a new line, `Esc` leaves) |
 | `Shift+F10` or the menu key | Open the menu |
 | `Esc` | Go back to the session |

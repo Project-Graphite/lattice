@@ -128,6 +128,7 @@ impl BoardView {
         let (label, color, line) = match given {
             Some(_) if kept.is_some() => ("Not sent yet", ink.muted, ink.outline),
             Some(_) => ("Your answer", ink.muted, ink.outline),
+            None if self.is_earlier => ("No answer yet", ink.muted, ink.outline),
             None => ("Waiting for your answer", ink.mark, ink.mark.opacity(0.6)),
         };
         let choices = section.choices().into_iter().zip(&question.choices);
@@ -171,7 +172,7 @@ impl BoardView {
     ) -> Stateful<Div> {
         let ink = ink(cx);
         let is_chosen = given.is_some_and(|given| given.comment.words == choice.text);
-        let is_over = given.is_some_and(|given| !given.can_change());
+        let is_over = self.is_earlier || given.is_some_and(|given| !given.can_change());
         let recommended = choice.recommended.then_some("Recommended");
         let told = [
             Some(choice.text.as_str()),

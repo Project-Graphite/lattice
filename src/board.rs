@@ -6,9 +6,11 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+mod earlier;
 pub mod pictures;
 mod spots;
 
+pub use earlier::Earlier;
 pub use spots::{Comment, Fold, Holds, Kind, Moves, OnBoard, Section, Spot, Went, mark};
 
 const LONGEST: usize = 64 << 10;
@@ -18,7 +20,7 @@ const LINE: usize = 200;
 const PICTURES: usize = 6;
 const PATH: usize = 1024;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Standing {
     Done,
@@ -172,6 +174,8 @@ impl Question {
 pub struct Picture {
     pub file: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
 
@@ -261,9 +265,8 @@ impl Board {
         if asked.collect::<HashSet<_>>().len() < self.questions().count() {
             return Err("Two questions on the board say the same".to_owned());
         }
-        let shown = self.pictures().count();
-        let files = self.pictures().map(|picture| &picture.file);
-        if shown > PICTURES || files.collect::<HashSet<_>>().len() < shown {
+        let shown = self.files().count();
+        if shown > PICTURES || self.files().collect::<HashSet<_>>().len() < shown {
             return Err(format!(
                 "A board holds up to {PICTURES} pictures, each of them once"
             ));
@@ -508,6 +511,11 @@ impl Board {
     pub fn pictures(&self) -> impl Iterator<Item = &Picture> {
         self.parts.iter().filter_map(|part| part.picture.as_ref())
     }
+
+    pub fn files(&self) -> impl Iterator<Item = &String> {
+        self.pictures()
+            .flat_map(|picture| picture.before.iter().chain([&picture.file]))
+    }
 }
 
 impl Card {
@@ -646,16 +654,22 @@ impl Kept {
     }
 }
 
-pub fn forget(data: &Path, session: &str) -> io::Result<()> {
-    match fs::remove_file(place(data, session)) {
+fn delete(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
         Err(problem) if problem.kind() == io::ErrorKind::NotFound => Ok(()),
         removed => removed,
     }
 }
 
+pub fn forget(data: &Path, session: &str) -> io::Result<()> {
+    delete(&place(data, session))?;
+    delete(&earlier::place(data, session))
+}
+
 pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<String, String> {
     let kept = Kept::of(data, session);
     let none = || "No board stands beside this conversation".to_owned();
+    let unkept = |problem| format!("Lattice could not keep the board: {problem}");
     Ok(match said["action"].as_str() {
         Some("change") if kept.is_none() => none(),
         Some(what @ ("show" | "change")) => {
@@ -672,6 +686,9 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
                 }
                 None => Board::of(said)?,
             };
+            if let Some(kept) = kept.as_ref().filter(|kept| kept.board != board) {
+                Earlier::note(data, session, kept, Some(&board)).map_err(unkept)?;
+            }
             let is_closed = kept.as_ref().is_some_and(|kept| kept.is_closed);
             let carried = kept.as_ref().map(|kept| kept.carried(&board));
             let (folds, opened, comments) = carried.unwrap_or_default();
@@ -691,7 +708,7 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
                 ..next
             }
             .keep(data, session)
-            .map_err(|problem| format!("Lattice could not keep the board: {problem}"))?;
+            .map_err(unkept)?;
             if is_closed {
                 "The board is up to date. The person has closed it and sees only that it has news"
                     .to_owned()
@@ -703,9 +720,12 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
             Some(kept) => kept.read(),
             None => none(),
         },
-        Some("remove") if kept.is_none() => none(),
         Some("remove") => {
-            forget(data, session)
+            let Some(kept) = kept else {
+                return Ok(none());
+            };
+            Earlier::note(data, session, &kept, None)
+                .and_then(|()| delete(&place(data, session)))
                 .map_err(|problem| format!("Lattice could not remove the board: {problem}"))?;
             "The board is gone".to_owned()
         }
@@ -1042,6 +1062,35 @@ mod tests {
         let mut board = board.altered(&settled).unwrap();
         assert!(!board.follow(runs));
         assert_eq!(states(&board)[0], Some(Standing::Done));
+    }
+
+    #[test]
+    fn two_pictures_are_compared_and_count_as_two() {
+        let data = folder("board-compared");
+        let with = |pictures: Value| {
+            let parts = pictures.as_array().unwrap().iter();
+            let parts = parts.map(|picture| json!({"picture": picture}));
+            let parts = parts.collect::<Vec<_>>();
+            let said = json!({"action": "show", "title": "Harvest", "parts": parts});
+            answer(&said, &data, "gate", 7)
+        };
+        let pair =
+            |at: usize| json!({"file": format!("{at}.png"), "before": format!("{at}-old.png")});
+        with(json!([pair(1), pair(2), pair(3)])).unwrap();
+        for wrong in [
+            json!([pair(1), pair(2), pair(3), {"file": "4.png"}]),
+            json!([{"file": "1.png", "before": "1.png"}]),
+            json!([pair(1), {"file": "1-old.png"}]),
+        ] {
+            assert!(with(wrong).unwrap_err().contains("up to 6 pictures"));
+        }
+        let changes = json!([{"picture": {"file": "1.png"}}, {"card": "2.png", "remove": true}]);
+        let said = json!({"action": "change", "changes": changes});
+        answer(&said, &data, "gate", 8).unwrap();
+        let board = Kept::of(&data, "gate").unwrap().board;
+        let files = board.files().collect::<Vec<_>>();
+        assert_eq!(files, ["1.png", "3-old.png", "3.png"]);
+        fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

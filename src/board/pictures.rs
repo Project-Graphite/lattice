@@ -165,6 +165,13 @@ pub fn find(file: &str, reach: &Reach) -> Result<Found, &'static str> {
 }
 
 impl Found {
+    pub fn changed_after(&self, ms: u64) -> bool {
+        let since = self
+            .changed
+            .map(|at| at.duration_since(SystemTime::UNIX_EPOCH));
+        since.is_some_and(|since| since.is_ok_and(|since| since.as_millis() > ms.into()))
+    }
+
     pub fn read(&self) -> Result<Vec<u8>, &'static str> {
         let mut bytes = Vec::new();
         File::open(&self.path)
@@ -323,7 +330,6 @@ fn in_a_webp(bytes: &[u8]) -> Option<(u64, u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
@@ -339,6 +345,18 @@ mod tests {
 
     fn told(file: &str, reach: &Reach) -> Result<usize, &'static str> {
         find(file, reach)?.read().map(|bytes| bytes.len())
+    }
+
+    #[test]
+    fn a_picture_tells_whether_it_changed_after_a_moment() {
+        let root = folder("board-changed-after");
+        fs::write(root.join("plum.png"), png(4, 3)).unwrap();
+        let picture = File::options().append(true).open(root.join("plum.png"));
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(9);
+        picture.unwrap().set_modified(at).unwrap();
+        let found = find("plum.png", &Reach::of(Some(&root), &[], false)).unwrap();
+        assert!(found.changed_after(8_999) && !found.changed_after(9_000));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
