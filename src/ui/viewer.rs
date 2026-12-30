@@ -35,7 +35,7 @@ use crate::local_history::{self, Why};
 use crate::mailbox::locked;
 use crate::office::{Office, ending, is_office};
 use crate::settings::{Autosave, EditorSettings};
-use crate::system::REVEAL;
+use crate::system::{REVEAL, folded};
 use crate::theme::ink;
 use crate::ui::floating::DropdownMenu;
 use crate::wsl;
@@ -228,6 +228,7 @@ impl FileTab {
                     this.save_before(until, cx);
                 }
                 HubEvent::Reviewed(_) => this.look_for_changes(cx),
+                HubEvent::NotesKept => cx.notify(),
                 _ => {}
             }),
             cx.observe(&hub, |this, _, cx| this.notice_sessions(cx)),
@@ -298,6 +299,21 @@ impl FileTab {
         &self.hub.read(cx).settings.editor
     }
 
+    fn is_saved_by_hand(&self, cx: &App) -> bool {
+        let hub = self.hub.read(cx);
+        let plain = |path: &Path| PathBuf::from(folded(&path.to_string_lossy()));
+        let path = plain(&self.path);
+        path == plain(&hub.paths.settings) || path.starts_with(plain(&hub.mods_folder()))
+    }
+
+    fn autosave_here(&self, cx: &App) -> Autosave {
+        if self.is_saved_by_hand(cx) {
+            Autosave::Off
+        } else {
+            self.settings(cx).autosave
+        }
+    }
+
     fn code(&self) -> Option<&Code> {
         match &self.body {
             Body::Text(code) => Some(code),
@@ -356,6 +372,8 @@ impl FileTab {
         self.has_kept(self.drafts.put_now(None), cx);
         let reads_the_same = self.unsaved || ending(&path) == ending(&self.path);
         self.drafts = Drafts::new(&self.hub.read(cx).paths.data, &path);
+        self.hub
+            .update(cx, |hub, cx| hub.follow_moved_file(&self.path, &path, cx));
         self.path = path;
         if reads_the_same {
             if let Some(help) = self.help() {
@@ -491,6 +509,10 @@ impl FileTab {
                 this.focus(window, cx);
             }
             this.watch(window, cx);
+            if this.unsaved && this.conflict.is_none() {
+                this.wait_for_pause(cx);
+            }
+            this.find_remarks(cx);
             this.put_back_waiting(window, cx);
             cx.emit(FileEvent::Changed);
             cx.notify();
@@ -594,7 +616,7 @@ impl FileTab {
     }
 
     fn leave(&mut self, cx: &mut Context<Self>) {
-        if self.settings(cx).autosave == Autosave::OnLeave {
+        if self.autosave_here(cx) == Autosave::OnLeave {
             self.write(By::Leaving, cx);
         }
     }
@@ -813,7 +835,7 @@ impl FileTab {
                 .timer(Duration::from_millis(600))
                 .await;
             this.update(cx, |this, cx| {
-                if this.settings(cx).autosave == Autosave::AfterPause {
+                if this.autosave_here(cx) == Autosave::AfterPause {
                     this.write(By::Pause, cx);
                 }
             })
@@ -887,7 +909,7 @@ impl FileTab {
 
     pub fn loses_text(&self, cx: &App) -> bool {
         self.unsaved
-            && (self.gone || self.conflict.is_some() || self.settings(cx).autosave == Autosave::Off)
+            && (self.gone || self.conflict.is_some() || self.autosave_here(cx) == Autosave::Off)
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) -> bool {
@@ -965,7 +987,8 @@ impl FileTab {
     fn format_and_write(&mut self, by: By, cx: &mut Context<Self>) {
         match self
             .code()
-            .filter(|_| self.unsaved && self.conflict.is_none())
+            .filter(|code| self.unsaved || by == By::Hand && code.autosaved)
+            .filter(|_| self.conflict.is_none())
             .map(|code| (code.help.clone(), code.indent))
             .and_then(|(help, indent)| help.update(cx, |help, cx| help.before_save(indent, cx)))
         {
@@ -979,6 +1002,15 @@ impl FileTab {
             }
             None => self.write(by, cx),
         }
+    }
+
+    fn is_left_untidy(&self, cx: &App) -> bool {
+        self.code()
+            .filter(|code| code.autosaved)
+            .is_some_and(|code| {
+                code.outgoing(By::Hand, cx)
+                    .is_ok_and(|outgoing| code.saved != outgoing.tidied.as_str())
+            })
     }
 
     fn can_save(&self) -> bool {
@@ -1006,7 +1038,7 @@ impl FileTab {
         let wanted = if self.gone {
             by == By::Hand
         } else {
-            self.unsaved
+            self.unsaved || by == By::Hand && self.is_left_untidy(cx)
         };
         if !wanted || self.conflict.is_some() {
             return;
@@ -1019,13 +1051,22 @@ impl FileTab {
             Err(problem) => {
                 code.cannot_save = Some(problem.clone().into());
                 code.holds.clear();
+                let is_told = std::mem::replace(&mut code.told_failure, true);
                 cx.notify();
-                return self.fail(format!("Not saved: {problem}"), cx);
+                if by != By::Pause || !is_told {
+                    self.fail(format!("Not saved: {problem}"), cx);
+                }
+                return;
             }
         };
         code.writing = true;
         cx.notify();
         let is_over = code.holds.first().map(|until| until.is_over.clone());
+        let why = if by == By::Pause && is_over.is_none() {
+            Why::Autosaved
+        } else {
+            Why::Saved
+        };
         let (known, disk, path) = (code.stamp, code.disk.clone(), self.path.clone());
         let data = self.hub.read(cx).paths.data.clone();
         let bytes = std::mem::take(&mut outgoing.bytes);
@@ -1033,7 +1074,7 @@ impl FileTab {
             let is_over = is_over.as_deref();
             let written = safety::save(&disk, &path, &bytes, known, is_over, false, by == By::Hand);
             let kept = match written {
-                Ok(Some(_)) => local_history::keep_bytes(&data, &path, &bytes, Why::Saved),
+                Ok(Some(_)) => local_history::keep_bytes(&data, &path, &bytes, why),
                 _ => Ok(()),
             };
             (written, kept)
@@ -1046,6 +1087,10 @@ impl FileTab {
             };
             code.writing = false;
             code.cannot_save = written.as_ref().err().map(|error| error.to_string().into());
+            let is_told = std::mem::replace(&mut code.told_failure, written.is_err());
+            if matches!(written, Ok(Some(_))) {
+                code.autosaved = by != By::Hand;
+            }
             let holds = std::mem::take(&mut code.holds);
             let again = code.save_again.take();
             let latest = *locked(&code.disk);
@@ -1064,6 +1109,7 @@ impl FileTab {
                     this.fail(format!("Not saved: {name} changed on disk"), cx);
                 }
                 Ok(_) => {}
+                Err(_) if by == By::Pause && is_told => {}
                 Err(error) => this.fail(format!("Not saved: {error}"), cx),
             }
             this.settle(cx);

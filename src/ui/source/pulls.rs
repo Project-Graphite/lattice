@@ -6,11 +6,12 @@ use crate::git::{Repository, brief};
 use crate::theme::ink;
 use crate::ui::asker::About;
 use crate::ui::parts::{HubExt, Pressed, button, one_line, plural, quiet, spawn_then, tip};
-use crate::ui::{Open, icon, row, tool};
+use crate::ui::{Hub, Open, icon, row, tool};
+use crate::unfinished::Place;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Disableable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -329,20 +330,54 @@ impl SourcePanel {
         .into_any_element()
     }
 
-    fn new_pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
+    pub(super) fn new_pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let branch = self.repository.as_ref().and_then(branch);
+        let (Some(root), Some(branch)) = (self.root.clone(), branch) else {
             return;
         };
+        let titled = Place::PullTitle {
+            root: root.clone(),
+            branch: branch.clone(),
+        };
+        let described = Place::PullBody {
+            root: root.clone(),
+            branch,
+        };
+        let kept = |place: &Place| {
+            let kept = self.hub.read(cx).unfinished(place);
+            kept.map(|text| SharedString::from(text.to_owned()))
+        };
+        let (kept_title, kept_body) = (kept(&titled), kept(&described));
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
-        let subject = self.head_subject().unwrap_or_default();
+        let subject = SharedString::from(self.head_subject().unwrap_or_default());
         title.update(cx, |title, cx| {
-            title.set_value(subject.clone(), window, cx);
+            title.set_value(kept_title.unwrap_or(subject.clone()), window, cx);
         });
         let body = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("Description")
                 .auto_grow(4, 12)
+                .default_value(kept_body.unwrap_or_default())
         });
+        let (place, usual) = (titled.clone(), subject.clone());
+        cx.subscribe(&title, move |this, title, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = title.read(cx).value();
+                let text = if text == usual { "" } else { text.as_ref() };
+                this.hub
+                    .update(cx, |hub, cx| hub.keep_unfinished(place.clone(), text, cx));
+            }
+        })
+        .detach();
+        let place = described.clone();
+        cx.subscribe(&body, move |this, body, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = body.read(cx).value();
+                this.hub
+                    .update(cx, |hub, cx| hub.keep_unfinished(place.clone(), &text, cx));
+            }
+        })
+        .detach();
         let draft = Rc::new(Cell::new(false));
         let writer = cx.new(|_| Writer::new(self.hub.clone()));
         let this = cx.entity();
@@ -380,22 +415,38 @@ impl SourcePanel {
             let done = {
                 let (this, root) = (this.clone(), root.clone());
                 let (title, body, draft) = (title.clone(), body.clone(), draft.clone());
+                let (titled, described) = (titled.clone(), described.clone());
                 move |window: &mut Window, cx: &mut App| {
                     let title = title.read(cx).value().trim().to_owned();
                     if title.is_empty() || writing {
                         return;
                     }
                     let (body, draft) = (body.read(cx).value().to_string(), draft.get());
+                    let sent = [
+                        (titled.clone(), title.clone()),
+                        (described.clone(), body.clone()),
+                    ];
                     window.close_dialog(cx);
                     this.update(cx, |this, cx| {
-                        this.attempt(
+                        this.carry_out(
                             root.clone(),
-                            "Creating pull request",
-                            move |root| gh::create(&gh::program(), &root, &title, &body, draft),
-                            |this, (), _, cx| {
-                                this.hub.say("Pull request created", cx);
-                                this.read_pulls(true, cx);
-                            },
+                            ("Creating pull request", "Pull request created"),
+                            move |root| gh::create(&gh::program(), root, &title, &body, draft),
+                            (
+                                move |hub: &mut Hub, cx: &mut Context<Hub>| {
+                                    for (place, text) in &sent {
+                                        hub.used(place, text, cx);
+                                    }
+                                },
+                                |this: &mut Self,
+                                 is_done,
+                                 _: &mut Window,
+                                 cx: &mut Context<Self>| {
+                                    if is_done {
+                                        this.read_pulls(true, cx);
+                                    }
+                                },
+                            ),
                             window,
                             cx,
                         );

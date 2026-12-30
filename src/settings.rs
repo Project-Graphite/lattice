@@ -13,8 +13,10 @@ use crate::scripts::Script;
 use crate::shared_mods::KeptText;
 use crate::tall::WindowLayout;
 use crate::terminal::{Back, TabNote};
+use crate::unfinished::{Note, Unfinished};
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -506,8 +508,8 @@ impl Default for WorkspaceSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Autosave {
-    #[default]
     Off,
+    #[default]
     AfterPause,
     OnLeave,
 }
@@ -611,6 +613,7 @@ pub struct EditorSettings {
     pub line_numbers: bool,
     pub auto_close: bool,
     pub autosave: Autosave,
+    pub autosave_moved: bool,
     pub save_before_claude: bool,
     pub blame: bool,
     pub brackets: bool,
@@ -647,7 +650,8 @@ impl Default for EditorSettings {
             sticky_headers: true,
             line_numbers: true,
             auto_close: true,
-            autosave: Autosave::Off,
+            autosave: Autosave::AfterPause,
+            autosave_moved: false,
             save_before_claude: true,
             blame: false,
             brackets: true,
@@ -761,6 +765,15 @@ impl Settings {
             _ => ZOOMS.into_iter().rev().find(|zoom| *zoom < self.zoom),
         }
         .unwrap_or(self.zoom);
+    }
+}
+
+#[cfg(test)]
+impl Settings {
+    pub fn saved_by_hand() -> Self {
+        let mut settings = Self::default();
+        settings.editor.autosave = Autosave::Off;
+        settings
     }
 }
 
@@ -1070,6 +1083,8 @@ pub struct State {
     pub drafts: BTreeMap<String, String>,
     pub draft_pictures: BTreeMap<String, Vec<PathBuf>>,
     pub commit_messages: BTreeMap<PathBuf, String>,
+    pub unfinished: Vec<Unfinished>,
+    pub notes: Vec<Note>,
     pub names: BTreeMap<String, Named>,
     pub unread: BTreeSet<String>,
     pub copies: BTreeMap<String, Copied>,
@@ -1141,10 +1156,38 @@ pub fn begin(path: &Path, state: &Path, returned: bool) -> io::Result<Settings> 
     if is_new && state.exists() {
         settings.custom = Custom::before_mods();
     }
+    settings.editor.autosave_moved |= is_new;
     if settings.custom.set_duet_apart() || is_new {
         save(path, &settings)?;
     }
+    if let Err(error) = settle_autosave(path, &mut settings, true) {
+        eprintln!("Autosave stays as it was: {error}");
+    }
     Ok(settings)
+}
+
+pub fn settle_autosave(path: &Path, settings: &mut Settings, moves: bool) -> io::Result<()> {
+    if settings.editor.autosave_moved {
+        return Ok(());
+    }
+    let autosave = match settings.editor.autosave {
+        Autosave::Off if moves => Autosave::AfterPause,
+        chosen => chosen,
+    };
+    let read = fs::read(path)?;
+    let mut written = serde_json::from_slice::<Value>(&read)?;
+    let editor = written
+        .as_object_mut()
+        .map(|all| all.entry("editor").or_insert_with(|| json!({})))
+        .and_then(Value::as_object_mut)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    editor.insert("autosave".to_owned(), serde_json::to_value(autosave)?);
+    editor.insert("autosave_moved".to_owned(), true.into());
+    if files::write_over(path, &read, &serde_json::to_vec_pretty(&written)?)? {
+        settings.editor.autosave = autosave;
+        settings.editor.autosave_moved = true;
+    }
+    Ok(())
 }
 
 pub fn begin_without(path: &Path, state: &Path) -> io::Result<(Settings, &'static str)> {
@@ -1253,6 +1296,96 @@ mod tests {
         assert_eq!(on(), [true, false]);
         fs::write(&path, r#"{"zoom": 110}"#).unwrap();
         assert_eq!(on(), [true; 2]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn autosave_is_turned_on_once_for_each_settings_file() {
+        let folder = std::env::temp_dir().join(format!("lattice-autosave-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (path, state) = (folder.join("settings.json"), folder.join("state.json"));
+        let starts = || begin(&path, &state, false).unwrap().editor.autosave;
+        let written = |settings: &str| fs::write(&path, settings).unwrap();
+        assert_eq!(starts(), Autosave::AfterPause);
+        assert!(load::<Settings>(&path).unwrap().editor.autosave_moved);
+        let usual = Settings::default();
+        for old in [
+            json!({}),
+            json!({"zoom": 110}),
+            json!({"editor": {}}),
+            json!({"editor": {"autosave": "off"}}),
+            json!({"editor": {"autosave": "after_pause"}}),
+            json!({"editor": {"autosave": "on_leave"}}),
+            serde_json::to_value(&usual).unwrap(),
+        ] {
+            let leaves = old["editor"]["autosave"] == "on_leave";
+            for choice in Autosave::CHOICES.map(|(_, choice)| choice) {
+                written(&old.to_string());
+                let first = [Autosave::AfterPause, Autosave::OnLeave][usize::from(leaves)];
+                assert_eq!([starts(), starts()], [first; 2], "{old}");
+                let mut settings = load::<Settings>(&path).unwrap();
+                settings.editor.autosave = choice;
+                save(&path, &settings).unwrap();
+                assert_eq!([starts(), starts()], [choice; 2], "{old}");
+            }
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn turning_autosave_on_changes_nothing_else_in_the_settings_file() {
+        let folder = std::env::temp_dir().join(format!("lattice-by-hand-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (path, state) = (folder.join("settings.json"), folder.join("state.json"));
+        let by_hand = r#"{"plum": [1], "custom": {"duet_apart": true}, "editor": {"pear": 2, "autosave": "off"}}"#;
+        fs::write(&path, by_hand).unwrap();
+        assert!(begin(&path, &state, false).unwrap().editor.autosave_moved);
+        let after = r#"{"plum":[1],"custom":{"duet_apart":true},"editor":{"pear":2,"autosave":"after_pause","autosave_moved":true}}"#;
+        let read = || fs::read_to_string(&path).unwrap();
+        let written = serde_json::from_str::<Value>(&read()).unwrap();
+        assert_eq!(written.to_string(), after);
+
+        let newer = r#"{"editor": {"autosave": "off", "autosave_moved": true}, "custom": {"duet_apart": true}, "newer": {}}"#;
+        fs::write(&path, newer).unwrap();
+        assert_eq!(
+            begin(&path, &state, false).unwrap().editor.autosave,
+            Autosave::Off
+        );
+        assert_eq!(read(), newer);
+
+        for unreadable in [
+            r#"{"editor": {"autosave": "off""#,
+            r#"{"editor": {"autosave": "later"}}"#,
+        ] {
+            fs::write(&path, unreadable).unwrap();
+            assert!(begin(&path, &state, false).is_err());
+            assert_eq!(read(), unreadable);
+            let (settings, _) = begin_without(&path, &state).unwrap();
+            assert_eq!(settings.editor.autosave, Autosave::AfterPause);
+            assert_eq!(
+                fs::read_to_string(path.with_extension(BAD)).unwrap(),
+                unreadable
+            );
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn settings_that_cannot_be_written_keep_their_autosave_and_lattice_starts() {
+        let folder = std::env::temp_dir().join(format!("lattice-locked-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("settings.json");
+        let old = r#"{"custom": {"duet_apart": true}, "editor": {"autosave": "off"}}"#;
+        fs::write(&path, old).unwrap();
+        let mut read_only = fs::metadata(&path).unwrap().permissions();
+        let usual = read_only.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        let settings = begin(&path, &folder.join("state.json"), false).unwrap();
+        fs::set_permissions(&path, usual).unwrap();
+        let is_moved = settings.editor.autosave_moved;
+        assert_eq!(is_moved, settings.editor.autosave == Autosave::AfterPause);
+        assert_eq!(is_moved, fs::read_to_string(&path).unwrap() != old);
         fs::remove_dir_all(folder).unwrap();
     }
 

@@ -88,6 +88,7 @@ mod tray;
 mod tray_menu;
 mod trusting;
 mod ui;
+mod unfinished;
 mod updates;
 mod versions;
 mod vscode_groups;

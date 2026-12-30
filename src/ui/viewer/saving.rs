@@ -75,7 +75,7 @@ impl FileTab {
 
     pub(super) fn offers_save(&self, cx: &App) -> bool {
         match self.saving() {
-            Saving::Unsaved => self.settings(cx).autosave == Autosave::Off,
+            Saving::Unsaved => self.autosave_here(cx) == Autosave::Off,
             Saving::Gone | Saving::Failed(_) => true,
             Saving::Saved | Saving::Busy | Saving::Changed => false,
         }
@@ -120,6 +120,11 @@ impl FileTab {
         };
         let this = cx.entity().downgrade();
         let autosave = self.settings(cx).autosave;
+        let title = if self.is_saved_by_hand(cx) {
+            "Autosave (not for this file)"
+        } else {
+            "Autosave"
+        };
         let can_save = !matches!(state, Saving::Saved | Saving::Busy | Saving::Changed);
         row.when(self.offers_save(cx), |row| {
             row.child(
@@ -150,7 +155,7 @@ impl FileTab {
                     }
                 })
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    let menu = menu.min_w(px(230.)).label("Autosave");
+                    let menu = menu.min_w(px(230.)).label(title);
                     Autosave::CHOICES
                         .into_iter()
                         .fold(menu, |menu, (label, choice)| {

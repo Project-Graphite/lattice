@@ -8,6 +8,7 @@ use crate::ui::parts::{
 use crate::ui::shared_icons::shared_icon;
 use crate::ui::shared_mods::SharedMods;
 use crate::ui::{Hub, Open, icon, meter, settings_row};
+use crate::unfinished::Place;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -156,6 +157,14 @@ enum Field {
 
 fn owner(listed: &Listed) -> String {
     format!("{}/{}", listed.source, listed.id)
+}
+
+fn kept_at((owner, key): &(String, String), was: &str) -> Place {
+    Place::ModSetting {
+        owner: owner.clone(),
+        key: key.clone(),
+        was: was.to_owned(),
+    }
 }
 
 impl Field {
@@ -317,6 +326,13 @@ impl Added {
                     continue;
                 }
                 let value = said_by(setting, "value");
+                self.hub.update(cx, |hub, cx| {
+                    let is_other = |known: &Place| {
+                        matches!(known, Place::ModSetting { owner, key, was }
+                            if (owner, key) == (&place.0, &place.1) && *was != value)
+                    };
+                    hub.forget_unfinished(is_other, cx);
+                });
                 if let Some((field, began, asked, _)) = self.fields.get_mut(&place)
                     && *asked == ask
                     && (*began == value || field.value(cx) == value)
@@ -325,6 +341,10 @@ impl Added {
                     continue;
                 }
                 let began = value.clone();
+                let kept = self.hub.read(cx);
+                let kept = kept.unfinished(&kept_at(&place, &began));
+                let kept = kept.filter(|_| ask != "secret").map(str::to_owned);
+                let value = kept.unwrap_or(value);
                 let hint = match setting.get("set") {
                     Some(set) if *set == true => "Saved. Type a new value to replace it".to_owned(),
                     _ => said_by(setting, "hint"),
@@ -336,7 +356,12 @@ impl Added {
                             .placeholder(hint)
                             .default_value(value)
                     });
-                    let typing = cx.observe(&input, |_, _, cx| cx.notify());
+                    let typed = place.clone();
+                    let typing = cx.subscribe(&input, move |this, _, event, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.keep(&typed, cx);
+                        }
+                    });
                     (Field::Lines(input), began, ask, typing)
                 } else {
                     let input = cx.new(|cx| {
@@ -345,11 +370,11 @@ impl Added {
                             .default_value(value)
                             .masked(ask == "secret")
                     });
-                    let of = listed.id.clone();
+                    let (of, typed) = (listed.id.clone(), place.clone());
                     let typing =
                         cx.subscribe_in(&input, window, move |this, _, event, _, cx| match event {
                             InputEvent::PressEnter { .. } => this.save(&of, cx),
-                            InputEvent::Change => cx.notify(),
+                            InputEvent::Change => this.keep(&typed, cx),
                             _ => {}
                         });
                     (Field::Line(input), began, ask, typing)
@@ -357,6 +382,19 @@ impl Added {
                 self.fields.insert(place, field);
             }
         }
+    }
+
+    fn keep(&self, place: &(String, String), cx: &mut Context<Self>) {
+        cx.notify();
+        let field = self.fields.get(place);
+        let Some((field, began, _, _)) = field.filter(|(_, _, ask, _)| ask != "secret") else {
+            return;
+        };
+        let typed = field.value(cx);
+        let typed = if typed == *began { "" } else { &typed };
+        self.hub.update(cx, |hub, cx| {
+            hub.keep_unfinished(kept_at(place, began), typed, cx);
+        });
     }
 
     fn typed(&self, listed: &Listed, cx: &App) -> Fields {
@@ -745,7 +783,7 @@ mod tests {
     use super::*;
     use crate::ui::session::tests::Told;
     use crate::ui::shared_mods::tests::{asked, hears_of};
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use serde_json::json;
     use std::prelude::v1::test;
 
@@ -840,6 +878,77 @@ mod tests {
             });
         }
         drop((added, shared));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn what_was_typed_for_a_mod_waits_until_it_is_saved(cx: &mut TestAppContext) {
+        let told = Told::new("mod-typed", cx);
+        let hub = told.hub.clone();
+        let shared = hub.read_with(told.cx, |hub, _| hub.shared.clone());
+        let settings = |sides: &str| {
+            dice(json!([
+                {"key": "sides", "title": "Sides", "value": sides},
+                {"key": "story", "title": "Story", "ask": "lines", "value": ""},
+                {"key": "token", "title": "Token", "ask": "secret", "set": false}
+            ]))
+        };
+        shared.update(told.cx, |shared, cx| {
+            hears_of(shared, vec![settings("6")], cx);
+        });
+        let place = |key: &str| ("shop/dice".to_owned(), key.to_owned());
+        let opened = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let added = cx.new(|cx| Added::new(hub.clone(), window, cx));
+                added.update(cx, |added, cx| added.prepare(window, cx));
+                added
+            })
+        };
+        let values = |added: &Entity<Added>, cx: &mut VisualTestContext| {
+            added.read_with(cx, |added, cx| {
+                ["sides", "story", "token"].map(|key| added.fields[&place(key)].0.value(cx))
+            })
+        };
+        let first = opened(told.cx);
+        for key in ["sides", "story", "token"] {
+            first.update_in(told.cx, |added, window, cx| {
+                match &added.fields[&place(key)].0 {
+                    Field::Line(input) => {
+                        input
+                            .clone()
+                            .update(cx, |input, cx| input.replace_all("20", window, cx));
+                    }
+                    Field::Lines(input) => {
+                        input
+                            .clone()
+                            .update(cx, |input, cx| input.replace_all("Once", window, cx));
+                    }
+                }
+            });
+        }
+        told.cx.run_until_parked();
+        assert_eq!(values(&first, told.cx), ["20", "Once", "20"]);
+        drop(first);
+        hub.read_with(told.cx, |hub, _| {
+            let kept = serde_json::to_string(&hub.state).unwrap();
+            assert!(!kept.contains("token") && hub.state.unfinished.len() == 2);
+        });
+        let again = opened(told.cx);
+        assert_eq!(values(&again, told.cx), ["20", "Once", ""]);
+        drop(again);
+        shared.update(told.cx, |shared, cx| {
+            hears_of(shared, vec![settings("20")], cx);
+        });
+        let saved = opened(told.cx);
+        assert_eq!(values(&saved, told.cx), ["20", "Once", ""]);
+        hub.update(told.cx, |hub, cx| {
+            assert_eq!(hub.state.unfinished.len(), 1);
+            hub.forget_mod("other", cx);
+            assert_eq!(hub.state.unfinished.len(), 1);
+            hub.forget_mod("dice", cx);
+            assert!(hub.state.unfinished.is_empty());
+        });
+        drop((saved, shared, hub));
         told.end();
     }
 }

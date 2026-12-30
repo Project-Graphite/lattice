@@ -5,7 +5,7 @@ use crate::ui::asker::{About, Asker, Target, To};
 use crate::ui::changes::What;
 use crate::ui::composer::{Adding, Beside};
 use crate::ui::nearby::{self as near, Nearby};
-use crate::ui::remarks::Remark;
+use crate::ui::remarks::{At, Remark};
 use crate::ui::saying::Piece;
 use crate::ui::session::SessionTab;
 use crate::ui::{Open, ago, web};
@@ -255,6 +255,10 @@ impl Workspace {
             let adding = Adding::Remark(remark.clone());
             let added = view.update(cx, |view, cx| view.add(adding, window, cx));
             let title = view.read(cx).title(cx);
+            let is_held = view.read(cx).is_read() && view.read(cx).id.is_none();
+            if added.is_ok() && !is_held {
+                self.hub.update(cx, |hub, cx| hub.forget_note(&remark, cx));
+            }
             match added {
                 Ok(()) if self.shown_tabs(cx).contains(&tab) => return,
                 Ok(()) => {
@@ -264,10 +268,15 @@ impl Workspace {
                 Err(error) => self.say(error.into(), true, cx),
             }
         }
+        self.hub.update(cx, |hub, cx| hub.forget_note(&remark, cx));
         let remark = remark.read(cx);
         let about = About {
             label: remark.label(),
             text: remark.place(None).trim_end().to_owned(),
+            file: match &remark.at {
+                At::Lines { path, .. } => Some(path.clone()),
+                At::Plan | At::Board(..) => None,
+            },
             ..About::default()
         };
         let (desk, words) = (self.desk.clone(), remark.words.clone());
@@ -467,7 +476,10 @@ impl Workspace {
         };
         if view.read(cx).is_read() {
             let request = Adding::Words(text.to_owned());
-            view.update(cx, |view, cx| view.add(request, window, cx).ok());
+            let added = view.update(cx, |view, cx| view.add(request, window, cx));
+            if let Err(error) = added {
+                self.say(error.into(), true, cx);
+            }
         } else if let Some(terminal) = view.read(cx).terminal.clone() {
             terminal.update(cx, |terminal, cx| terminal.paste_text(text, cx));
         }
@@ -547,6 +559,56 @@ mod tests {
             "On gate.rs:4:\n> hinge\n\nOil it\n\nReview the gate"
         );
         drop(program);
+        drop(workspace);
+        shut(&mut window);
+        rig.remove();
+    }
+
+    #[gpui_kit::test]
+    fn notes_go_back_to_their_lines_when_a_session_without_a_name_closes(cx: &mut TestAppContext) {
+        let rig = Rig::new("notes-go-back", cx);
+        let state = State {
+            folder: Some(rig.at("one")),
+            ..State::default()
+        };
+        let (workspace, mut window) = rig.open(state, cx);
+        let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+        for (id, comes_back) in [(None, 1), (Some("gate".to_owned()), 0)] {
+            let (tab, program) = run(&workspace, &rig.at("one"), &mut window);
+            program.update_in(&mut window, |view, window, cx| {
+                (view.agent, view.id) = (Some(Agent::Claude), id);
+                view.turn(window, cx);
+            });
+            workspace.update_in(&mut window, |this, window, cx| {
+                let at = At::Lines {
+                    path: PathBuf::from("gate.rs"),
+                    lines: (4, 4),
+                    of: None,
+                };
+                let remark = cx.new(|_| Remark::new(at, "hinge"));
+                remark.update(cx, |remark, _| remark.words = "Oil it".to_owned());
+                this.hub.update(cx, |hub, cx| hub.keep_note(&remark, cx));
+                let session = None;
+                this.open(Open::Remark { remark, session }, window, cx);
+            });
+            window.run_until_parked();
+            program.read_with(&window, |view, cx| assert!(!view.loses_notes(cx)));
+            hub.read_with(&window, |hub, _| {
+                assert_eq!(hub.state.notes.len(), comes_back);
+                assert_eq!(hub.notes().count(), 0);
+            });
+            drop(program);
+            workspace.update_in(&mut window, |this, window, cx| {
+                this.drop_tab(tab, window, cx);
+            });
+            window.run_until_parked();
+            hub.update(&mut window, |hub, cx| {
+                assert_eq!(hub.notes().count(), comes_back);
+                hub.forget_all_notes(cx);
+            });
+            std::fs::remove_file(rig.at("one").join("started")).ok();
+        }
+        drop(hub);
         drop(workspace);
         shut(&mut window);
         rig.remove();

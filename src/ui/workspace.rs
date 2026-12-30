@@ -1328,6 +1328,7 @@ impl Workspace {
                 HubEvent::Staged
                 | HubEvent::Reviewed(_)
                 | HubEvent::MessageKept(_)
+                | HubEvent::NotesKept
                 | HubEvent::PagesKept
                 | HubEvent::Save(..)
                 | HubEvent::Typed(..)

@@ -74,10 +74,11 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `editor.whitespace` | `false` | Shows spaces and tabs |
 | `editor.blame` | `false` | Shows who last changed the current line |
 | `editor.minimap` | `false` | Shows a small overview of the file beside the text |
-| `editor.autosave` | `"off"` | Saves files automatically: `"off"`, `"after_pause"` or `"on_leave"`. The word beside **Save** at the top of a file opens the same choice |
+| `editor.autosave` | `"after_pause"` | Saves files automatically: `"off"`, `"after_pause"` or `"on_leave"`. The word beside **Save** at the top of a file opens the same choice. Lattice's settings and the files of your mods are always saved by hand |
+| `editor.autosave_moved` | `true` | Managed by Lattice: remembers that `"off"` from before autosave was the default has been changed once. Turn autosave off again and it stays off |
 | `editor.save_before_claude` | `true` | Saves unsaved files before a Claude Code session started in Lattice reads or changes them, and all unsaved files in its folder before it searches or runs a command. Requires `live_view` |
-| `language.format_on_save` | `false` | Formats files when you save |
-| `language.organise_on_save` | `false` | Sorts imports and removes unused ones when you save |
+| `language.format_on_save` | `false` | Formats files when you save, but not on autosave |
+| `language.organise_on_save` | `false` | Sorts imports and removes unused ones when you save, but not on autosave |
 | `language.inlay_hints` | `false` | Shows types and parameter names in the code |
 | `language.code_lens` | `false` | Shows how often each item is used |
 | `agent_args` | `{}` | Extra arguments for `"claude"`, `"codex"` and `"antigravity"`, each a list |

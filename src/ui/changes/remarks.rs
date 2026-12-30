@@ -23,6 +23,10 @@ impl Remarking for ChangesTab {
         };
         self.hub.open(Open::Remark { remark, session }, cx);
     }
+
+    fn typed(&mut self, remark: &Entity<Remark>, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| hub.keep_note(remark, cx));
+    }
 }
 
 fn only_line_of(files: &[DiffFile], place: &DiffLinePosition, quote: &str) -> Option<usize> {
@@ -65,6 +69,30 @@ impl ChangesTab {
                     *lines = (moved(lines.0), moved(lines.1));
                 }
             });
+        }
+    }
+
+    pub(super) fn bring_remarks(&mut self, files: &[DiffFile], cx: &App) {
+        for remark in self.hub.read(cx).notes() {
+            let kept = remark.read(cx);
+            let At::Lines { path, lines, of } = &kept.at else {
+                continue;
+            };
+            if !kept.is_unfinished || self.remarked.iter().any(|(known, _)| known == remark) {
+                continue;
+            }
+            let mut sides = files
+                .iter()
+                .flat_map(|file| [DiffSide::Modified, DiffSide::Original].map(|side| (file, side)));
+            let place = sides.find_map(|(file, side)| {
+                let (at, when) = self.place_of(file.path(), side)?;
+                let is_here = at == *path && when == *of;
+                let place = |line| DiffLinePosition::new(file.path().clone(), side, line);
+                let line = only_line_of(files, &place(lines.1), &kept.quote)?;
+                is_here.then(|| place(line))
+            });
+            self.remarked
+                .extend(place.map(|place| (remark.downgrade(), place)));
         }
     }
 

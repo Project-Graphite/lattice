@@ -87,6 +87,9 @@ impl ChangesTab {
     pub fn new(hub: Entity<Hub>, root: PathBuf, what: What, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             _told: cx.subscribe(&hub, |this, _, event, cx| {
+                if matches!(event, HubEvent::NotesKept) {
+                    cx.notify();
+                }
                 if let (HubEvent::Reviewed(id), What::Session(shown)) = (event, &this.what)
                     && id == shown
                 {
@@ -284,6 +287,7 @@ impl ChangesTab {
             (added + file.additions(), deleted + file.deletions())
         });
         self.follow_remarks(&files, cx);
+        self.bring_remarks(&files, cx);
         let mode = self.mode;
         match &self.shown {
             Some(shown) => {
@@ -637,6 +641,7 @@ impl Render for ChangesTab {
 mod tests {
     use super::*;
     use crate::git::tests::repository_with;
+    use crate::ui::remarks::At;
     use crate::ui::session::tests::Told;
     use gpui_kit::TestAppContext;
     use std::cell::RefCell;
@@ -680,6 +685,53 @@ mod tests {
         assert!(about.text.ends_with("gate.md. Git left conflicts in it."));
         assert!(about.request.contains("Keep what both sides wanted"));
         drop((tab, heard, hub));
+        told.end();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_note_that_is_not_finished_comes_back_to_its_line_in_a_diff(cx: &mut TestAppContext) {
+        let root = repository_with("noted-diff", &[("gate.md", "shut\npost\n")]);
+        fs::write(root.join("gate.md"), "fence\nopen\npost\n").unwrap();
+        let mut told = Told::new("noted", cx);
+        let hub = told.hub.clone();
+        let notes = [
+            ("open", None, 7),
+            ("shut", Some("before the change"), 1),
+            ("wall", None, 1),
+        ];
+        let tab = told.cx.update(|_, cx| {
+            for (quote, of, line) in notes {
+                let at = At::Lines {
+                    path: root.join("gate.md"),
+                    lines: (line, line),
+                    of: of.map(str::to_owned),
+                };
+                let remark = cx.new(|_| Remark {
+                    words: "Oil it".to_owned(),
+                    is_unfinished: true,
+                    ..Remark::new(at, quote)
+                });
+                hub.update(cx, |hub, cx| hub.keep_note(&remark, cx));
+            }
+            let file = git::status(&root).unwrap().unstaged.remove(0);
+            let what = What::File {
+                file,
+                staged: false,
+            };
+            cx.new(|cx| ChangesTab::new(hub.clone(), root.clone(), what, cx))
+        });
+        told.show(&tab);
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.shown.is_some()));
+        tab.read_with(told.cx, |tab, _| {
+            let places = tab.remarked.iter();
+            let places = places.map(|(_, place)| (place.side(), place.line()));
+            assert_eq!(
+                places.collect::<Vec<_>>(),
+                [(DiffSide::Modified, 2), (DiffSide::Original, 1)]
+            );
+        });
+        drop((tab, hub));
         told.end();
         fs::remove_dir_all(root).unwrap();
     }

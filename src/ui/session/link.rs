@@ -417,7 +417,7 @@ impl SessionTab {
         self.direct.paper = Some(paper);
     }
 
-    pub fn keep_planning(&mut self, notes: String, cx: &mut Context<Self>) {
+    pub fn keep_planning(&mut self, notes: String, cx: &mut Context<Self>) -> bool {
         let key = self.plan_asked().map(|asked| asked.key.clone());
         if let (Some(key), Some(link)) = (key, &mut self.direct.link) {
             link.asks.retain(|asked| asked.key != key);
@@ -427,7 +427,9 @@ impl SessionTab {
             };
             link.connection.tell(Command::Answer { key, answer });
             self.follow_plan(cx);
+            return true;
         }
+        false
     }
 
     pub(super) fn takes_words(&self) -> bool {

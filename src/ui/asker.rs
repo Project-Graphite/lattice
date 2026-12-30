@@ -18,6 +18,7 @@ use crate::files;
 
 use crate::live::InBeacon;
 use crate::theme::{DISPLAY_FONT, corner, ink};
+use crate::unfinished::Place;
 use crate::wsl;
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
@@ -52,6 +53,7 @@ pub struct About {
     pub text: String,
     pub request: String,
     pub folder: Option<PathBuf>,
+    pub file: Option<PathBuf>,
 }
 
 impl About {
@@ -72,6 +74,7 @@ impl About {
         Self {
             label: format!("{}{place}", files::name(path)),
             text: format!("{ABOUT} {}{place}.", wsl::shown(path)),
+            file: Some(path.to_owned()),
             ..Self::default()
         }
     }
@@ -141,6 +144,7 @@ impl About {
             text: format!("{what} The repository is {}.", wsl::shown(root)),
             request: "Review this. Look for bugs, for cases it misses and for code that is hard to follow. Name the file and line of each finding, the worst first, and change nothing.".to_owned(),
             folder: Some(root.to_owned()),
+            ..Self::default()
         }
     }
 
@@ -230,10 +234,7 @@ impl Asker {
                 .submit_on_enter(!needs_ctrl)
                 .placeholder("What should the agent do?")
         });
-        input.update(cx, |state, cx| {
-            state.focus(window, cx);
-            state.replace(about.request.clone(), window, cx);
-        });
+        input.update(cx, |state, cx| state.focus(window, cx));
         let subscription =
             cx.subscribe_in(
                 &input,
@@ -280,7 +281,7 @@ impl Asker {
             .into_iter()
             .filter_map(|agent| Some((agent, known.state.prompt_picks.get(agent.key())?.clone())))
             .collect();
-        Self {
+        let this = Self {
             chosen: targets
                 .iter()
                 .position(|target| Some(target.agent.key()) == last)
@@ -302,7 +303,38 @@ impl Asker {
             continues: None,
             handing: None,
             _subscriptions: [subscription, naming, finding],
+        };
+        this.begin(window, cx);
+        this
+    }
+
+    fn place(&self, cx: &App) -> Place {
+        match &self.about.file {
+            Some(path) if self.about.request.is_empty() => Place::File { path: path.clone() },
+            _ => Place::Question {
+                folder: self.folder(cx),
+                about: format!("{}\n{}", self.about.label, self.about.request),
+            },
         }
+    }
+
+    fn begin(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = self.hub.read(cx).unfinished(&self.place(cx));
+        let text = kept.unwrap_or(&self.about.request).to_owned();
+        self.input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.replace(text, window, cx);
+        });
+    }
+
+    fn request(&self, cx: &App) -> String {
+        self.input.read(cx).value().trim().to_owned()
+    }
+
+    fn sent_in(&self, text: &str, cx: &App) -> Option<(Place, String)> {
+        let request = self.request(cx);
+        text.starts_with(&request)
+            .then(|| (self.place(cx), request))
     }
 
     pub fn in_background(
@@ -327,8 +359,14 @@ impl Asker {
     }
 
     pub fn write(&self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let written = self.request(cx);
+        if written.contains(words.trim()) {
+            return;
+        }
+        let between = if written.is_empty() { "" } else { "\n\n" };
         self.input.update(cx, |input, cx| {
-            input.replace(words.to_owned(), window, cx);
+            input.set_value("", window, cx);
+            input.replace(format!("{written}{between}{words}"), window, cx);
         });
     }
 
@@ -343,7 +381,8 @@ impl Asker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.write("Continue this work.", window, cx);
+        self.about.request = "Continue this work.".to_owned();
+        self.begin(window, cx);
         self.targets
             .sort_by_key(|target| target.agent == session.agent);
         self.chosen = 0;
@@ -374,8 +413,17 @@ impl Asker {
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
+        let place = self.place(cx);
         let input = self.input.read(cx);
         let text = input.value();
+        let kept = if text == self.about.request {
+            ""
+        } else {
+            text.as_ref()
+        };
+        self.hub
+            .update(cx, |hub, cx| hub.keep_unfinished(place, kept, cx));
+        let input = self.input.read(cx);
         match mention(&text, input.cursor()) {
             Some(range) => self.find(text[range.start + 1..range.end].to_owned(), cx),
             None => {
@@ -592,7 +640,7 @@ impl Asker {
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
-        let request = self.input.read(cx).value().trim().to_owned();
+        let request = self.request(cx);
         let Some(target) = self.targets.get(self.chosen).cloned() else {
             return;
         };
@@ -607,7 +655,7 @@ impl Asker {
         let places = folder
             .map(|folder| format!("The paths after @ are in {}.", wsl::shown(&folder)))
             .unwrap_or_default();
-        let text = [request, places, self.about.text.clone()]
+        let text = [request.clone(), places, self.about.text.clone()]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
@@ -617,12 +665,21 @@ impl Asker {
                 Some(session) => self.hand(agent, session, text, cx),
                 None => self.start(agent, text, cx),
             },
-            To::Tab(id) => cx.emit(PaletteEvent::Chosen(Act::Type(id, text))),
+            To::Tab(id) => {
+                let place = self.place(cx);
+                self.hub
+                    .update(cx, |hub, cx| hub.used(&place, &request, cx));
+                cx.emit(PaletteEvent::Chosen(Act::Type(id, text)));
+            }
             To::Listening(session, path) => {
                 let sending = self.hub.read(cx).message(&session, path, text, cx);
+                let place = self.place(cx);
                 self.hub.update(cx, |_, cx| {
                     after(sending, cx, move |hub, sent, cx| match sent {
-                        Ok(_) => hub.say(format!("Sent to {}", target.name), cx),
+                        Ok(_) => {
+                            hub.used(&place, &request, cx);
+                            hub.say(format!("Sent to {}", target.name), cx);
+                        }
                         Err(problem) => hub.fail(problem, cx),
                     })
                     .detach();
@@ -652,6 +709,7 @@ impl Asker {
         let name = Some(self.name.read(cx).value().trim().to_owned())
             .filter(|name| !name.is_empty() && agent == Agent::Claude);
         let background = self.background && agent == Agent::Claude;
+        let sent = self.sent_in(&text, cx);
         let text = as_a_prompt(text);
         let prompt = match wsl::split(&cwd) {
             Some(_) => Ok(text),
@@ -677,10 +735,15 @@ impl Asker {
                     };
                     let desk = self.desk.clone();
                     self.hub
-                        .update(cx, |hub, cx| hub.start_in_background(start, desk, cx));
+                        .update(cx, |hub, cx| hub.start_in_background(start, desk, sent, cx));
                     return cx.emit(PaletteEvent::Closed);
                 }
-                self.hub.update(cx, |hub, _| hub.naming = name);
+                self.hub.update(cx, |hub, cx| {
+                    if let Some((place, request)) = sent {
+                        hub.used(&place, &request, cx);
+                    }
+                    hub.naming = name;
+                });
                 cx.emit(PaletteEvent::Chosen(Act::Open(Open::Ask {
                     agent,
                     cwd,
@@ -1207,5 +1270,54 @@ mod tests {
         assert_eq!(about(5..6, false).text, "This is about a.rs, line 2.");
         assert_eq!(about(3..4, false).label, "a.rs");
         assert!(about(4..7, true).text.ends_with("read:\n\ntwo"));
+    }
+
+    #[gpui_kit::test]
+    fn a_question_waits_for_the_same_file_until_it_is_sent(cx: &mut TestAppContext) {
+        let mut told = Told::new("unasked", cx);
+        let hub = told.hub.clone();
+        hub.update(told.cx, |hub, _| hub.installed = vec![Agent::Codex]);
+        let (gate, root) = (
+            Path::new("C:/work/orchard/gate.md"),
+            Path::new("C:/work/orchard"),
+        );
+        let opened = |about: About, told: &mut Told| {
+            let hub = hub.clone();
+            told.cx.update(|window, cx| {
+                let desk = cx.new(|_| Desk::new(hub));
+                cx.new(|cx| Asker::new(desk, about, Vec::new(), window, cx))
+            })
+        };
+        let first = opened(About::file(gate, Some((4, 9))), &mut told);
+        told.show(&first);
+        told.cx.simulate_input("Why so low?");
+        told.cx.run_until_parked();
+        let other = opened(
+            About::file(Path::new("C:/work/orchard/post.md"), None),
+            &mut told,
+        );
+        let solving = opened(About::conflicts(gate, root), &mut told);
+        let again = opened(About::file(gate, None), &mut told);
+        let written = |asker: &Entity<Asker>, told: &mut Told| {
+            asker.read_with(told.cx, |asker, cx| asker.written(cx))
+        };
+        assert_eq!(written(&other, &mut told), "");
+        assert!(written(&solving, &mut told).starts_with("Solve the conflicts"));
+        assert_eq!(written(&again, &mut told), "Why so low?");
+        told.cx.update(|window, cx| {
+            again.update(cx, |asker, cx| {
+                asker.write("Paint it", window, cx);
+                asker.write("Paint it", window, cx);
+            });
+        });
+        told.cx.run_until_parked();
+        assert_eq!(written(&again, &mut told), "Why so low?\n\nPaint it");
+        again.update(told.cx, |asker, cx| asker.send(cx));
+        told.cx.run_until_parked();
+        let last = opened(About::file(gate, None), &mut told);
+        assert_eq!(written(&last, &mut told), "");
+        assert!(hub.read_with(told.cx, |hub, _| hub.state.unfinished.is_empty()));
+        drop((first, other, solving, again, last, hub));
+        told.end();
     }
 }
