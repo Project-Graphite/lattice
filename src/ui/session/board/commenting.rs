@@ -154,9 +154,13 @@ impl SessionTab {
         }
         let is_closed = !self.is_open_here();
         if is_closed && self.needs_proof(cx) {
-            return self.once_asked(window, cx, |this, is_free, window, cx| match is_free {
-                true => this.say_comment(comment, window, cx),
-                false => this.put_in_box(vec![Message::comment(comment)], window, cx),
+            let at_ms = comment.at_ms;
+            return self.once_proven(window, cx, move |this, window, cx| {
+                let mut known = this.comments(cx).iter();
+                let is_it = |known: &&Comment| known.at_ms == at_ms && known.went == Went::Unsent;
+                if let Some(comment) = known.find(is_it).cloned() {
+                    this.say_comment(comment, window, cx);
+                }
             });
         }
         let message = Message::comment(comment);

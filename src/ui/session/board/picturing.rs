@@ -1,7 +1,7 @@
 use super::{BoardView, SessionTab};
 use crate::agents::Agent;
 use crate::board::Picture;
-use crate::board::pictures::{Found, MISSING, NO_PICTURE, Reach, TOO_LARGE, find};
+use crate::board::pictures::{Found, MISSING, NO_PICTURE, Reach, TOO_LARGE, find, size_of_drawing};
 use crate::theme::{corner, ink};
 use crate::ui::icon;
 use crate::ui::parts::{Pressed, quiet, spawn_then};
@@ -16,6 +16,7 @@ use std::sync::Arc;
 const TALLEST: f32 = 420.;
 const UNREAD: Pixels = px(120.);
 const SOON: Pixels = px(200.);
+const WIDEST_DRAWING: f32 = 8_192.;
 const HEAVIEST_DRAWN: usize = 128 << 20;
 const SMALLEST: usize = 128;
 
@@ -50,8 +51,21 @@ impl Hung {
     }
 }
 
+fn weight_of(drawing: &[u8]) -> Option<f32> {
+    let (width, height) = size_of_drawing(drawing)?;
+    let side = |side: f32| side * SMOOTH_SVG_SCALE_FACTOR;
+    let fits = (WIDEST_DRAWING / side(width.max(height))).min(1.);
+    Some(side(width) * fits * side(height) * fits * 4.)
+}
+
 fn read(found: &Found) -> Result<Arc<Image>, &'static str> {
-    media::picture(found.read()?).ok_or(NO_PICTURE)
+    let large = media::picture(found.read()?).ok_or(NO_PICTURE)?;
+    let is_drawing = large.format() == ImageFormat::Svg;
+    let weight = is_drawing.then(|| weight_of(large.bytes())).flatten();
+    match weight.is_some_and(|weight| weight > HEAVIEST_DRAWN as f32) {
+        true => Err(TOO_LARGE),
+        false => Ok(large),
+    }
 }
 
 fn bitmap(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
@@ -97,25 +111,34 @@ fn halved(image: &RenderImage, renderer: SvgRenderer) -> Option<Arc<RenderImage>
     smaller.to_image_data(renderer).ok()
 }
 
-fn drawn(found: &Found, renderer: SvgRenderer) -> Result<Drawn, &'static str> {
+fn decoded(
+    found: &Found,
+    renderer: SvgRenderer,
+) -> Result<(Arc<Image>, Arc<RenderImage>), &'static str> {
     let large = read(found)?;
-    let image = large
-        .to_image_data(renderer.clone())
-        .map_err(|_| NO_PICTURE)?;
+    let image = large.to_image_data(renderer).map_err(|_| NO_PICTURE)?;
     let frames = (0..image.frame_count()).filter_map(|frame| image.as_bytes(frame));
     match frames.map(<[u8]>::len).sum::<usize>() {
         0 => Err(NO_PICTURE),
         weight if weight > HEAVIEST_DRAWN => Err(TOO_LARGE),
-        _ => {
-            let smaller = |image: &Arc<RenderImage>| halved(image, renderer.clone());
-            let sizes = std::iter::successors(Some(image), smaller).collect();
-            Ok(Drawn { large, sizes })
-        }
+        _ => Ok((large, image)),
     }
 }
 
-pub(super) fn problem_with(file: &str, reach: &Reach) -> Option<&'static str> {
-    find(file, reach).and_then(|found| read(&found)).err()
+fn drawn(found: &Found, renderer: SvgRenderer) -> Result<Drawn, &'static str> {
+    let (large, image) = decoded(found, renderer.clone())?;
+    let smaller = |image: &Arc<RenderImage>| halved(image, renderer.clone());
+    let sizes = std::iter::successors(Some(image), smaller).collect();
+    Ok(Drawn { large, sizes })
+}
+
+pub(super) fn problem_with(
+    file: &str,
+    reach: &Reach,
+    renderer: SvgRenderer,
+) -> Option<&'static str> {
+    let found = find(file, reach);
+    found.and_then(|found| decoded(&found, renderer)).err()
 }
 
 impl SessionTab {
@@ -397,6 +420,47 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_drawing_with_a_huge_canvas_is_refused_before_it_is_drawn(cx: &mut TestAppContext) {
+        let renderer = cx.update(|cx| cx.svg_renderer());
+        let svg = |with: &str| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" {with}/>");
+        for with in [
+            "",
+            "width='300' height='200'",
+            "width='300' height='2in' viewBox='0 0 30 20'",
+            "width='300' viewBox='0,0 30,20'",
+            "height='1.5e2px' viewBox='0 0 30 20'",
+            "viewBox='0 0 300 200'",
+            "width='50%' height='100%' viewBox='0 0 300 200'",
+            "width='200%' height='5cm'",
+            "width='30ex' height='10em'",
+            "width='90mm' height='72pt'",
+            "width='6pc' height='auto'",
+            "style='width:300px;height:200px' viewBox='0 0 30 20'",
+        ] {
+            let drawing = svg(with);
+            let image = Image::from_bytes(ImageFormat::Svg, drawing.clone().into_bytes());
+            let image = image.to_image_data(renderer.clone()).unwrap();
+            let (width, height) = size_of_drawing(drawing.as_bytes()).unwrap();
+            let side = |side: f32| DevicePixels((side * SMOOTH_SVG_SCALE_FACTOR) as i32);
+            assert_eq!(image.size(0), size(side(width), side(height)), "{with}");
+        }
+        let shed = std::env::temp_dir().join(format!("lattice-canvas-{}", std::process::id()));
+        fs::create_dir_all(&shed).unwrap();
+        let reach = Reach::of(Some(&shed), &[], false);
+        for (with, is_shown) in [
+            ("width='3840' height='2160'", true),
+            ("width='99999' height='10'", true),
+            ("width='4096' height='4096'", false),
+            ("viewBox='0 0 9e9 9e9'", false),
+        ] {
+            fs::write(shed.join("plum.svg"), svg(with)).unwrap();
+            let seen = read(&find("plum.svg", &reach).unwrap());
+            assert_eq!(seen.err(), (!is_shown).then_some(TOO_LARGE), "{with}");
+        }
+        fs::remove_dir_all(shed).unwrap();
+    }
+
+    #[gpui_kit::test]
     fn a_picture_is_held_only_while_it_is_in_sight(cx: &mut TestAppContext) {
         let mut told = Told::new("board-picture", cx);
         let wire = Wire::new(&mut told, None);
@@ -456,10 +520,12 @@ mod tests {
         let shed = folder(&wire, &mut told);
         fs::write(shed.with_file_name("other.svg"), drawing(80)).unwrap();
         fs::write(shed.join("page.png"), "<html></html>").unwrap();
+        fs::write(shed.join("cut.bmp"), bitmap(4, 3, &[0; 4])).unwrap();
         for (file, problem) in [
             ("missing.png", MISSING),
             ("../other.svg", OUTSIDE),
             ("page.png", NO_PICTURE),
+            ("cut.bmp", NO_PICTURE),
         ] {
             locked(&wire.commands).clear();
             let mut said = with(json!([{"picture": {"file": file}}]));

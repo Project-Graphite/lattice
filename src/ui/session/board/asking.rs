@@ -22,7 +22,7 @@ impl SessionTab {
         };
         let known = kept.answer_to(&question).cloned();
         let answer = Comment {
-            at_ms: now_ms(),
+            at_ms: known.as_ref().map_or_else(now_ms, |known| known.at_ms),
             on: OnBoard {
                 title: kept.board.title.clone(),
                 spot: question,
@@ -202,9 +202,11 @@ mod tests {
     use crate::agents::steps::Ending;
     use crate::board::{self, Kept};
     use crate::direct::{Command, Event};
+    use crate::keeper::Program;
     use crate::live::Activity;
     use crate::mailbox::locked;
     use crate::terminal::Terminal;
+    use crate::ui::saying::Message;
     use crate::ui::saying::tests::{echoing, live};
     use crate::ui::session::board::tests::{asks, board_of, place_of};
     use crate::ui::session::link::tests::Wire;
@@ -360,6 +362,92 @@ mod tests {
             let terminal = tab.terminal.clone().unwrap();
             let args = terminal.read(cx).args().join(" ");
             assert!(args.starts_with("--resume gate"), "{args}");
+            terminal.update(cx, Terminal::stop);
+        });
+        drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn an_ended_session_sends_only_what_still_stands_once_it_is_free(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-answer-stands", cx);
+        install_an_agent(&mut told);
+        let data = told.hub.read_with(told.cx, |hub, _| hub.paths.data.clone());
+        board::answer(&asked(["Plums", "Figs"]), &data, "gate", 1).unwrap();
+        let hub = told.hub.clone();
+        hub.update(told.cx, |hub, _| {
+            let ended = Program {
+                pid: u32::MAX,
+                created: 1,
+            };
+            hub.state.running.insert("gate".to_owned(), ended);
+        });
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        told.cx.run_until_parked();
+        let all = |tab: &SessionTab, cx: &App| {
+            let kept = &tab.board.as_ref().unwrap().read(cx).kept;
+            let choices = kept.board.sections()[0].choices();
+            (choices, kept.comments.clone())
+        };
+        let take_back = |tab: &mut SessionTab, cx: &mut Context<SessionTab>| {
+            for comment in all(tab, cx).1 {
+                tab.remove_comment(comment.at_ms, cx);
+            }
+        };
+        let choices = tab.read_with(told.cx, |tab, cx| all(tab, cx).0);
+        let [plums, figs] = choices.try_into().unwrap();
+
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.choose(&plums, window, cx);
+                assert!(tab.is_proving);
+                take_back(tab, cx);
+            });
+        });
+        told.cx.run_until_parked();
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                assert!(!tab.is_proving && tab.terminal.is_none());
+                assert!(all(tab, cx).1.is_empty());
+                let note = Comment {
+                    at_ms: 7,
+                    on: OnBoard {
+                        title: "Harvest".to_owned(),
+                        spot: plums.section(),
+                        is_gone: false,
+                        answer: None,
+                    },
+                    quote: String::new(),
+                    words: "ripe".to_owned(),
+                    went: Went::Unsent,
+                };
+                tab.say_comment(note, window, cx);
+                assert!(tab.is_proving);
+                take_back(tab, cx);
+            });
+        });
+        told.cx.run_until_parked();
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                assert!(!tab.is_proving && tab.terminal.is_none());
+                assert!(all(tab, cx).1.is_empty());
+                tab.choose(&plums, window, cx);
+                tab.choose(&figs, window, cx);
+                assert!(tab.is_proving);
+            });
+        });
+        told.cx.run_until_parked();
+        tab.update(told.cx, |tab, cx| {
+            let going = tab.on_their_way().map(Message::shown).collect::<Vec<_>>();
+            assert_eq!(going, ["Figs"]);
+            let kept = all(tab, cx).1;
+            assert_eq!((kept.len(), kept[0].words.as_str()), (1, "Figs"));
+            let terminal = tab.terminal.clone().unwrap();
             terminal.update(cx, Terminal::stop);
         });
         drop((tab, hub));

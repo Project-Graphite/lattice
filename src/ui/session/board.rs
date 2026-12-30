@@ -838,7 +838,7 @@ impl SessionTab {
             let mut sources = diagrams.into_iter();
             let has_failed = sources.any(|source| drawn(source, look, renderer.clone()).is_none());
             let missing = pictures.into_iter().filter_map(|file| {
-                let problem = picturing::problem_with(&file, &reach)?;
+                let problem = picturing::problem_with(&file, &reach, renderer.clone())?;
                 Some(format!(". The picture {file} is not shown: {problem}"))
             });
             (has_failed, missing.collect::<String>())

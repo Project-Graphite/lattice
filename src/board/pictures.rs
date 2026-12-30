@@ -1,5 +1,7 @@
 use crate::{files, system, wsl};
-use std::fs;
+use roxmltree::{Document, ParsingOptions};
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::SystemTime;
 
@@ -73,16 +75,23 @@ impl Reach {
 
     fn holds(&self, real: &Path) -> bool {
         let mut folders = self.folders.iter().filter(|folder| is_local(folder));
-        let is_own = |rest: &Path| {
-            let first = rest.components().next();
-            first.is_some_and(|name| name.as_os_str().to_string_lossy().starts_with("claude"))
-        };
         folders.any(|folder| real.starts_with(files::real(folder)))
             || self.temp.as_ref().is_some_and(|temp| {
+                let is_numbered = cfg!(not(windows)) || wsl::split(temp).is_some();
                 let rest = real.strip_prefix(files::real(temp));
-                rest.is_ok_and(is_own)
+                rest.is_ok_and(|rest| is_claude_codes(rest, is_numbered))
             })
     }
+}
+
+fn is_claude_codes(rest: &Path, is_numbered: bool) -> bool {
+    let mut parts = rest.components();
+    let folder = parts.next().map(|part| part.as_os_str().to_string_lossy());
+    let is_own = folder.is_some_and(|name| match name.strip_prefix("claude-") {
+        Some(user) => is_numbered && user.parse::<u32>().is_ok_and(|id| id.to_string() == user),
+        None => name == "claude",
+    });
+    is_own && parts.next().is_some()
 }
 
 fn is_local(path: &Path) -> bool {
@@ -157,7 +166,13 @@ pub fn find(file: &str, reach: &Reach) -> Result<Found, &'static str> {
 
 impl Found {
     pub fn read(&self) -> Result<Vec<u8>, &'static str> {
-        let bytes = fs::read(&self.path).map_err(|_| MISSING)?;
+        let mut bytes = Vec::new();
+        File::open(&self.path)
+            .and_then(|file| file.take(HEAVIEST + 1).read_to_end(&mut bytes))
+            .map_err(|_| MISSING)?;
+        if bytes.len() as u64 > HEAVIEST {
+            return Err(TOO_LARGE);
+        }
         let (width, height, frames) = measured(&bytes).unwrap_or_default();
         let is_large = width.max(height) > LONGEST_SIDE
             || width.saturating_mul(height).saturating_mul(frames) > MOST_PIXELS;
@@ -194,6 +209,52 @@ fn measured(bytes: &[u8]) -> Option<(u64, u64, u64)> {
         [b'R', b'I', b'F', b'F', ..] => in_a_webp(bytes),
         _ => None,
     }
+}
+
+fn length(text: &str, whole: f32) -> Option<f32> {
+    let units = [
+        ("px", 1.),
+        ("in", 96.),
+        ("cm", 96. / 2.54),
+        ("mm", 96. / 25.4),
+        ("pt", 96. / 72.),
+        ("pc", 16.),
+        ("em", 12.),
+        ("ex", 6.),
+        ("%", whole / 100.),
+        ("", 1.),
+    ];
+    let text = text.trim();
+    let (number, unit) = units
+        .iter()
+        .find_map(|(name, unit)| Some((text.strip_suffix(name)?, unit)))?;
+    let length = number.trim().parse::<f32>().ok()? * unit;
+    (length.is_finite() && length > 0.).then_some(length)
+}
+
+pub fn size_of_drawing(drawing: &[u8]) -> Option<(f32, f32)> {
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let drawing = std::str::from_utf8(drawing).ok()?;
+    let document = Document::parse_with_options(drawing, options).ok()?;
+    let root = document.root_element();
+    let view = root.attribute("viewBox").and_then(|view| {
+        let parts = view.split([',', ' ', '\t', '\r', '\n']);
+        let parts = parts.filter(|part| !part.is_empty()).map(str::parse::<f32>);
+        match parts.collect::<Result<Vec<_>, _>>().ok()?[..] {
+            [_, _, width, height] if width > 0. && height > 0. => Some((width, height)),
+            _ => None,
+        }
+    });
+    let (wide, high) = view.unwrap_or((100., 100.));
+    let side = |name, whole| length(root.attribute(name)?, whole);
+    Some(match (side("width", wide), side("height", high)) {
+        (Some(width), None) if view.is_some() => (width, high * width / wide),
+        (None, Some(height)) if view.is_some() => (wide * height / high, height),
+        (width, height) => (width.unwrap_or(wide), height.unwrap_or(high)),
+    })
 }
 
 fn in_a_jpeg(bytes: &[u8]) -> Option<(u64, u64, u64)> {
@@ -386,21 +447,48 @@ mod tests {
         let own = root.join("own");
         for place in [
             &own,
-            &root.join("temp/claude-7/pad"),
+            &root.join("temp/claude/pad"),
+            &root.join("temp/claude-backup"),
             &root.join("temp/plums"),
         ] {
             fs::create_dir_all(place).unwrap();
             fs::write(place.join("plum.png"), png(4, 3)).unwrap();
         }
         let mut reach = Reach::of(Some(&own), &[], false);
-        assert_eq!(told("../temp/claude-7/pad/plum.png", &reach), Err(OUTSIDE));
+        fs::write(root.join("temp/claude-private.png"), png(4, 3)).unwrap();
+        assert_eq!(told("../temp/claude/pad/plum.png", &reach), Err(OUTSIDE));
         reach.temp = Some(root.join("temp"));
-        assert_eq!(told("../temp/claude-7/pad/plum.png", &reach), Ok(24));
-        assert_eq!(told("../temp/plums/plum.png", &reach), Err(OUTSIDE));
+        assert_eq!(told("../temp/claude/pad/plum.png", &reach), Ok(24));
+        for other in [
+            "plums/plum.png",
+            "claude-private.png",
+            "claude-backup/plum.png",
+        ] {
+            let file = format!("../temp/{other}");
+            assert_eq!(told(&file, &reach), Err(OUTSIDE), "{file}");
+        }
         fs::remove_dir_all(root).unwrap();
+        for (file, on_windows, on_linux) in [
+            ("claude/pad/plum.png", true, true),
+            ("claude-1000/plum.png", false, true),
+            ("claude", false, false),
+            ("claude-1000", false, false),
+            ("claude-/plum.png", false, false),
+            ("claude-+7/plum.png", false, false),
+            ("claude-7b/plum.png", false, false),
+            ("claudette/plum.png", false, false),
+        ] {
+            let is_own = |is_numbered| is_claude_codes(Path::new(file), is_numbered);
+            assert_eq!(
+                (is_own(false), is_own(true)),
+                (on_windows, on_linux),
+                "{file}"
+            );
+        }
     }
 
     #[test]
+    #[cfg(windows)]
     fn a_session_in_wsl_reaches_its_own_folders_there() {
         let home = wsl::unc("Orchard", "/home/me/app");
         let args = ["--add-dir".to_owned(), "../shed".to_owned()];
@@ -418,11 +506,9 @@ mod tests {
             placed(&home, "/tmp/plum.png"),
             wsl::unc("Orchard", "/tmp/plum.png")
         );
-        if cfg!(windows) {
-            let on_c = Path::new(r"C:\work\plum.png");
-            assert_eq!(placed(&home, "/mnt/c/work/plum.png"), on_c);
-            assert_eq!(placed(Path::new(r"C:\work"), "/mnt/c/work/plum.png"), on_c);
-        }
+        let on_c = Path::new(r"C:\work\plum.png");
+        assert_eq!(placed(&home, "/mnt/c/work/plum.png"), on_c);
+        assert_eq!(placed(Path::new(r"C:\work"), "/mnt/c/work/plum.png"), on_c);
     }
 
     #[test]
@@ -440,6 +526,21 @@ mod tests {
             fs::write(root.join(name), bytes).unwrap();
             assert_eq!(told(name, &reach).is_ok(), is_shown, "{name}");
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_picture_that_grows_after_it_was_found_is_not_read_whole() {
+        let root = folder("board-grows");
+        let reach = Reach::of(Some(&root), &[], false);
+        let file = root.join("plum.png");
+        fs::write(&file, png(4, 3)).unwrap();
+        let found = find("plum.png", &reach).unwrap();
+        let grows = |to| File::options().write(true).open(&file).unwrap().set_len(to);
+        grows(HEAVIEST).unwrap();
+        assert_eq!(found.read().map(|bytes| bytes.len() as u64), Ok(HEAVIEST));
+        grows(HEAVIEST + 1).unwrap();
+        assert_eq!(found.read(), Err(TOO_LARGE));
         fs::remove_dir_all(root).unwrap();
     }
 
