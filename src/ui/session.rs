@@ -1,7 +1,7 @@
 use super::asker::{About, LINES_SENT};
 use super::autoscroll::{self, Autoscroll, Autoscrolls, autoscrolled};
 use super::changes::review;
-use super::composer::{Adding, Composer};
+use super::composer::{Act, Adding, Composer};
 use super::list::counted_problems;
 use super::motion::Arrivals;
 use super::naming::Naming;
@@ -60,6 +60,7 @@ mod cards;
 mod code;
 mod desk;
 mod diagram;
+mod elsewhere;
 mod entries;
 mod figures;
 mod finding;
@@ -88,6 +89,7 @@ use aside::Aside;
 use back::Back;
 use board::BoardView;
 use diagram::Diagrams;
+use elsewhere::Away;
 use entries::{Row, Unfolded};
 use finding::Search;
 use gallery::Gallery;
@@ -141,6 +143,7 @@ pub struct SessionTab {
     _proving: Option<Task<()>>,
     _proving_ahead: Option<Task<()>>,
     _held_back: Option<Task<()>>,
+    away: Away,
     _noting: Subscription,
     _released: Option<Subscription>,
     known: HashSet<String>,
@@ -280,6 +283,7 @@ impl SessionTab {
             _proving: None,
             _proving_ahead: None,
             _held_back: None,
+            away: Away::default(),
             _noting: cx.observe_self(Self::note_tab),
             _released: None,
             known: HashSet::new(),
@@ -1144,6 +1148,7 @@ impl SessionTab {
             self.adopt(cx);
         }
         self.look_at_terminal(cx);
+        self.look_elsewhere(cx);
         self.be_in_front(cx);
         let Some(id) = self.id.clone() else {
             return cx.notify();
@@ -1611,15 +1616,11 @@ impl SessionTab {
         let hub = self.hub.read(cx);
         let (record, live) = (self.record(cx), self.live(cx));
         let job = self.job(cx).cloned();
-        let is_known = live.is_some()
-            || self.id.as_ref().is_some_and(|id| {
-                let mut hidden = hub.live.hidden.iter();
-                hidden.any(|session| session.id == *id)
-            });
-        let elsewhere = is_known && job.is_none() && !self.is_open_here();
+        let elsewhere = self.place_elsewhere(cx);
         let tally = record.map(|record| &record.tally);
         let below = self.reading && self.takes_messages(cx);
         let is_told_below = self.reading && self.situation(cx).is_some();
+        let is_told_there = is_told_below && self.told_elsewhere(cx).is_some();
         let goes_on = self.stands(cx).is_some_and(Activity::goes_on);
         let asks = matches!(self.standing(cx).doing, Doing::Permission(_));
         let progress = self
@@ -1655,6 +1656,8 @@ impl SessionTab {
         .join(" · ");
         let can_continue =
             !self.is_open_here() && (job.is_some() || record.is_some_and(launch::can_resume));
+        let goes_to_terminal =
+            can_continue && job.is_none() && elsewhere.is_none() && !self.is_held_back();
         let fill = self
             .id
             .as_ref()
@@ -1664,16 +1667,14 @@ impl SessionTab {
         let archived = record.filter(|record| record.archived);
         let archived = archived.map(|record| BTreeSet::from([record.id.clone()]));
         let is_told = live.is_some() || job.is_some() || self.is_open_here() || can_continue;
-        let place = match record.map(|record| record.origin) {
+        let is_in_app = record.is_some_and(|record| record.origin == Origin::App);
+        let place = match elsewhere {
             _ if archived.is_some() => Some("Archived"),
-            _ if !elsewhere && can_continue => None,
-            Some(Origin::App) if !elsewhere && agent == Agent::Antigravity => {
+            Some(place) => (!is_told_there).then_some(place.label()),
+            None if is_in_app && agent == Agent::Antigravity && !can_continue => {
                 Some("In the Antigravity app, read only")
             }
-            _ if !elsewhere => None,
-            Some(Origin::Editor) => Some("Open in VS Code"),
-            Some(Origin::App) => Some("Open in its app"),
-            _ => Some("Open in another terminal"),
+            None => None,
         };
         let about = h_flex()
             .flex_1()
@@ -1746,12 +1747,12 @@ impl SessionTab {
                 )
             })
             .children(self.id.clone().map(|id| {
-                tool("review", IconName::GitCompare, "Review changes").on_click(
-                    cx.listener(move |this, _, _, cx| {
+                tool("review", IconName::GitCompare, "Review changes").on_click(cx.listener(
+                    move |this, _, _, cx| {
                         this.hub
                             .update(cx, |hub, cx| hub.open(review(hub, &id, None), cx));
-                    }),
-                )
+                    },
+                ))
             }))
             .children(self.id.as_ref().map(|_| {
                 tool(
@@ -1766,16 +1767,13 @@ impl SessionTab {
                 .selected(self.details.is_some())
                 .on_click(cx.listener(|this, _, _, cx| this.turn_details(cx)))
             }))
-            .children(self.in_beacon(cx).map(|beacon| {
-                let key = beacon.key.clone();
+            .children(self.in_beacon(cx).filter(|_| !is_told_there).map(|_| {
                 Button::new("show-window")
                     .ghost()
                     .xsmall()
-                    .label("Show its window")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let key = key.clone();
-                        this.hub.update(cx, |hub, cx| hub.show_window(key, cx));
-                    }))
+                    .label(Act::Show.label())
+                    .tooltip(Act::Show.about())
+                    .on_click(cx.listener(|this, _, window, cx| this.act(Act::Show, window, cx)))
             }))
             .children(job.clone().filter(|job| job.running).map(|job| {
                 tool("stop-job", IconName::CircleStop, "Stop").on_click(cx.listener(
@@ -1806,25 +1804,26 @@ impl SessionTab {
                             .update(cx, |hub, cx| hub.set_archived(&id, false, cx));
                     }))
             }))
-            .when(can_continue, |this| {
+            .when(can_continue && job.is_some(), |this| {
                 this.child(
-                    Button::new("continue")
+                    Button::new("attach")
                         .xsmall()
-                        .map(|button| if elsewhere { button } else { button.primary() })
-                        .loading(self.is_proving)
-                        .label(if job.is_some() {
-                            "Attach"
-                        } else {
-                            "Resume here"
-                        })
-                        .tooltip(match (&job, elsewhere) {
-                            (Some(_), _) => "Open background session terminal",
-                            (_, true) => {
-                                "Open the session in this tab too. Close it elsewhere first so only one writes to it"
-                            }
-                            _ => "Resume session here where you left off",
-                        })
+                        .primary()
+                        .label("Attach")
+                        .tooltip("Open background session terminal")
                         .on_click(cx.listener(|this, _, window, cx| this.resume(window, cx))),
+                )
+            })
+            .when(goes_to_terminal, |this| {
+                this.child(
+                    Button::new("terminal")
+                        .xsmall()
+                        .loading(self.is_proving)
+                        .label(Act::Terminal.label())
+                        .tooltip(Act::Terminal.about())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.act(Act::Terminal, window, cx);
+                        })),
                 )
             });
         h_flex()
@@ -1858,27 +1857,34 @@ impl SessionTab {
         beacon.filter(|_| !self.is_open_here() && self.job(cx).is_none())
     }
 
-    fn ending(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let ink = ink(cx);
-        let terminal = self.terminal.as_ref()?;
-        let code = terminal.read(cx).exit_code()?;
-        let stopped = terminal.read(cx).was_stopped();
+    fn how_it_ended(&self, cx: &App) -> Option<String> {
+        let terminal = self.terminal.as_ref()?.read(cx);
+        let code = terminal.exit_code()?;
         let what = if self.program.is_some() {
             "This"
         } else {
             "This session"
         };
+        Some(if terminal.was_stopped() {
+            "Stopped by you".to_owned()
+        } else if terminal.is_lost() {
+            format!("{what} ended unexpectedly")
+        } else if code == 0 {
+            format!("{what} has ended")
+        } else {
+            format!("{what} ended with code {code}")
+        })
+    }
+
+    fn ending(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let ink = ink(cx);
+        let told = self.how_it_ended(cx)?;
+        let terminal = self.terminal.as_ref()?;
+        let code = terminal.read(cx).exit_code()?;
+        let stopped = terminal.read(cx).was_stopped();
         Some(
             foot(cx)
-                .child(div().flex_1().text_color(ink.muted).child(if stopped {
-                    "Stopped by you".to_owned()
-                } else if terminal.read(cx).is_lost() {
-                    format!("{what} ended unexpectedly")
-                } else if code == 0 {
-                    format!("{what} has ended")
-                } else {
-                    format!("{what} ended with code {code}")
-                }))
+                .child(div().flex_1().text_color(ink.muted).child(told))
                 .when(self.reported > 0, |this| {
                     let terminal = terminal.clone();
                     this.child(
@@ -1970,7 +1976,10 @@ impl Render for SessionTab {
         let is_asleep = nap.is_some();
         let ending = match nap {
             Some(nap) => talk.is_none().then(|| self.asleep_bar(nap, cx)),
-            None => self.ending(cx).map(Div::into_any_element),
+            None => self
+                .ending(cx)
+                .filter(|_| talk.is_none())
+                .map(Div::into_any_element),
         };
         let live = self.live(cx);
         let asks = live.and_then(|live| live.beacon.as_ref()?.asks.clone());

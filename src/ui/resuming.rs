@@ -7,7 +7,7 @@ use crate::agents::{Agent, accounts, launch};
 use crate::files;
 use crate::installing::{self, SignIn};
 use crate::keeper::{Keeper, Program};
-use crate::live::Activity;
+use crate::live::{self, Activity, LiveSession};
 use crate::settings::Interrupted;
 use crate::terminal::holds;
 use crate::wsl;
@@ -113,7 +113,7 @@ impl Hub {
             if !is_due {
                 continue;
             }
-            if !self.needs_proof(&id) {
+            if !self.needs_proof(&id, cx) {
                 self.look_and_resume(id, cx);
                 continue;
             }
@@ -141,14 +141,17 @@ impl Hub {
         cx.notify();
     }
 
-    pub fn needs_proof(&self, session: &str) -> bool {
-        self.keeper.is_some() || self.state.running.contains_key(session)
+    pub fn needs_proof(&self, session: &str, cx: &App) -> bool {
+        self.keeper.is_some()
+            || self.state.running.contains_key(session)
+            || self.elsewhere(session, cx).is_some()
     }
 
     pub fn may_still_run(&self, id: &str, cx: &App) -> Task<Option<Cannot>> {
         let (keeper, program) = (self.keeper.clone(), self.state.running.get(id).cloned());
         let (id, session) = (id.to_owned(), self.session(id).cloned());
         let home = self.paths.home.clone();
+        let pid = self.elsewhere(&id, cx).and_then(LiveSession::pid);
         cx.background_spawn(async move {
             let runs = |keeper: &Keeper| {
                 let session = session.as_ref();
@@ -157,7 +160,8 @@ impl Hub {
             };
             match keeper.as_ref().map_or(io::Result::Ok(false), runs) {
                 Ok(true) => Some(Cannot::Elsewhere),
-                Ok(false) => program.filter(Program::lives).map(|_| Cannot::NoAnswer),
+                Ok(false) if program.as_ref().is_some_and(Program::lives) => Some(Cannot::NoAnswer),
+                Ok(false) => live::is_open(&home, &id, pid).then_some(Cannot::Elsewhere),
                 Err(_) => Some(Cannot::NoAnswer),
             }
         })

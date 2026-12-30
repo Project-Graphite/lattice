@@ -543,7 +543,7 @@ fn subject_of(open: &Open) -> (Subject, Sort) {
         Open::Session(id) | Open::Aside(id) | Open::Message { session: id, .. } => {
             (Subject::Session(id.clone()), Sort::Conversation)
         }
-        Open::Resume(id) => (Subject::Session(id.clone()), Sort::Terminal),
+        Open::Resume(id) | Open::Act(id, _) => (Subject::Session(id.clone()), Sort::Terminal),
         Open::NewSession { .. } | Open::Run { .. } | Open::Ask { .. } => {
             (Subject::Own, Sort::Terminal)
         }
@@ -1609,6 +1609,7 @@ impl Workspace {
         match open {
             Open::Session(id)
             | Open::Resume(id)
+            | Open::Act(id, _)
             | Open::Aside(id)
             | Open::Message { session: id, .. } => {
                 let kept = hub.update(cx, |hub, _| hub.without_tab.remove(&id));
@@ -2035,6 +2036,7 @@ impl Workspace {
         keep |= matches!(
             open,
             Open::Resume(_)
+                | Open::Act(..)
                 | Open::NewSession { .. }
                 | Open::Run { .. }
                 | Open::Ask { .. }
@@ -2043,6 +2045,7 @@ impl Workspace {
         );
         if let Open::Session(id)
         | Open::Resume(id)
+        | Open::Act(id, _)
         | Open::Aside(id)
         | Open::Message { session: id, .. } = &open
             && let Some(at) = self.parked_session(id, cx)
@@ -2129,6 +2132,9 @@ impl Workspace {
         match (self.entry(id).view.clone(), open) {
             (View::Session(view), Open::Resume(_)) => {
                 view.update(cx, |view, cx| view.resume(window, cx));
+            }
+            (View::Session(view), Open::Act(_, act)) => {
+                view.update(cx, |view, cx| view.act(act, window, cx));
             }
             (
                 View::Preferences(view),

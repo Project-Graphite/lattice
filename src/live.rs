@@ -110,6 +110,10 @@ impl LiveSession {
         }
     }
 
+    pub fn pid(&self) -> Option<u32> {
+        self.beacon.as_ref()?.pid
+    }
+
     pub fn is_told_by_beacon(&self) -> bool {
         let beacon = self.beacon.as_ref();
         beacon.is_some_and(|beacon| !beacon.is_only_listed)
@@ -719,6 +723,15 @@ fn its_file(home: &Path, pid: u32) -> Option<Running> {
         .filter_map(|sessions| files::json::<Running>(&sessions.join(format!("{pid}.json"))))
         .filter(Running::is_the_one)
         .max_by_key(|running| running.status_updated_at)
+}
+
+pub fn runner_of(home: &Path, id: &str) -> Option<(u32, Option<String>)> {
+    let running = running(home).find(|running| running.session_id == id)?;
+    Some((running.pid, running.entrypoint))
+}
+
+pub fn is_open(home: &Path, id: &str, pid: Option<u32>) -> bool {
+    pid.is_some_and(is_running) || runner_of(home, id).is_some()
 }
 
 pub fn session_of(home: &Path, pid: u32) -> Option<String> {

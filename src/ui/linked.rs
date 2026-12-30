@@ -37,6 +37,16 @@ impl Hub {
         self.has_taken_over(id) || self.terminal_of(id, cx).is_some()
     }
 
+    pub(super) fn listed(&self, id: &str) -> Option<&LiveSession> {
+        let mut known = self.live.sessions.iter().chain(&self.live.hidden);
+        known.find(|session| session.id == id)
+    }
+
+    pub(super) fn elsewhere(&self, id: &str, cx: &App) -> Option<&LiveSession> {
+        self.listed(id)
+            .filter(|_| !self.runs_here(id, cx) && !self.is_asleep(id) && self.job(id).is_none())
+    }
+
     pub(super) fn link(&mut self, id: &str, link: Linked, cx: &mut Context<Self>) {
         let activity = link.activity;
         let before = self.links.insert(id.to_owned(), link.clone());

@@ -126,6 +126,7 @@ use beacon_core::history::HistoryEntry;
 use beacon_core::prompts::{self, PromptPath};
 use beacon_core::{Decision, PendingDecision, PermissionKind, Request, redact};
 use changes::Proposal;
+use composer::Act;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
@@ -175,6 +176,7 @@ impl Paths {
 pub enum Open {
     Session(String),
     Resume(String),
+    Act(String, Act),
     Aside(String),
     Message {
         session: String,

@@ -144,6 +144,7 @@ impl Workspace {
             Open::Kept(open) => self.elsewhere(open, cx),
             Open::Session(id)
             | Open::Resume(id)
+            | Open::Act(id, _)
             | Open::Aside(id)
             | Open::Message { session: id, .. }
             | Open::Member(Member::Session { id, .. }) => {

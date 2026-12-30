@@ -117,6 +117,7 @@ Before Lattice resumes a session, by itself or because you ask, it checks that t
 answer that it doesn't hold it, or be gone itself, and no program may still have it open. For that Lattice looks at the
 agents running on the PC and in WSL, their commands, and the session files they use. If one has it open, Lattice says
 **Session open elsewhere**. Without an answer, the tab says **No response**. In both cases it isn't opened a second time.
+**Bring it here** asks the same question every second and opens the session once nothing has it open.
 
 Sessions that Lattice drives without a terminal, such as a Codex conversation that you go on with in Lattice, run in Lattice
 itself and end with it.

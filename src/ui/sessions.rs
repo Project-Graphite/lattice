@@ -3,6 +3,7 @@ mod tree;
 
 use super::background;
 use super::changes::review;
+use super::composer::Act;
 use super::copies::copy_item;
 use super::deleting;
 use super::desk::{Desk, elsewhere};
@@ -979,6 +980,7 @@ impl SessionsPanel {
         let job = hub.read(cx).job(&id).cloned();
         let idle = job.is_none() && live.is_none();
         let asleep = hub.read(cx).is_asleep(&id);
+        let is_elsewhere = hub.read(cx).elsewhere(&id, cx).is_some();
         let tab = hub.read(cx).tabs.get(&id).and_then(WeakEntity::upgrade);
         let remote = tab.clone().filter(|tab| tab.read(cx).can_go_remote(cx));
         let call = tab.as_ref().and_then(|tab| call_item(tab, cx));
@@ -990,19 +992,20 @@ impl SessionsPanel {
         PopupMenu::build(window, cx, move |menu, window, cx| {
             let mut menu = grows(menu.min_w(px(190.)), window);
             if job.is_some() || record.as_ref().is_some_and(can_resume) {
-                let id = id.clone();
-                menu = menu.item(entry(
-                    &hub,
-                    if job.is_some() {
-                        "Attach"
-                    } else if asleep {
-                        "Wake"
-                    } else {
-                        "Continue session"
-                    },
-                    IconName::Play,
-                    move |hub, _, cx| hub.open(Open::Resume(id.clone()), cx),
-                ));
+                let act = |act| Open::Act(id.clone(), act);
+                let (label, glyph, open) = if job.is_some() {
+                    ("Attach", IconName::Play, Open::Resume(id.clone()))
+                } else if asleep {
+                    ("Wake", IconName::Play, Open::Resume(id.clone()))
+                } else if is_elsewhere {
+                    (Act::Bring.label(), IconName::Play, act(Act::Bring))
+                } else {
+                    let label = "Open in its terminal";
+                    (label, IconName::SquareTerminal, act(Act::Terminal))
+                };
+                menu = menu.item(entry(&hub, label, glyph, move |hub, _, cx| {
+                    hub.open(open.clone(), cx);
+                }));
             }
             if let Some(tab) = tab {
                 menu = menu.item(entry(&tab, "Put to sleep", IconName::Moon, |tab, _, cx| {
@@ -1159,7 +1162,7 @@ impl SessionsPanel {
                 let (key, session_id) = (beacon.key.clone(), beacon.key);
                 menu = menu.separator().item(entry(
                     &hub,
-                    "Show its window",
+                    Act::Show.label(),
                     IconName::AppWindow,
                     move |hub, _, cx| hub.show_window(key.clone(), cx),
                 ));

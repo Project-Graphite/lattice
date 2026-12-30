@@ -11,7 +11,7 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+Shift+I` | Switch a session between terminal and conversation view |
 | `Ctrl+Shift+D` | Go to the session's board and back |
 | `Alt+M`, `Alt+E`, `Alt+P` | In conversation view, choose the model, effort and permissions (`Shift+Tab` cycles permission modes) |
-| `Ctrl+Enter`, `Esc` | In conversation view, send immediately while the agent is working, or stop the current turn |
+| `Ctrl+Enter`, `Esc` | In conversation view, send immediately while the agent is working, or stop the current turn. With an empty message box, `Ctrl+Enter` presses **Go on** when a session was interrupted, or **Show it** or **Bring it here** when it is open somewhere else |
 | `Alt+Y`, `Alt+N`, `Alt+1` to `Alt+9` | In conversation view, allow or deny a request, or pick an answer |
 | `Enter`, `Shift+Enter` | Send a message or insert a new line (switch to `Ctrl+Enter` to send under **Settings > Agents**) |
 | `Ctrl+A`, `Ctrl+Shift+Left`, `Right`, `Up`, `Down` | In a message box or terminal agent prompt, select all, select by word, or select to the start or end |
