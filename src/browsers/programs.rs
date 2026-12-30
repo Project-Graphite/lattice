@@ -49,6 +49,29 @@ pub fn user_data(program: &Path) -> Option<PathBuf> {
     Some(Family::of(program)?.user_data(program, Path::new(&local)))
 }
 
+fn firefox_folders(program: &Path) -> &'static [&'static str] {
+    let file = program.file_name().unwrap_or_default().to_ascii_lowercase();
+    match file.to_str() {
+        Some("firefox.exe") => &[r"Mozilla\Firefox"],
+        Some("librewolf.exe") => &["librewolf"],
+        Some("waterfox.exe") => &[r"Waterfox\Waterfox", "Waterfox"],
+        Some("zen.exe") => &["zen"],
+        Some("floorp.exe") => &["Floorp"],
+        _ => &[],
+    }
+}
+
+pub fn firefox_data(program: &Path) -> Vec<PathBuf> {
+    std::env::var_os("APPDATA")
+        .into_iter()
+        .flat_map(|roaming| {
+            firefox_folders(program)
+                .iter()
+                .map(move |folder| Path::new(&roaming).join(folder))
+        })
+        .collect()
+}
+
 fn program_of(command: &str) -> PathBuf {
     let command = command.trim();
     PathBuf::from(match command.strip_prefix('"') {
@@ -100,5 +123,10 @@ mod tests {
             Family::of(Path::new(r"C:\nowhere\msedge.exe")),
             Some(Family::Edge)
         );
+        assert_eq!(
+            firefox_folders(Path::new(r"C:\Program Files\Mozilla Firefox\Firefox.exe")),
+            [r"Mozilla\Firefox"]
+        );
+        assert!(firefox_folders(Path::new(r"C:\nowhere\msedge.exe")).is_empty());
     }
 }

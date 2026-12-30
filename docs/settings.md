@@ -113,6 +113,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `links_in` | `"lattice"` | Where links open: `"lattice"`, `"windows"` (your default browser), or a browser chosen under **Settings > Web** |
 | `start_page` | `true` | Shows the start page in new web tabs instead of your home page |
 | `home_page` | `"https://www.google.com"` | Home page URL |
+| `bookmark_bar` | `null` | The bookmark bar in web tabs: `"always"`, `"start_page"` to show it only there, or `"never"`. `null` shows it once you have bookmarks |
 | `suggest_from` | `[]` | Browser profiles whose bookmarks and history provide address suggestions |
 | `extensions` | `[]` | Browser extensions enabled in web tabs, each given as its folder path in the browser profile. Windows only |
 | `pages_in_sonar` | `false` | Shows the sound of web pages as Lattice in SteelSeries Sonar. Page sound is then less isolated from the rest of the browser. Applies after you restart Lattice. Windows only |

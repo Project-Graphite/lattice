@@ -2,6 +2,8 @@
 mod apart_tests;
 mod asking;
 pub mod beside;
+#[cfg(test)]
+mod bookmark_tests;
 mod closed;
 #[cfg(test)]
 mod closing_tests;
@@ -168,6 +170,8 @@ actions!(
         NewTerminal,
         NewNote,
         NewWebTab,
+        SavePage,
+        ToggleBookmarks,
         CloseTab,
         ReopenTab,
         NextTab,
@@ -265,13 +269,15 @@ fn step_aside(hides: bool, window: &Window, cx: &App) {
     }
 }
 
-const COMMANDS: [(IconName, &dyn Action); 75] = [
+const COMMANDS: [(IconName, &dyn Action); 77] = [
     (IconName::Plus, &NewSession),
     (IconName::SquareTerminal, &NewTerminal),
     (IconName::BotMessageSquare, &AskAgent),
     (IconName::Paperclip, &AddToMessage),
     (IconName::Globe, &OpenSelected),
     (IconName::Globe, &NewWebTab),
+    (IconName::Star, &SavePage),
+    (IconName::Bookmark, &ToggleBookmarks),
     (IconName::SquarePen, &NewNote),
     (IconName::House, &ShowOverview),
     (IconName::Layers, &ShowStrata),
@@ -373,9 +379,22 @@ impl Choice {
 type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
 
-const DEEDS: [(&dyn Action, Deed); 58] = [
+const DEEDS: [(&dyn Action, Deed); 60] = [
     (&NewSession, Workspace::show_launcher),
     (&NewWebTab, Workspace::open_home_page),
+    (&SavePage, |this, window, cx| {
+        if let Some(View::Web(view) | View::Strata(view)) = this.active_view() {
+            view.update(cx, |view, cx| view.save_page(window, cx));
+        }
+    }),
+    (&ToggleBookmarks, |this, window, cx| {
+        if let Some(View::Web(view) | View::Strata(view)) = this.active_view() {
+            view.update(cx, |view, cx| view.toggle_bar(cx));
+            if !view.read(cx).is_typing(window, cx) {
+                this.focus_active(window, cx);
+            }
+        }
+    }),
     (&SetUpAgents, Workspace::set_up_agents),
     (&TakeTour, Workspace::take_tour),
     (&SendToStrata, Workspace::send_to_strata),
@@ -1129,6 +1148,7 @@ pub struct Workspace {
     message: Option<(SharedString, bool)>,
     messages: usize,
     undoable: bool,
+    brought_in: bool,
     covered: bool,
     working: BTreeSet<String>,
     asked: usize,
@@ -1341,6 +1361,10 @@ impl Workspace {
                     this.say(text.clone(), false, cx);
                     this.undoable = true;
                 }
+                HubEvent::BroughtIn(text) => {
+                    this.say(text.clone(), false, cx);
+                    this.brought_in = true;
+                }
                 HubEvent::Restart => {
                     if this.nothing_is_lost(true, window, cx) {
                         this.leave_all(cx);
@@ -1501,6 +1525,7 @@ impl Workspace {
             message: None,
             messages: 0,
             undoable: false,
+            brought_in: false,
             covered: false,
             working: BTreeSet::new(),
             asked: 0,
@@ -1841,6 +1866,15 @@ impl Workspace {
                     }
                     this.send_to(open.clone(), *to, window, cx);
                 }
+                WebEvent::Offer(id, at) => {
+                    let menu = match id {
+                        Some(id) => this.mark_menu(view, *id, window, cx),
+                        None => Some(view.update(cx, |view, cx| view.offer_bar(window, cx))),
+                    };
+                    if let Some(menu) = menu {
+                        this.show_menu(*at, menu, window, cx);
+                    }
+                }
                 WebEvent::Window(url) => {
                     let driven = view.read(cx).driven.as_ref();
                     if let Some(session) = driven.and_then(|driven| driven.session.upgrade()) {
@@ -1907,6 +1941,8 @@ impl Workspace {
             "closespace" => window.dispatch_action(Box::new(CloseWorkspace), cx),
             "spaceout" => window.dispatch_action(Box::new(MoveWorkspaceOut), cx),
             "tabout" => window.dispatch_action(Box::new(MoveTabOut), cx),
+            "star" => window.dispatch_action(Box::new(SavePage), cx),
+            "bookmarks" => window.dispatch_action(Box::new(ToggleBookmarks), cx),
             "newwindow" => window.dispatch_action(Box::new(NewWindow), cx),
             _ => {
                 if let Some(at) = key.strip_prefix("tab").and_then(|at| at.parse().ok()) {
@@ -3483,6 +3519,7 @@ impl Workspace {
         self.message = Some((text, failed));
         self.messages += 1;
         self.undoable = false;
+        self.brought_in = false;
         self._message = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(MESSAGE_FOR * if failed { 2 } else { 1 })

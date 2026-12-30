@@ -1,3 +1,5 @@
+mod marks;
+
 use super::parts::HubExt;
 use super::viewer::media::picture;
 use super::{Hub, HubEvent};
@@ -6,6 +8,9 @@ use crate::engine::TAKES_EXTENSIONS;
 use crate::extensions::{self, Extension, Kept};
 use crate::{pictures, settings};
 use gpui_kit::*;
+use marks::Marks;
+#[cfg(test)]
+pub use marks::read as read_marks;
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::PathBuf;
@@ -51,6 +56,7 @@ pub struct Browsing {
     from: BTreeSet<PathBuf>,
     chosen: Vec<Saved>,
     pub visits: Vec<Saved>,
+    pub marks: Marks,
     icons: HashMap<String, Arc<Image>>,
     asked: BTreeSet<String>,
     _settings: Subscription,
@@ -91,6 +97,7 @@ impl Browsing {
         let data = hub.read(cx).paths.data.clone();
         let visits = data.join("visits.json");
         let loading = cx.background_spawn(async move {
+            let kept = marks::read(&data);
             let cleared = browsers::clear_copies(&data);
             let browsers = browsers::installed()
                 .into_iter()
@@ -99,10 +106,11 @@ impl Browsing {
                     installed,
                 })
                 .collect::<Vec<_>>();
-            (browsers, settings::load::<Vec<Saved>>(&visits), cleared)
+            let visits = settings::load::<Vec<Saved>>(&visits);
+            (browsers, visits, cleared, kept)
         });
         cx.spawn(async move |this, cx| {
-            let (browsers, visits, cleared) = loading.await;
+            let (browsers, visits, cleared, kept) = loading.await;
             this.update(cx, |this, cx| {
                 this.browsers = browsers;
                 this.is_ready = true;
@@ -115,6 +123,7 @@ impl Browsing {
                         .hub
                         .fail(format!("Couldn't read browsing history: {error}"), cx),
                 }
+                this.take_marks(kept, cx);
                 cx.notify();
             })
         })
@@ -137,6 +146,7 @@ impl Browsing {
             from: BTreeSet::new(),
             chosen: Vec::new(),
             visits: Vec::new(),
+            marks: Marks::default(),
             icons: HashMap::new(),
             asked: BTreeSet::new(),
         };
@@ -238,7 +248,8 @@ impl Browsing {
     }
 
     pub fn suggest(&self, typed: &str) -> Vec<Saved> {
-        browsers::suggest(self.visits.iter().chain(&self.chosen), typed)
+        let saved = self.visits.iter().chain(self.marks.suggested());
+        browsers::suggest(saved.chain(&self.chosen), typed)
             .into_iter()
             .cloned()
             .collect()
@@ -275,6 +286,7 @@ impl Browsing {
             this.update(cx, |this, cx| {
                 if let Some(found) = found {
                     this.icons.insert(host, found);
+                    this.keep_marks(cx);
                     cx.notify();
                 }
             })

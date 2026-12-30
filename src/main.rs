@@ -9,6 +9,7 @@ mod away;
 mod base64;
 mod beacon;
 mod board;
+mod bookmarks;
 mod browsers;
 mod build_output;
 mod cards;

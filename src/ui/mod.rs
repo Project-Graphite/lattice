@@ -6,6 +6,7 @@ pub mod autoscroll;
 mod background;
 mod beacon_settings;
 mod begun;
+mod bring_in;
 mod browser_links;
 mod browser_settings;
 pub mod cast;
@@ -34,6 +35,7 @@ mod gathered;
 mod groups;
 mod handover;
 mod home;
+mod keeping;
 mod kinds;
 mod launcher;
 mod linked;
@@ -323,6 +325,7 @@ pub enum HubEvent {
     Save(PathBuf, Until),
     SettingsChanged,
     Undoable(SharedString),
+    BroughtIn(SharedString),
     FilesMoved(Vec<(PathBuf, PathBuf)>),
     FilesRemoved(Vec<PathBuf>),
     SessionDeleted(String),

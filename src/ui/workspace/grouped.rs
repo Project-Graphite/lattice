@@ -4,6 +4,7 @@ use crate::theme::ink;
 use crate::ui::groups::{Opened, new_group};
 use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::session::{SessionEvent, SessionTab};
+use crate::ui::web_state::{Browsing, browsing};
 use crate::ui::{Hub, Open};
 use gpui_kit::*;
 
@@ -277,18 +278,24 @@ impl Workspace {
     }
 
     pub(super) fn undo_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let shown = self.undoable && self.message.is_some() && self.hub.read(cx).can_undo_groups();
-        shown.then(|| {
+        let brought_in = self.brought_in && browsing(&self.hub, cx).read(cx).marks.can_take_back();
+        let undoes = brought_in || self.undoable && self.hub.read(cx).can_undo_groups();
+        (undoes && self.message.is_some()).then(|| {
             div()
                 .id("undo")
+                .debug_selector(|| "Undo".to_owned())
                 .pressable("Undo", ink(cx))
                 .flex_shrink_0()
                 .px_2()
                 .cursor_pointer()
                 .underline()
                 .child("Undo")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.hub.update(cx, |hub, cx| hub.undo_groups(cx));
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if brought_in {
+                        browsing(&this.hub, cx).update(cx, Browsing::take_back);
+                    } else {
+                        this.hub.update(cx, |hub, cx| hub.undo_groups(cx));
+                    }
                 }))
         })
     }

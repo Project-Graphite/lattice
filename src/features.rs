@@ -151,7 +151,11 @@ pub const FEATURES: &[Feature] = &[
         about: "Web pages inside Lattice. When off, links open in your browser.",
         icon: IconName::Globe,
         needs: system::WEB_ENGINE,
-        actions: &["lattice::NewWebTab"],
+        actions: &[
+            "lattice::NewWebTab",
+            "lattice::SavePage",
+            "lattice::ToggleBookmarks",
+        ],
         ..PLAIN
     },
     Feature {

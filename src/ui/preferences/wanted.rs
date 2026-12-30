@@ -282,6 +282,8 @@ const SETTINGS: &[(Page, &str, &[&str])] = &[
             "Open links in: web edge chrome firefox default",
             "New web tab shows: start page home page",
             "Home page: address start web browser tabs",
+            "Bookmark bar: favourites favorites show hide web tabs",
+            "Bookmarks: favourites favorites import bring in edge chrome brave firefox undo",
             "Suggest addresses from: bookmarks history profile privacy",
             "Extensions: add-ons plugins ad blocker edge chrome web tabs",
             "Show page sound as Lattice in Sonar: steelseries audio volume mixer name music video",

@@ -153,7 +153,12 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - Open one page, or every link, in any other installed browser and profile.
 - On Windows, right-click a link in a page to open it in a new tab, elsewhere in Lattice or in another browser. Links from a private tab stay private and never offer another browser.
 - On Windows, the volume mixer shows the sound of Lattice, its pages and its agents as **Lattice**. SteelSeries Sonar does so for agents, and for pages when you turn on **Show page sound as Lattice in Sonar** under **Settings > Web**.
-- Suggestions from your browsers' bookmarks and history are off by default.
+- **Bring in your bookmarks** from Edge, Chrome, Brave or Firefox under **Settings > Web**. Choose a browser and profile, see how many bookmarks it has, then copy them with their folders and order. Bringing them in again adds only what is new and leaves out what you removed in Lattice. **Undo** takes them out again. Your browser's own bookmarks never change.
+- The **bookmark bar** sits below the address, and what does not fit is in a menu at its end. Show it always, only on the start page or never. `Ctrl+Alt+D` switches it.
+- Press a bookmark to open it in the tab, or use the middle button or `Ctrl` to open it in the background. Right-click it to open it elsewhere, rename, edit or remove it. Drag it along the bar or into a folder.
+- The star at the address, or `Ctrl+D`, bookmarks the page or edits its bookmark. The address bar finds your bookmarks.
+- Bookmarks that run a script and pages of the browser itself, such as `edge://settings`, are left out. Lattice also reads LibreWolf, Waterfox, Zen and Floorp on Windows, and Chromium and Vivaldi on Linux. It does not read Opera, browsers installed with Flatpak, or Vivaldi on Windows.
+- Suggestions from your browsers' own bookmarks and history are off by default.
 - Claude Code, Codex and Antigravity can open, read and use pages when you ask them to, and on Windows read a page's errors and failed requests.
 
 ## Alerts
