@@ -75,6 +75,7 @@ mod source;
 mod standing;
 mod table;
 mod toss;
+mod unfinished;
 mod updater;
 mod usage;
 mod viewer;
@@ -116,7 +117,7 @@ use crate::mods::Mod;
 use crate::remote::{Ask, Remote};
 use crate::scopes::{Scope, Sight};
 use crate::scripts::Script;
-use crate::settings::{self, Settings, Shared, State, TabGroup};
+use crate::settings::{self, Autosave, Settings, Shared, State, TabGroup};
 use crate::setup::{Kind, Place};
 use crate::shared_mods::Brought;
 use crate::system;
@@ -328,6 +329,7 @@ pub enum HubEvent {
     Staged,
     Reviewed(String),
     MessageKept(PathBuf),
+    NotesKept,
     PagesKept,
     Restart,
     Close,
@@ -391,6 +393,7 @@ pub struct Hub {
     claude_limits: Vec<Limits>,
     _asking_claude: Option<Task<()>>,
     _keeping_drafts: Option<Task<()>>,
+    notes: Vec<unfinished::KeptNote>,
     _looking_again: Option<Task<()>>,
     repairing: Option<Task<()>>,
     met: HashSet<String>,
@@ -475,6 +478,7 @@ impl Hub {
             claude_limits: Vec::new(),
             _asking_claude: None,
             _keeping_drafts: None,
+            notes: Vec::new(),
             _looking_again: None,
             repairing: None,
             met: HashSet::new(),
@@ -594,6 +598,8 @@ impl Hub {
         this.watch_for_rest(cx);
         this.follow_jobs(cx);
         this.follow_wsl(cx);
+        this.bring_notes(cx);
+        this.clear_gone(cx);
         let data = this.paths.data.clone();
         cx.background_spawn(async move {
             composer::forget_pictures(&data);
@@ -1107,12 +1113,11 @@ impl Hub {
         cx.emit(HubEvent::MessageKept(root.to_owned()));
     }
 
-    fn commit(
+    fn carry_out(
         &mut self,
-        root: PathBuf,
-        message: String,
         done: &'static str,
         working: Task<Result<(), String>>,
+        used: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
         then: impl FnOnce(bool, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -1120,10 +1125,7 @@ impl Hub {
             let is_done = worked.is_ok();
             match worked {
                 Ok(()) => {
-                    let kept = this.state.commit_messages.get(&root);
-                    if kept.is_some_and(|kept| kept.trim() == message) {
-                        this.keep_commit_message(&root, "", cx);
-                    }
+                    used(this, cx);
                     this.say(done, cx);
                 }
                 Err(problem) => this.fail(problem, cx),
@@ -1162,6 +1164,7 @@ impl Hub {
         }
         let mut next = self.settings.clone();
         change(&mut next);
+        next.editor.autosave_moved = true;
         if let Err(error) = settings::save(&self.paths.settings, &next) {
             self.fail(format!("Couldn't save settings: {error}"), cx);
         }
@@ -1175,7 +1178,16 @@ impl Hub {
             return;
         }
         self.settings_read = found;
-        let read = settings::load(&self.paths.settings);
+        let read = settings::load::<Settings>(&self.paths.settings).map(|mut next| {
+            let editor = &next.editor;
+            if editor.autosave == Autosave::Off && !editor.autosave_moved {
+                match settings::settle_autosave(&self.paths.settings, &mut next, false) {
+                    Ok(()) => self.settings_read = Stamp::at(&self.paths.settings),
+                    Err(error) => eprintln!("Settings file left as it is: {error}"),
+                }
+            }
+            next
+        });
         self.settings_mistaken = read.is_err();
         match read {
             Ok(next) if next != self.settings => self.use_settings(next, cx),

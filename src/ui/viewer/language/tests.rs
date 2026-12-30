@@ -144,7 +144,7 @@ fn problems_renames_and_formatting_reach_the_editor_and_the_disk(cx: &mut TestAp
     };
     let mut settings = Settings {
         strata_url: "none".to_owned(),
-        ..Settings::default()
+        ..Settings::saved_by_hand()
     };
     settings.language.trusted.insert(folder.clone(), true);
     let state = State {
@@ -277,7 +277,7 @@ fn desktop_with<'a>(
     };
     let mut settings = Settings {
         strata_url: "none".to_owned(),
-        ..Settings::default()
+        ..Settings::saved_by_hand()
     };
     settings.language.trusted.insert(folder.clone(), true);
     let state = State {
@@ -863,7 +863,7 @@ fn a_server_needs_trust_and_one_that_keeps_stopping_stays_off(cx: &mut TestAppCo
     };
     let mut settings = Settings {
         strata_url: "none".to_owned(),
-        ..Settings::default()
+        ..Settings::saved_by_hand()
     };
     settings.language.servers.insert(
         "made".to_owned(),

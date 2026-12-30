@@ -890,6 +890,7 @@ impl SharedMods {
                 if let (Some(removed), Ok(answer)) = (&removed, &answer) {
                     this.texts.retain(|kept| kept.mod_id != *removed);
                     this.keep_texts(cx);
+                    this.on_hub(cx, |hub, cx| hub.forget_mod(removed, cx));
                     if let Some(folder) = answer["folder"].as_str() {
                         cx.open_with_system(folder.as_ref());
                     }

@@ -31,12 +31,13 @@ use crate::strata::{self, CREDENTIAL};
 use crate::theme::{corner, ink};
 use crate::ui::floating::DropdownMenu;
 use crate::ui::scroll::Scrolls;
+use crate::unfinished::Place;
 use crate::versions::{self, Install};
 use crate::{beacon, remote, settings, system};
 use added::{Added, Line, boxed, line, review, runs};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{Disableable, Icon, Sizable, StyledExt, h_flex, v_flex};
@@ -176,7 +177,7 @@ pub struct Customise {
     original_kept: bool,
     is_shown: bool,
     added: Entity<Added>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 fn connection(watched: Option<bool>, runs: bool, is_installed: bool) -> (bool, &'static str) {
@@ -233,16 +234,27 @@ fn titled(title: &'static str, text: &'static str, cx: &App) -> Div {
 
 impl Customise {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let kept = hub.read(cx).unfinished(&Place::Request);
+        let kept = kept.unwrap_or_default().to_owned();
         let request = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("Example: add a button to open our team's build page")
                 .auto_grow(3, 10)
+                .default_value(kept)
         });
         let find =
             cx.new(|cx| InputState::new(window, cx).placeholder("Find a shortcut by name or keys"));
         let added = cx.new(|cx| Added::new(hub.clone(), window, cx));
         let mut this = Self {
             _subscriptions: [
+                cx.subscribe(&request, |this, request, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let text = request.read(cx).value();
+                        this.hub.update(cx, |hub, cx| {
+                            hub.keep_unfinished(Place::Request, &text, cx);
+                        });
+                    }
+                }),
                 cx.observe(&find, |_, _, cx| cx.notify()),
                 cx.observe(&hub, |_, _, cx| cx.notify()),
                 cx.observe(&added, |_, _, cx| cx.notify()),
@@ -1466,6 +1478,7 @@ impl Customise {
         );
         self.preparing = true;
         cx.notify();
+        let sent = request.clone();
         let preparing = async move {
             let lattice = versions::program().map_err(|error| error.to_string())?;
             let (cwd, brief) = if level == Level::App {
@@ -1481,15 +1494,18 @@ impl Customise {
         spawn_then(cx, preparing, move |this, prepared, cx| {
             this.preparing = false;
             this.hub.update(cx, |hub, cx| match prepared {
-                Ok((cwd, prompt)) => hub.open(
-                    Open::Ask {
-                        agent,
-                        cwd,
-                        prompt,
-                        picks: Picks::default(),
-                    },
-                    cx,
-                ),
+                Ok((cwd, prompt)) => {
+                    hub.used(&Place::Request, &sent, cx);
+                    hub.open(
+                        Open::Ask {
+                            agent,
+                            cwd,
+                            prompt,
+                            picks: Picks::default(),
+                        },
+                        cx,
+                    );
+                }
                 Err(problem) => hub.fail(problem, cx),
             });
             cx.notify();
@@ -1986,5 +2002,35 @@ mod tests {
         for (_, name, manifest) in EXAMPLES {
             assert_eq!(mods::parse(manifest).unwrap().name, name);
         }
+    }
+
+    #[cfg(windows)]
+    #[gpui_kit::test]
+    fn the_request_for_a_change_waits_until_an_agent_has_it(cx: &mut TestAppContext) {
+        let told = Told::new("requested", cx);
+        let hub = told.hub.clone();
+        let opened = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|window, cx| cx.new(|cx| Customise::new(hub.clone(), window, cx)))
+        };
+        let page = opened(told.cx);
+        page.update_in(told.cx, |page, window, cx| {
+            page.request.clone().update(cx, |request, cx| {
+                request.replace_all("Paint it green", window, cx);
+            });
+        });
+        told.cx.run_until_parked();
+        drop(page);
+        let page = opened(told.cx);
+        page.read_with(told.cx, |page, cx| {
+            assert_eq!(page.request.read(cx).value(), "Paint it green");
+        });
+        hub.update(told.cx, |hub, cx| {
+            hub.used(&Place::Request, "Paint it", cx);
+            assert_eq!(hub.unfinished(&Place::Request), Some("Paint it green"));
+            hub.used(&Place::Request, "Paint it green", cx);
+            assert_eq!(hub.unfinished(&Place::Request), None);
+        });
+        drop((page, hub));
+        told.end();
     }
 }

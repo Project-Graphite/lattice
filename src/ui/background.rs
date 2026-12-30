@@ -4,6 +4,7 @@ use super::parts::{spawn_then, spawn_then_in};
 use crate::agents::SessionRecord;
 use crate::agents::background::{self, Job, Removal, Start};
 use crate::live::Activity;
+use crate::unfinished::Place;
 use crate::wsl;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::ButtonVariant;
@@ -66,6 +67,7 @@ impl Hub {
         &mut self,
         start: Start,
         desk: Entity<Desk>,
+        sent: Option<(Place, String)>,
         cx: &mut Context<Self>,
     ) {
         let space = desk.read(cx).space;
@@ -74,6 +76,9 @@ impl Hub {
         let starting = async move { background::start(&home, &start, &settings) };
         spawn_then(cx, starting, move |this, started, cx| match started {
             Ok(job) => {
+                if let Some((place, request)) = sent {
+                    this.used(&place, &request, cx);
+                }
                 this.indexer.refresh();
                 wsl::nudge();
                 if let Some(job) = job {
@@ -103,7 +108,7 @@ impl Hub {
             resume: Some(session.id.clone()),
             ..Start::default()
         };
-        self.start_in_background(start, desk, cx);
+        self.start_in_background(start, desk, None, cx);
     }
 
     pub fn stop_job(&mut self, job: Job, cx: &mut Context<Self>) {

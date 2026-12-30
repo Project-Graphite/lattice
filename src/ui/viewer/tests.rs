@@ -33,7 +33,7 @@ struct Opened<'a> {
 }
 
 fn open<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> Opened<'a> {
-    open_with(cx, name, text, Settings::default())
+    open_with(cx, name, text, Settings::saved_by_hand())
 }
 
 fn open_with<'a>(
@@ -132,7 +132,7 @@ fn what_an_agent_changed_is_kept_and_undone_in_the_file(cx: &mut TestAppContext)
         "message":{"content":"Oil the hinge"}});
     fs::write(talks.join("gate.jsonl"), format!("{asks}\n{edit}\n")).unwrap();
     let written = "gate\noiled hinge\nand more oil\npost\nmine\nlast\n";
-    let mut opened = open_in(cx, folder, "gate.txt", written, Settings::default());
+    let mut opened = open_in(cx, folder, "gate.txt", written, Settings::saved_by_hand());
     let file = opened.file.clone();
     let hub = file.read_with(opened.cx, |file, _| file.hub.clone());
     let until = |opened: &mut Opened, done: &dyn Fn(&FileTab, &Hub) -> bool| {
@@ -331,7 +331,7 @@ fn with_an_oiled_hinge<'a>(
     let asks = json!({"type":"user","timestamp":"2026-12-22T10:00:00Z","cwd":folder,
         "message":{"content":"Oil the hinge"}});
     fs::write(talks.join("gate.jsonl"), format!("{asks}\n{edit}\n")).unwrap();
-    let opened = open_in(cx, folder, "gate.txt", written, Settings::default());
+    let opened = open_in(cx, folder, "gate.txt", written, Settings::saved_by_hand());
     let started = Instant::now();
     let mut is_live = false;
     while opened.file.read_with(opened.cx, |file, _| {
@@ -435,7 +435,7 @@ fn a_new_file_is_undone_only_as_it_was_seen(cx: &mut TestAppContext) {
     let asks = json!({"type":"user","timestamp":"2026-12-22T10:00:00Z","cwd":folder,
         "message":{"content":"Make the gate"}});
     fs::write(talks.join("gate.jsonl"), format!("{asks}\n{made}\n")).unwrap();
-    let mut opened = open_in(cx, folder, "gate.txt", written, Settings::default());
+    let mut opened = open_in(cx, folder, "gate.txt", written, Settings::saved_by_hand());
     let file = opened.file.clone();
     let hub = file.read_with(opened.cx, |file, _| file.hub.clone());
     let told = Rc::<RefCell<Vec<String>>>::default();
@@ -591,6 +591,91 @@ fn a_note_stays_with_its_lines_until_it_is_dropped(cx: &mut TestAppContext) {
     drop(remark);
     opened.cx.run_until_parked();
     assert!(ends(opened.cx).is_empty());
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_note_that_is_not_finished_waits_at_its_lines(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "unsaid.txt", "gate\nhinge\npost\n");
+    let path = opened.folder.join("unsaid.txt");
+    let file = opened.file.clone();
+    let hub = file.read_with(opened.cx, |file, _| file.hub.clone());
+    let sent = Rc::<RefCell<Vec<Entity<Remark>>>>::default();
+    let heard = sent.clone();
+    let _hearing = opened.cx.update(|_, cx| {
+        cx.subscribe(&hub, move |_, event, _| {
+            if let HubEvent::Open(Open::Remark { remark, .. }) = event {
+                heard.borrow_mut().push(remark.clone());
+            }
+        })
+    });
+    let ends = |file: &Entity<FileTab>, cx: &mut VisualTestContext| {
+        file.update(cx, |file, cx| {
+            let ends = file.remark_ends(cx).into_iter();
+            ends.map(|(line, _)| line).collect::<Vec<_>>()
+        })
+    };
+    let kept = |cx: &mut VisualTestContext| {
+        hub.read_with(cx, |hub, _| {
+            let notes = hub.state.notes.iter();
+            notes.map(|note| note.words.clone()).collect::<Vec<_>>()
+        })
+    };
+    let note = |words: &str, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| file.update(cx, |file, cx| file.go_to(2, 1, window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| file.update(cx, |file, cx| file.remark_here(window, cx)));
+        cx.run_until_parked();
+        cx.simulate_input(words);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    };
+    note("", opened.cx);
+    assert!(kept(opened.cx).is_empty() && ends(&file, opened.cx).is_empty());
+    note("Oil it", opened.cx);
+    assert!(sent.borrow().is_empty());
+    assert_eq!(
+        (kept(opened.cx), ends(&file, opened.cx)),
+        (vec!["Oil it".to_owned()], vec![1])
+    );
+    let again = opened.again(false);
+    assert_eq!(ends(&again, opened.cx), [1]);
+
+    let remark = hub.read_with(opened.cx, |hub, _| hub.notes().next().unwrap().clone());
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| write(file, remark.clone(), window, cx));
+    });
+    opened.cx.run_until_parked();
+    opened.cx.simulate_keystrokes("enter");
+    opened.cx.run_until_parked();
+    assert_eq!(*sent.borrow(), std::slice::from_ref(&remark));
+    assert_eq!(ends(&file, opened.cx), [1]);
+    hub.read_with(opened.cx, |hub, _| assert_eq!(hub.notes().count(), 0));
+    remark.update(opened.cx, Remark::drop_it);
+    opened.cx.run_until_parked();
+    assert!(kept(opened.cx).is_empty());
+    drop(remark);
+    sent.borrow_mut().clear();
+
+    note("Paint it", opened.cx);
+    fs::write(&path, "fence\nwall\ngate\nhinge\npost\nhinge\n").unwrap();
+    hub.update(opened.cx, |hub, cx| {
+        hub.notes.clear();
+        hub.bring_notes(cx);
+    });
+    let again = opened.again(false);
+    assert_eq!(ends(&again, opened.cx), [3]);
+    let moved = opened.folder.join("moved.txt");
+    again.update_in(opened.cx, |file, window, cx| {
+        file.moved_to(moved.clone(), window, cx);
+        assert_eq!(file.unfinished_notes(cx), 1);
+    });
+    let remark = hub.read_with(opened.cx, |hub, _| hub.notes().next().unwrap().clone());
+    remark.update(opened.cx, Remark::drop_it);
+    opened.cx.run_until_parked();
+    assert!(kept(opened.cx).is_empty() && ends(&again, opened.cx).is_empty());
+    drop(remark);
     opened.done();
 }
 
@@ -1291,6 +1376,185 @@ fn unsaved_text_comes_back_when_the_file_is_opened_again(cx: &mut TestAppContext
         let editor = file.code().unwrap().editor.read(cx);
         assert_eq!(editor.value(), "new one\n");
     });
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn unsaved_text_that_comes_back_is_autosaved_unless_the_file_changed(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "comes-back.txt", "one\n");
+    let path = opened.folder.join("comes-back.txt");
+    let hub = opened.file.read_with(opened.cx, |file, _| file.hub.clone());
+    for (theirs, left) in [
+        (None, "new one\n"),
+        (Some("theirs\n"), "theirs\n"),
+        (Some(""), ""),
+    ] {
+        hub.update(opened.cx, |hub, cx| {
+            hub.change_settings(|settings| settings.editor.autosave = Autosave::Off, cx);
+        });
+        fs::write(&path, "one\n").unwrap();
+        let before = opened.again(false);
+        opened.cx.update(|window, cx| {
+            let editor = before.read(cx).code().unwrap().editor.clone();
+            text::replace_text(&editor, "new one\n", window, cx);
+            before.update(cx, |file, cx| {
+                file.settle(cx);
+                assert!(file.keep_draft_now(cx));
+                file.hand_over();
+            });
+        });
+        if let Some(theirs) = theirs {
+            fs::write(&path, theirs).unwrap();
+        }
+        hub.update(opened.cx, |hub, cx| {
+            let choose = |settings: &mut Settings| settings.editor.autosave = Autosave::AfterPause;
+            hub.change_settings(choose, cx);
+        });
+        let again = opened.again(true);
+        for _ in 0..3 {
+            opened.cx.executor().advance_clock(Duration::from_secs(1));
+            opened.cx.run_until_parked();
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), left);
+        again.read_with(opened.cx, |file, cx| {
+            let text = file.code().unwrap().editor.read(cx).value();
+            assert_eq!(text, "new one\n");
+            assert_eq!(file.conflict.is_some(), theirs.is_some());
+        });
+        again.update(opened.cx, |file, _| file.hand_over());
+    }
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn a_save_by_hand_still_tidies_what_autosave_left_as_it_was(cx: &mut TestAppContext) {
+    let mut opened = open_with(cx, "tidied.txt", "one\n", Settings::default());
+    let path = opened.folder.join("tidied.txt");
+    let file = opened.file.clone();
+    let rules = "root = true\n[*]\ntrim_trailing_whitespace = true\n";
+    fs::write(opened.folder.join(".editorconfig"), rules).unwrap();
+    file.update(opened.cx, |file, _| {
+        file.code_mut().unwrap().rules = super::Rules::of(&path);
+    });
+    opened.cx.simulate_input("half a \n");
+    opened
+        .cx
+        .update(|window, cx| file.update(cx, |file, cx| file.go_to(1, 8, window, cx)));
+    opened.cx.executor().advance_clock(Duration::from_secs(2));
+    opened.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "half a \none\n");
+    file.update(opened.cx, |file, cx| {
+        assert_eq!(file.saving(), Saving::Saved);
+        file.save(cx);
+    });
+    opened.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "half a\none\n");
+    assert_eq!(opened.text(), "half a\none\n");
+    let saves = file.read_with(opened.cx, |file, _| file.saves);
+    file.update(opened.cx, |file, cx| file.save(cx));
+    opened.cx.run_until_parked();
+    assert_eq!(file.read_with(opened.cx, |file, _| file.saves), saves);
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn the_settings_and_mods_are_saved_by_hand_only(cx: &mut TestAppContext) {
+    for (name, is_by_hand) in [
+        ("settings.json", true),
+        ("mods/plums/mod.json", true),
+        ("mods/plums/page/plums.js", true),
+        ("linked/plums/mod.json", true),
+        ("package.json", false),
+        ("other/settings.json", false),
+    ] {
+        let folder = std::env::temp_dir().join(format!("lattice-half-{}", std::process::id()));
+        let path = folder.join(name);
+        if name.starts_with("linked") {
+            let (mods, link) = (folder.join("mods"), folder.join("linked"));
+            fs::create_dir_all(mods.join("plums")).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&mods, &link).unwrap();
+            #[cfg(windows)]
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([&link, &mods])
+                .output()
+                .unwrap();
+        }
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let opened = open_in(cx, folder, name, "{}", Settings::default());
+        opened.cx.simulate_input("x");
+        opened.cx.executor().advance_clock(Duration::from_secs(3));
+        opened.cx.run_until_parked();
+        opened.file.read_with(opened.cx, |file, cx| {
+            assert_eq!(file.unsaved, is_by_hand, "{name}");
+            assert_eq!(file.offers_save(cx), is_by_hand, "{name}");
+            assert_eq!(file.loses_text(cx), is_by_hand, "{name}");
+        });
+        assert_eq!(fs::read_to_string(&path).unwrap() == "{}", is_by_hand);
+        opened.done();
+    }
+}
+
+#[gpui_kit::test]
+fn autosave_leaves_a_read_only_file_alone_and_says_so_once(cx: &mut TestAppContext) {
+    let opened = open_with(cx, "locked.txt", "one\n", Settings::default());
+    let path = opened.folder.join("locked.txt");
+    let usual = fs::metadata(&path).unwrap().permissions();
+    let mut read_only = usual.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&path, read_only).unwrap();
+    let hub = opened.file.read_with(opened.cx, |file, _| file.hub.clone());
+    let told = Rc::new(Cell::new(0));
+    opened.cx.update(|_, cx| {
+        let told = told.clone();
+        cx.subscribe(&hub, move |_, event, _| {
+            if let HubEvent::Said(_, true) = event {
+                told.set(told.get() + 1);
+            }
+        })
+        .detach();
+    });
+    for _ in 0..3 {
+        opened.cx.simulate_input("new ");
+        opened.cx.executor().advance_clock(Duration::from_secs(2));
+        opened.cx.run_until_parked();
+        opened.file.read_with(opened.cx, |file, cx| {
+            assert!(matches!(file.saving(), Saving::Failed(_)) && file.offers_save(cx));
+        });
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one\n");
+    assert_eq!(told.get(), 1);
+    fs::set_permissions(&path, usual).unwrap();
+    opened.cx.simulate_input("new ");
+    opened.cx.executor().advance_clock(Duration::from_secs(2));
+    opened.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "new new new new one\n");
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn settings_that_arrive_while_lattice_runs_keep_the_autosave_they_bring(cx: &mut TestAppContext) {
+    let opened = open(cx, "arrives.txt", "one\n");
+    let path = opened.folder.join("settings.json");
+    let hub = opened.file.read_with(opened.cx, |file, _| file.hub.clone());
+    for (autosave, choice) in [
+        ("off", Autosave::Off),
+        ("after_pause", Autosave::AfterPause),
+        ("on_leave", Autosave::OnLeave),
+        ("off", Autosave::Off),
+    ] {
+        let written = json!({"zoom": 110, "editor": {"autosave": autosave}, "plum": 1});
+        fs::write(&path, written.to_string()).unwrap();
+        hub.update(opened.cx, |hub, cx| {
+            hub.reread_settings(cx);
+            assert_eq!(hub.settings.editor.autosave, choice);
+        });
+        let kept = fs::read_to_string(&path).unwrap();
+        assert!(kept.contains("plum"));
+        let begun = settings::begin(&path, &opened.folder.join("state.json"), false).unwrap();
+        assert_eq!(begun.editor.autosave, choice);
+    }
     opened.done();
 }
 

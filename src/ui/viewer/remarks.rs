@@ -1,12 +1,13 @@
 use super::text::Code;
 use super::{FileTab, lines};
 use crate::theme::{corner, ink};
-use crate::ui::parts::{HubExt, Pressed, tip};
-use crate::ui::remarks::{At, Remark, Remarking, Remarks, write};
-use crate::ui::{Open, icon};
+use crate::ui::parts::{HubExt, Pressed, quiet, tip};
+use crate::ui::remarks::{At, Remark, Remarking, Remarks, UNFINISHED, write};
+use crate::ui::{Hub, Open, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{InputHitArea, Rope, RopeExt};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::time::Instant;
 
@@ -29,6 +30,26 @@ impl Remarking for FileTab {
     fn come_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus(window, cx);
     }
+
+    fn typed(&mut self, remark: &Entity<Remark>, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| hub.keep_note(remark, cx));
+    }
+}
+
+fn found_near(text: &Rope, quote: &str, line: usize) -> Option<usize> {
+    let quote = quote.lines().filter(|quoted| *quoted != "…");
+    let quote = quote.map(str::trim_end).collect::<Vec<_>>();
+    if quote.iter().all(|quoted| quoted.is_empty()) {
+        return None;
+    }
+    let text = text.to_string();
+    let lines = text.lines().map(str::trim_end).collect::<Vec<_>>();
+    lines
+        .windows(quote.len())
+        .enumerate()
+        .filter(|(_, held)| *held == quote)
+        .map(|(at, _)| at + 1)
+        .min_by_key(|at| at.abs_diff(line))
 }
 
 impl FileTab {
@@ -56,8 +77,44 @@ impl FileTab {
         write(self, remark, window, cx);
     }
 
+    fn unfinished_here(&self, cx: &App) -> Vec<Entity<Remark>> {
+        let notes = self.hub.read(cx).notes();
+        let here = notes.filter(|remark| {
+            let remark = remark.read(cx);
+            remark.is_unfinished
+                && matches!(&remark.at, At::Lines { path, of: None, .. } if *path == self.path)
+        });
+        here.filter(|remark| !self.remarks.written().any(|known| known == **remark))
+            .cloned()
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn unfinished_notes(&self, cx: &App) -> usize {
+        self.unfinished_here(cx).len()
+    }
+
+    pub(super) fn find_remarks(&self, cx: &mut Context<Self>) {
+        let Some(code) = self.code() else {
+            return;
+        };
+        let text = code.editor.read(cx).text().clone();
+        for remark in self.unfinished_here(cx) {
+            remark.update(cx, |remark, cx| {
+                if let At::Lines { lines, .. } = &mut remark.at
+                    && let Some(first) = found_near(&text, &remark.quote, lines.0)
+                    && first != lines.0
+                {
+                    *lines = (first, first + lines.1 - lines.0);
+                    cx.notify();
+                }
+            });
+        }
+    }
+
     pub(super) fn follow_remarks(&mut self, before: &Rope, now: &Rope, cx: &mut Context<Self>) {
-        let written = self.remarks.written().collect::<Vec<_>>();
+        let mut written = self.remarks.written().collect::<Vec<_>>();
+        written.extend(self.unfinished_here(cx));
         if written.is_empty() || before.lines_len() == now.lines_len() {
             return;
         }
@@ -71,6 +128,7 @@ impl FileTab {
                 }
             });
         }
+        self.hub.update(cx, Hub::notes_changed);
     }
 
     pub(super) fn point_at(
@@ -170,17 +228,28 @@ impl FileTab {
 
     pub(super) fn remark_ends(&self, cx: &mut Context<Self>) -> Vec<(usize, AnyElement)> {
         let ink = ink(cx);
-        let written = self.remarks.written().enumerate();
+        let unfinished = self.unfinished_here(cx).into_iter();
+        let written = self.remarks.written().chain(unfinished).enumerate();
         let ends = written.filter_map(|(at, remark)| {
             let known = remark.read(cx);
             let At::Lines { lines, .. } = &known.at else {
                 return None;
             };
+            let writing = self.remarks.writing();
+            if known.is_unfinished && writing.is_some_and(|made| made.read(cx).is_about(&remark)) {
+                return None;
+            }
             let (line, words) = (lines.1 - 1, known.words.replace('\n', " "));
+            let is_unfinished = known.is_unfinished;
+            let what = if is_unfinished {
+                UNFINISHED
+            } else {
+                "Your note"
+            };
             let remark = remark.downgrade();
             let end = h_flex()
                 .id(("remark", at))
-                .pressable(format!("Your note: {words}"), ink)
+                .pressable(format!("{what}: {words}"), ink)
                 .occlude()
                 .min_w_0()
                 .max_w(px(420.))
@@ -191,6 +260,9 @@ impl FileTab {
                 .text_color(ink.text)
                 .cursor_pointer()
                 .child(icon(IconName::MessageSquareText, 12.).flex_shrink_0())
+                .when(is_unfinished, |this| {
+                    this.child(quiet(11.5, UNFINISHED, cx).flex_shrink_0())
+                })
                 .child(div().min_w_0().truncate().child(words))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(remark) = remark.upgrade() {

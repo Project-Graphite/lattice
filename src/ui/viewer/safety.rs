@@ -172,7 +172,11 @@ pub fn save(
     let changed = match fs::metadata(path) {
         Ok(metadata) => {
             let found = Stamp::of(&metadata);
-            found != known && !(after_own && *last == Some(found))
+            let is_changed = found != known && !(after_own && *last == Some(found));
+            if !is_changed && !brings_back && metadata.permissions().readonly() {
+                return Err(io::Error::other("the file is read-only"));
+            }
+            is_changed
         }
         Err(error) => !brings_back && error.kind() == io::ErrorKind::NotFound,
     };

@@ -378,9 +378,11 @@ impl RequestCard {
         }
     }
 
-    pub fn keep_planning(&mut self, notes: String, cx: &mut Context<Self>) {
+    pub fn keep_planning(&mut self, notes: String, cx: &mut Context<Self>) -> bool {
+        let is_ready = !self.sending && self.settled();
         let message = Some(notes);
         self.decide(Decision::Deny { message }, cx);
+        is_ready
     }
 
     pub fn has_open_proposal(&self, cx: &App) -> bool {

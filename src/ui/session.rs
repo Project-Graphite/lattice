@@ -723,12 +723,15 @@ impl SessionTab {
     }
 
     pub fn loses_notes(&self, cx: &App) -> bool {
-        self.id.is_none() && self.composer.read(cx).has_notes()
+        self.id.is_none() && self.composer.read(cx).loses_notes(cx)
     }
 
     pub fn stays(&self, cx: &App) -> Option<String> {
         if self.composer.read(cx).has_notes() {
-            return Some("Your notes are kept in the session's message box".to_owned());
+            return Some(match self.id {
+                Some(_) => "Your notes are kept in the session's message box".to_owned(),
+                None => "Your notes are kept with their lines".to_owned(),
+            });
         }
         let job = self
             .job(cx)

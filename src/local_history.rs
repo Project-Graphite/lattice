@@ -20,6 +20,7 @@ const IN_ALL: u64 = 100 * 1024 * 1024;
 const SWEEP_AFTER: u64 = 10 * 1024 * 1024;
 const KEPT_FOR_MS: u64 = DAYS * 24 * 60 * 60 * 1000;
 const GROWS_WITHIN_MS: u64 = 10_000;
+const AUTOSAVES_EVERY_MS: u64 = 5 * 60 * 1000;
 const ASKED_AGAIN: Duration = Duration::from_secs(60);
 const SECRET_NAMES: [&str; 8] = [
     ".env",
@@ -41,17 +42,25 @@ const SECRET_FOLDERS: [&str; 4] = [".ssh", ".gnupg", ".aws", ".git"];
 pub enum Why {
     Opened,
     Saved,
+    Autosaved,
     Outside,
     Replaced,
 }
 
 impl Why {
-    const ALL: [Self; 4] = [Self::Opened, Self::Saved, Self::Outside, Self::Replaced];
+    const ALL: [Self; 5] = [
+        Self::Opened,
+        Self::Saved,
+        Self::Autosaved,
+        Self::Outside,
+        Self::Replaced,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::Opened => "opened",
             Self::Saved => "saved",
+            Self::Autosaved => "autosaved",
             Self::Outside => "outside",
             Self::Replaced => "replaced",
         }
@@ -61,6 +70,7 @@ impl Why {
         match self {
             Self::Opened => "When opened",
             Self::Saved => "Saved in Lattice",
+            Self::Autosaved => "Autosaved",
             Self::Outside => "Changed outside Lattice",
             Self::Replaced => "Before a multi-file edit",
         }
@@ -83,7 +93,7 @@ fn folder(data: &Path, path: &Path) -> PathBuf {
     store(data).join(format!("{name:016x}"))
 }
 
-fn secret_name(path: &Path) -> bool {
+pub fn secret_name(path: &Path) -> bool {
     let name = files::name(path).to_lowercase();
     SECRET_NAMES.contains(&name.as_str())
         || SECRET_ENDS.contains(&ending(path).as_str())
@@ -176,10 +186,15 @@ fn add(data: &Path, path: &Path, bytes: &[u8], why: Why, now: u64) -> io::Result
     if before.as_deref() == Some(bytes) {
         return Ok(());
     }
-    let grown = newest.clone().filter(|newest| {
-        [newest.why, why] == [Why::Outside; 2]
-            && now < newest.at_ms + GROWS_WITHIN_MS
-            && before.is_some_and(|before| bytes.starts_with(&before))
+    let outgrown = newest.clone().filter(|newest| match [newest.why, why] {
+        [Why::Outside, Why::Outside] => {
+            now < newest.at_ms + GROWS_WITHIN_MS
+                && before.is_some_and(|before| bytes.starts_with(&before))
+        }
+        [Why::Autosaved, Why::Autosaved] => {
+            now / AUTOSAVES_EVERY_MS == newest.at_ms / AUTOSAVES_EVERY_MS
+        }
+        _ => false,
     });
     fs::create_dir_all(&folder)?;
     let at = newest.map_or(now, |newest| now.max(newest.at_ms + 1));
@@ -187,8 +202,8 @@ fn add(data: &Path, path: &Path, bytes: &[u8], why: Why, now: u64) -> io::Result
     packed.write_all(bytes)?;
     let packed = packed.finish()?;
     files::write(&folder.join(format!("{at}.{}", why.name())), &packed)?;
-    if let Some(grown) = grown {
-        fs::remove_file(grown.file)?;
+    if let Some(outgrown) = outgrown {
+        fs::remove_file(outgrown.file)?;
     }
     prune(&folder, now);
     let grown = added.map_or(SWEEP_AFTER, |added| added + packed.len() as u64);
@@ -317,6 +332,35 @@ mod tests {
             kept.collect::<Vec<_>>(),
             [&b"pear\npear\n"[..], b"pear\n", plums.as_bytes(), b""]
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn autosaves_leave_one_copy_for_every_few_minutes_and_other_copies_alone() {
+        let root = scratch("autosaves");
+        let (data, file) = (root.join("data"), root.join("plums.txt"));
+        let start = now_ms() / AUTOSAVES_EVERY_MS * AUTOSAVES_EVERY_MS - 40 * AUTOSAVES_EVERY_MS;
+        add(&data, &file, b"opened", Why::Opened, start).unwrap();
+        for at in 1..40 * 12_u64 {
+            let at_ms = start + at * AUTOSAVES_EVERY_MS / 12;
+            let why = if at % 145 == 0 {
+                Why::Saved
+            } else {
+                Why::Autosaved
+            };
+            add(&data, &file, at.to_string().as_bytes(), why, at_ms).unwrap();
+        }
+        let kept = versions(&data, &file);
+        let texts = |why| {
+            let kept = kept.iter().filter(move |version| version.why == why);
+            kept.map(|version| String::from_utf8(contents(&version.file).unwrap()).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts(Why::Opened), ["opened"]);
+        assert_eq!(texts(Why::Saved), ["435", "290", "145"]);
+        let autosaved = texts(Why::Autosaved);
+        assert_eq!(autosaved[0], "479");
+        assert_eq!(autosaved.len(), 43);
         fs::remove_dir_all(root).unwrap();
     }
 
