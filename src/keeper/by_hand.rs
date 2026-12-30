@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn an_agent_typed_into_a_kept_shell_is_found_until_it_is_gone() {
-        let home = Home::new("by-hand");
+        let home = Home::patient("by-hand");
         stand_in(&home, "codex");
         stand_in(&home, "claude");
         let plum = session(&home, "plum", Agent::Codex);
@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn an_agent_that_lattice_started_holds_no_other_session() {
-        let home = Home::new("by-hand-started");
+        let home = Home::patient("by-hand-started");
         stand_in(&home, "claude");
         let gate = session(&home, "gate", Agent::Claude);
         let mut start = typing("agent");
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn a_keeper_that_does_not_answer_may_hold_any_session() {
-        let home = Home::new("by-hand-silent");
+        let home = Home::patient("by-hand-silent");
         let gate = session(&home, "gate", Agent::Claude);
         let held = home.hang();
         assert!(home.keeper.runs(&gate, &home.data).is_err());
@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn what_is_not_known_for_certain_counts_only_in_a_kept_shell() {
-        let home = Home::new("by-hand-unsure");
+        let home = Home::patient("by-hand-unsure");
         let words = ["codex".to_owned()];
         let seen = |is_kept, is_served, folder: Option<&Path>| Seen {
             words: Some(&words),

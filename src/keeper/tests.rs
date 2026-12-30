@@ -79,29 +79,45 @@ impl Outside for Arc<Around> {
     }
 }
 
-fn begin(place: &Place, outside: Option<Arc<Around>>) -> io::Result<()> {
+fn begin(place: &Place, waits: Duration, outside: Option<Arc<Around>>) -> io::Result<()> {
     let place = place.clone();
     std::thread::spawn(move || {
         let outside = outside.as_ref().map(|outside| outside as &dyn Outside);
-        run(&place, SOON, outside).unwrap();
+        run(&place, waits, outside).unwrap();
     });
     Ok(())
 }
 
-fn begin_quietly(place: &Place) -> io::Result<()> {
+fn quiet() -> Option<Arc<Around>> {
     let quiet = Around {
         is_ending: true.into(),
         ..Around::default()
     };
-    begin(place, Some(quiet.into()))
+    Some(quiet.into())
+}
+
+fn begin_quietly(place: &Place) -> io::Result<()> {
+    begin(place, SOON, quiet())
+}
+
+fn begin_patiently(place: &Place) -> io::Result<()> {
+    begin(place, LIMIT, quiet())
 }
 
 impl Home {
     pub fn new(name: &str) -> Self {
+        Self::started_by(name, begin_quietly)
+    }
+
+    pub fn patient(name: &str) -> Self {
+        Self::started_by(name, begin_patiently)
+    }
+
+    fn started_by(name: &str, start: fn(&Place) -> io::Result<()>) -> Self {
         let data = std::env::temp_dir().join(format!("lattice-{name}-{}", std::process::id()));
         std::fs::remove_dir_all(&data).ok();
         std::fs::create_dir_all(&data).unwrap();
-        let keeper = Keeper::started_by(&data, begin_quietly);
+        let keeper = Keeper::started_by(&data, start);
         Self { data, keeper }
     }
 
@@ -164,7 +180,7 @@ impl Home {
             data: self.data.clone(),
             ..Around::default()
         });
-        begin(place, Some(around.clone())).unwrap();
+        begin(place, SOON, Some(around.clone())).unwrap();
         self.until("a keeper", |_| place.file().is_file());
         around
     }
@@ -542,7 +558,7 @@ fn only_the_token_opens_a_keeper() {
 #[test]
 fn a_test_copys_keeper_ends_after_its_lattice_even_with_a_terminal() {
     let mut home = Home::new("keeper-test-copy");
-    home.keeper = Keeper::started_by(&home.data, |place| begin(place, None));
+    home.keeper = Keeper::started_by(&home.data, |place| begin(place, SOON, None));
     let first = home.open("one", Some(typing("one")));
     first.until("the shell", |shown| shown.shows(">"));
     let pid = first.pid();
