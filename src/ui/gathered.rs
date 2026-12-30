@@ -222,9 +222,16 @@ fn gather(
 #[cfg(test)]
 mod tests {
     use super::{Gathered, once_each};
+    use crate::live::Activity;
     use crate::mods::{Failure, Gathering, Run, Sitter, Table};
-    use gpui_kit::Task;
+    use crate::scopes::Scope;
+    use crate::settings::Shared;
+    use crate::ui::saying::tests::live;
+    use crate::ui::session::tests::Told;
+    use gpui_kit::{Task, TestAppContext};
+    use serde_json::json;
     use std::path::PathBuf;
+    use std::prelude::v1::test;
 
     #[test]
     fn a_run_that_fails_leaves_everyone_seated() {
@@ -282,5 +289,68 @@ mod tests {
             once_each(given.iter(), called.iter()).collect::<Vec<_>>(),
             [&given[0], &given[1], &called[2]]
         );
+    }
+
+    #[gpui_kit::test]
+    fn an_agent_reads_of_a_gathering_only_who_its_own_workspace_has(cx: &mut TestAppContext) {
+        let told = Told::new("gathering-scope", cx);
+        let sitter = |session: Option<&str>, title: &str| Sitter {
+            session: session.map(str::to_owned),
+            title: Some(title.to_owned()),
+            folder: Some(PathBuf::from("C:/far")),
+            ..Sitter::default()
+        };
+        let council = Gathering {
+            title: "Reviews".to_owned(),
+            head: Some(sitter(Some("ada"), "Lead it")),
+            guests: vec![
+                sitter(Some("ben"), "Mend the gate"),
+                sitter(Some("far"), "Count the money"),
+                sitter(None, "Hide the key"),
+            ],
+            over: false,
+        };
+        told.hub.clone().update(told.cx, |hub, cx| {
+            hub.live.sessions = ["ada", "ben", "far"]
+                .map(|id| live(id, Activity::Working, 1))
+                .to_vec();
+            hub.settings.workspaces.keep_apart = true;
+            hub.settings.workspaces.shared.clear();
+            hub.scopes = [(1, &["ada", "ben"][..]), (2, &["far"])]
+                .into_iter()
+                .map(|(space, own)| Scope {
+                    space,
+                    own: own.iter().map(|id| (*id).to_owned()).collect(),
+                    ..Scope::default()
+                })
+                .collect();
+            hub.gathered = vec![Gathered {
+                own: PathBuf::new(),
+                table: Table {
+                    title: "Reviews".to_owned(),
+                    run: Run::default(),
+                    every: None,
+                },
+                found: vec![council.clone()],
+                failure: None,
+                _running: Task::ready(()),
+            }];
+            let mut reads = |id: &str| {
+                let read = json!({"action": "read"});
+                let read = hub.draw_on_table(&read, id, cx).unwrap();
+                [
+                    "Lead it",
+                    "Mend the gate",
+                    "Count the money",
+                    "Hide the key",
+                ]
+                .map(|title| read.contains(title))
+            };
+            assert_eq!(reads("ada"), [true, true, false, false]);
+            assert_eq!(reads("ben"), [true, true, false, false]);
+            let sight = hub.sight(1).of(Shared::Table);
+            assert_eq!(hub.gatherings(sight).collect::<Vec<_>>(), [&council]);
+        });
+        told.end();
     }
 }

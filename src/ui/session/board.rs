@@ -869,10 +869,12 @@ impl SessionTab {
 
     fn draw_on_table(&mut self, key: String, said: &Value, cx: &mut Context<Self>) {
         let session = said["session"].as_str().unwrap_or_default();
+        let followed = self.followed_on_table(cx);
         let answer = self
             .hub
             .update(cx, |hub, cx| hub.draw_on_table(said, session, cx));
-        if self.id.as_deref() == Some(session) {
+        self.clear_table(cx);
+        if self.followed_on_table(cx) != followed {
             self.follow_on_table(cx);
         }
         self.tell_agent(Command::Seen {

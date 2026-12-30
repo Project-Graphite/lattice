@@ -14,7 +14,7 @@ use super::remarks::{Remarks, finish};
 use super::toss::{Ledge, grabbed};
 use super::{Hub, Open, agent_icon, ago, heading, icon, now_ms, row, tokens, tool};
 use crate::agents::Agent;
-use crate::board::Spot as OnTable;
+use crate::board::Board;
 use crate::files;
 use crate::live::Activity;
 use crate::mods::Failure;
@@ -270,7 +270,7 @@ pub struct TableTab {
     looking: Option<Task<()>>,
     ticking: Option<Task<()>>,
     remarks: Remarks,
-    writes_to: Option<(String, OnTable)>,
+    writes_to: Option<(String, Board)>,
     has_room_beside: Rc<Cell<bool>>,
     _subscriptions: [Subscription; 4],
 }
@@ -283,7 +283,10 @@ impl TableTab {
         play.update(cx, |play, _| play.above = Some(above.entity_id()));
         Self {
             _subscriptions: [
-                cx.observe(&hub, |_, _, cx| cx.notify()),
+                cx.observe(&hub, |this, _, cx| {
+                    this.follow_writing(cx);
+                    cx.notify();
+                }),
                 cx.subscribe(&play, |this, _, Picked(toy), cx| {
                     this.hub.change_settings(|now| now.table_toy = *toy, cx);
                 }),

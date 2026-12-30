@@ -1,6 +1,6 @@
 use super::TableTab;
 use crate::board::table::{self, Row};
-use crate::board::{Card, Comment, Kept, Kind, OnBoard, Spot, Standing};
+use crate::board::{Card, Comment, Kept, Kind, Moves, OnBoard, Spot, Standing};
 use crate::files::hashed;
 use crate::mods::Gathering;
 use crate::scopes::{Sight, homes};
@@ -9,7 +9,7 @@ use crate::settings::Shared;
 use crate::theme::{corner, ink};
 use crate::ui::controls::columns;
 use crate::ui::parts::{HubExt, Pressed, headline, one_line, quiet, tip};
-use crate::ui::remarks::{At, Remark, Remarking, Remarks, write};
+use crate::ui::remarks::{At, Remark, RemarkBox, Remarking, Remarks, finish, write};
 use crate::ui::restarting::every_session;
 use crate::ui::scroll::Scrolls;
 use crate::ui::session::SessionTab;
@@ -49,11 +49,11 @@ impl Hub {
 
     pub(super) fn work_at(&self, sight: Sight, scene: &Scene) -> Vec<Row> {
         let now = now_ms();
-        let left = self.on_table.iter().filter_map(|(id, kept)| {
-            let session = self.session(id)?;
-            let is_near = now.saturating_sub(session.updated_ms) < BAR_MS;
-            let is_here =
-                is_near && !self.is_archived(session) && sight.has(id, session.cwd.as_deref());
+        let left = self.index.sessions.iter().filter_map(|session| {
+            let kept = self.on_table.get(&session.id)?;
+            let is_here = now.saturating_sub(session.updated_ms) < BAR_MS
+                && !self.is_archived(session)
+                && sight.has(&session.id, session.cwd.as_deref());
             is_here.then(|| Row {
                 id: Some(session.id.clone()),
                 agent: Some(session.agent),
@@ -64,7 +64,12 @@ impl Hub {
                 left_ms: Some(session.updated_ms),
             })
         });
-        table::rows(scene, &self.on_table, left)
+        let mut rows = table::rows(scene, &self.on_table, left);
+        rows.retain(|row| {
+            let mut hidden = self.live.hidden.iter();
+            !hidden.any(|session| Some(&session.id) == row.id.as_ref())
+        });
+        rows
     }
 
     fn work_seen_by(&self, id: &str) -> Vec<Row> {
@@ -77,7 +82,9 @@ impl Hub {
         for space in spaces {
             let sight = self.sight(space).of(Shared::Table);
             for row in self.work_at(sight, &self.scene_at(sight, &[])) {
-                if !rows.contains(&row) {
+                let its = row.id.as_deref().unwrap_or_default();
+                let is_seen = sight.has(its, self.cwd_of(its).or(row.folder.as_deref()));
+                if is_seen && !rows.contains(&row) {
                     rows.push(row);
                 }
             }
@@ -164,25 +171,35 @@ impl Remarking for TableTab {
     }
 
     fn collect(&mut self, remark: Entity<Remark>, cx: &mut Context<Self>) {
-        let owner = self.writes_to.take();
-        let Some(comment) = remark.read(cx).comment() else {
+        let Some(((owner, _), comment)) = self.writes_to.take().zip(remark.read(cx).comment())
+        else {
             return;
         };
         let hub = self.hub.clone();
-        cx.defer(move |cx| {
-            let tab = owner.and_then(|(owner, _)| session_at(&hub, &owner, cx));
-            match tab {
-                Some(tab) => SessionTab::say_from_table(&tab, comment, cx),
-                None => hub.fail("Agent has left. Comment not sent", cx),
+        cx.defer(move |cx| match session_at(&hub, &owner, cx) {
+            Some(tab) => SessionTab::say_from_table(&tab, comment, cx),
+            None => {
+                hub.update(cx, |hub, cx| {
+                    hub.change_on_table(&owner, |kept| kept.comments.push(comment), cx);
+                });
+                hub.fail("Agent has left. Comment not sent", cx);
             }
         });
     }
 
     fn leave(&mut self, remark: Entity<Remark>, cx: &mut Context<Self>) {
-        if let Some(((owner, _), comment)) = self.writes_to.take().zip(remark.read(cx).comment()) {
+        let Some(((owner, _), comment)) = self.writes_to.take().zip(remark.read(cx).comment())
+        else {
+            return;
+        };
+        if self.hub.read(cx).on_table.contains_key(&owner) {
             self.hub.update(cx, |hub, cx| {
                 hub.change_on_table(&owner, |kept| kept.comments.push(comment), cx);
             });
+        } else if let Some(tab) = session_at(&self.hub, &owner, cx) {
+            tab.update(cx, |tab, cx| tab.comments_back(vec![comment], cx));
+        } else {
+            self.hub.fail("Agent has left. Comment not sent", cx);
         }
     }
 }
@@ -198,14 +215,47 @@ impl TableTab {
     ) {
         let on = OnBoard {
             title: "Round table".to_owned(),
-            spot: spot.clone(),
+            spot,
             is_gone: false,
             answer: None,
             is_at_table: true,
         };
         let remark = Remark::new(At::Board(on, now_ms()), &in_words(card));
         write(self, cx.new(|_| remark), window, cx);
-        self.writes_to = Some((owner, spot));
+        let work = self.hub.read(cx).on_table.get(&owner);
+        self.writes_to = work.map(|work| (owner, work.board.clone()));
+    }
+
+    pub(super) fn follow_writing(&mut self, cx: &mut Context<Self>) {
+        let Some((owner, was)) = &mut self.writes_to else {
+            return;
+        };
+        let now = self.hub.read(cx).on_table.get(owner);
+        let now = now.map(|kept| kept.board.clone());
+        if now.as_ref() == Some(was) {
+            return;
+        }
+        let moves = now.as_ref().map(|now| Moves::between(was, now));
+        self.remarks.follow(moves.as_ref(), now.as_ref(), cx);
+        match now {
+            Some(now) => *was = now,
+            None => {
+                finish(self, cx);
+                self.writes_to = None;
+            }
+        }
+    }
+
+    fn written_on<'a>(
+        &'a self,
+        owner: Option<&String>,
+        cx: &'a App,
+    ) -> Option<(&'a OnBoard, &'a Entity<RemarkBox>)> {
+        let (known, _) = self.writes_to.as_ref()?;
+        match self.remarks.is_written_at(cx)? {
+            At::Board(on, _) if Some(known) == owner => Some((on, self.remarks.writing()?)),
+            _ => None,
+        }
     }
 
     pub(super) fn turn_board(&self, cx: &mut Context<Self>) {
@@ -308,9 +358,9 @@ impl TableTab {
             h_flex().child(line)
         });
         let id = row.id.clone();
-        let writes = self.writes_to.as_ref();
-        let writes = writes.filter(|(owner, on)| Some(owner) == id.as_ref() && *on == spot);
-        let made = writes.and_then(|_| self.remarks.writing().cloned());
+        let made = self.written_on(id.as_ref(), cx);
+        let made = made.filter(|(on, _)| !on.is_gone && on.spot == spot);
+        let made = made.map(|(_, made)| made.clone());
         let here = shown.iter().filter(|shown| {
             let on = &shown.comment.on;
             !on.is_gone && on.spot == spot
@@ -439,11 +489,17 @@ impl TableTab {
             let owner = row.id.as_deref().unwrap_or_default();
             v_flex().child(label).child(self.comment(owner, shown, cx))
         });
+        let writing = self.written_on(row.id.as_ref(), cx);
+        let writing = writing.filter(|(on, _)| on.is_gone).map(|(on, made)| {
+            let label = quiet(11.5, on.spot.label(), cx);
+            v_flex().gap_1().child(label).child(made.clone())
+        });
         v_flex()
             .gap_1p5()
             .child(head)
             .children(items)
             .children(gone)
+            .children(writing)
     }
 
     pub(super) fn takes(rows: &[Row], width: f32) -> f32 {
@@ -709,6 +765,116 @@ mod tests {
         assert_eq!(*opened.borrow(), ["gate"]);
         hub.update(told.cx, |hub, _| hub.without_tab.clear());
         drop((page, hub, wire, hearing));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn work_of_a_session_you_dismissed_is_left_out(cx: &mut TestAppContext) {
+        let mut told = Told::new("table-dismissed", cx);
+        puts(&mut told, "gate", "Hang it");
+        let hub = told.hub.clone();
+        let reads = |told: &mut Told, id: &str| {
+            hub.update(told.cx, |hub, cx| {
+                let read = json!({"action": "read"});
+                let read = hub.draw_on_table(&read, id, cx).unwrap();
+                read.contains("Hang it")
+            })
+        };
+        hub.update(told.cx, |hub, _| {
+            sits(hub, &["ada"]);
+            hub.scopes = vec![Scope::default()];
+        });
+        assert!(reads(&mut told, "ada"));
+        hub.update(told.cx, |hub, _| {
+            hub.live.hidden = vec![live("gate", Activity::Working, 1)];
+            let sight = hub.sight(0).of(Shared::Table);
+            let rows = hub.work_at(sight, &hub.scene_at(sight, &[]));
+            assert!(rows.iter().all(|row| row.id.as_deref() != Some("gate")));
+        });
+        assert!(!reads(&mut told, "ada"));
+        assert!(reads(&mut told, "gate"));
+        drop(hub);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_comment_you_are_writing_outlives_the_work_it_is_on(cx: &mut TestAppContext) {
+        let mut told = Told::new("table-writing", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        let hub = told.hub.clone();
+        hub.update(told.cx, |hub, _| {
+            sits(hub, &["gate"]);
+            hub.live.sessions[0].agent = Some(Agent::Codex);
+            hub.without_tab.insert("gate".to_owned(), wire.tab.clone());
+        });
+        let draws = |told: &mut Told, changes: Value| {
+            let said =
+                json!({"action": "change", "table": true, "session": "gate", "changes": changes});
+            let key = "b".to_owned();
+            wire.say(told, [Event::Draws { key, said }]);
+        };
+        let page = table(&mut told);
+        let writes = |told: &mut Told, text: &str, keys: &str| {
+            let (card, spot) = hub.read_with(told.cx, |hub, _| {
+                let kept = &hub.on_table["gate"];
+                let at = table::cards(kept).position(|card| card.text == text);
+                let card = table::cards(kept).nth(at.unwrap()).unwrap().clone();
+                (card, kept.board.sections()[0].spots()[at.unwrap()].clone())
+            });
+            told.cx.update(|window, cx| {
+                page.update(cx, |page, cx| {
+                    page.comment_on("gate".to_owned(), &card, spot, window, cx);
+                });
+            });
+            told.cx.simulate_keystrokes(keys);
+        };
+        let kept = |told: &mut Told| {
+            hub.read_with(told.cx, |hub, _| {
+                let comments = hub.on_table["gate"].comments.iter();
+                let comments = comments.map(|comment| {
+                    let on = &comment.on;
+                    (comment.words.clone(), on.spot.label(), on.is_gone)
+                });
+                comments.collect::<Vec<_>>()
+            })
+        };
+        draws(
+            &mut told,
+            json!([{"text": "Hang it"}, {"text": "Mow"}, {"text": "Dig"}]),
+        );
+        writes(&mut told, "Hang it", "o i l");
+        draws(&mut told, json!([{"card": "Hang it", "remove": true}]));
+        writes(&mut told, "Mow", "l o w");
+        let oil = ("oil".to_owned(), "Hang it".to_owned(), true);
+        assert_eq!(kept(&mut told), std::slice::from_ref(&oil));
+        draws(&mut told, json!([{"card": "Mow", "text": "Mow it"}]));
+        writes(&mut told, "Dig", "d e e p");
+        let low = ("low".to_owned(), "Mow it".to_owned(), false);
+        assert_eq!(kept(&mut told), [oil, low]);
+        assert_eq!(wire.written(&mut told), "");
+        draws(
+            &mut told,
+            json!([{"card": "Mow it", "remove": true}, {"card": "Dig", "remove": true}]),
+        );
+        told.cx.run_until_parked();
+        let written = wire.written(&mut told);
+        for (card, quote, words) in [
+            ("Hang it", "Hang it", "oil"),
+            ("Mow it", "Mow", "low"),
+            ("Dig", "Dig", "deep"),
+        ] {
+            let on = format!(
+                "On your work \"{card}\", which is no longer on the round table's board:\n> {quote}\n\n{words}"
+            );
+            assert_eq!(written.matches(&on).count(), 1, "{written}");
+        }
+        assert!(wire.sent().is_empty());
+        hub.update(told.cx, |hub, _| {
+            assert!(hub.on_table.is_empty() && table::all(&hub.paths.data).is_empty());
+            hub.without_tab.clear();
+        });
+        drop((page, hub, wire));
         told.end();
     }
 }

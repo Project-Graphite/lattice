@@ -503,4 +503,17 @@ mod tests {
         kept.comments[0].went = Went::Sent;
         assert!(change(&removes, Some(kept), 8).unwrap().0.is_none());
     }
+
+    #[test]
+    fn a_damaged_file_does_not_keep_the_others_from_loading() {
+        let data = folder("table-damaged");
+        let mut work = HashMap::new();
+        for name in NAMES {
+            says(&data, &mut work, name, &put(json!([{"text": "Dig"}])));
+        }
+        fs::write(place(&data, &key("ben")), "{\"board\": {").unwrap();
+        work.remove("ben");
+        assert_eq!(all(&data), work);
+        fs::remove_dir_all(data).unwrap();
+    }
 }

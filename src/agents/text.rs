@@ -42,6 +42,17 @@ pub fn on_cards(said: &Value) -> Vec<OnCard> {
     }
 }
 
+pub fn inert(text: &str) -> String {
+    static TAGS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)<([\s/\\]*(?:board_comment|open_file|pasted_content|",
+            r"system-reminder|user_request))"
+        ))
+        .unwrap()
+    });
+    TAGS.replace_all(text, "&lt;$1").into_owned()
+}
+
 pub fn of(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
 }

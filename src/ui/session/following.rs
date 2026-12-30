@@ -99,12 +99,14 @@ fn open_tasks_on(tab: &SessionTab, cx: &App) -> HashSet<String> {
 }
 
 impl SessionTab {
+    pub(super) fn followed_on_table(&self, cx: &App) -> HashSet<Follows> {
+        let id = self.id.as_ref();
+        let work = id.and_then(|id| self.hub.read(cx).on_table.get(id));
+        work.map(|work| work.board.followed()).unwrap_or_default()
+    }
+
     pub(super) fn follow_on_table(&mut self, cx: &mut Context<Self>) {
-        let work = self
-            .id
-            .as_ref()
-            .and_then(|id| self.hub.read(cx).on_table.get(id));
-        let followed = work.map(|work| work.board.followed()).unwrap_or_default();
+        let followed = self.followed_on_table(cx);
         self.follows_on_table =
             keep_following(cx.weak_entity(), followed, Self::keep_followed_on_table, cx);
     }
@@ -208,7 +210,7 @@ mod tests {
     use crate::board::table;
     use crate::ui::session::link::tests::Wire;
     use crate::ui::session::tests::Told;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::prelude::v1::test;
 
     #[gpui_kit::test]
@@ -255,5 +257,32 @@ mod tests {
         ] {
             assert_eq!(of_checks(outcomes), standing);
         }
+    }
+
+    #[gpui_kit::test]
+    fn only_a_change_in_what_is_followed_starts_to_look_again(cx: &mut TestAppContext) {
+        let mut told = Told::new("table-looks", cx);
+        let wire = Wire::new(&mut told, None);
+        let looks_again = |told: &mut Told, action: &str, changes: Value| {
+            let said =
+                json!({"action": action, "table": true, "session": "gate", "changes": changes});
+            wire.tab.update(told.cx, |tab, cx| {
+                tab.follows_on_table = None;
+                tab.draw_board("b".to_owned(), &said, cx);
+                tab.follows_on_table.take().is_some()
+            })
+        };
+        let land = |more: Value| {
+            let mut land = json!({"text": "Land", "follows": {"pull": 4}});
+            land["note"] = more;
+            json!([land])
+        };
+        assert!(looks_again(&mut told, "change", land(json!("Soon"))));
+        assert!(!looks_again(&mut told, "read", json!([])));
+        assert!(!looks_again(&mut told, "change", land(json!("Now"))));
+        let next = json!([{"card": "Land", "follows": {"pull": 5}}]);
+        assert!(looks_again(&mut told, "change", next));
+        drop(wire);
+        told.end();
     }
 }
