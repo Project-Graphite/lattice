@@ -1,7 +1,9 @@
 use super::cast::{Act, At, Face, Persona, Pose, mixed};
 use super::motion;
-use super::table::drawn::{Painting, Stirs};
-use super::toss::{Body, Clock, Flight, Held, Ledge, Room, SPRINGS, Strokes, length};
+use super::table::drawn::{BUBBLE, Painting, Stirs};
+use super::toss::{
+    Body, Clock, Flight, Hand, Held, Ledge, Room, SPRINGS, Stacks, Strokes, gentle, length,
+};
 use crate::files;
 use crate::seats::Mood;
 use crate::settings::TableToy;
@@ -14,7 +16,7 @@ use std::time::{Duration, Instant};
 
 pub const BALL: f32 = 9.;
 pub const FIGURE: f32 = 112.;
-const BESIDE: f32 = 80.;
+const BESIDE: f32 = 102.;
 const REACH: f32 = 38.;
 const HARD: f32 = 260.;
 const NEAR: f32 = 260.;
@@ -29,6 +31,14 @@ const LANDS: f32 = 0.7;
 const LEAVES: f32 = 1.4;
 const WAVES_EVERY: Duration = Duration::from_secs(4);
 const CURL: f32 = 1. / 230.;
+const BLENDS: f32 = 0.14;
+const LEAPS: f32 = 16.;
+const LAGS: Duration = Duration::from_millis(65);
+const HOPS_UP: f32 = 0.16;
+const WHOOSH: f32 = 1_700.;
+const KNOCKS: f32 = 0.9;
+const HEARD: f32 = 340.;
+const SPREADS: f32 = 1_800.;
 
 fn seconds(length: f32) -> Duration {
     Duration::from_secs_f32(length)
@@ -68,6 +78,11 @@ impl Stage {
         self.spots.iter().find(|spot| spot.key == key)
     }
 
+    fn asks(&self, key: u64) -> bool {
+        let spot = self.spot(key);
+        spot.is_none_or(|spot| spot.mood == Mood::Calling)
+    }
+
     fn room(&self) -> Room<'_> {
         Room {
             width: self.width,
@@ -88,6 +103,13 @@ impl Stage {
             },
             None => self.room(),
         }
+    }
+
+    fn down(&self, spot: &Spot) -> f32 {
+        let stands = spot.at.1 + FIGURE * 0.45;
+        let mut places = self.places.iter();
+        let floor = places.find(|(top, floor)| (*top..=*floor).contains(&stands));
+        floor.map_or(0., |(_, floor)| floor - stands)
     }
 
     fn under(&self, at: At) -> Option<&Spot> {
@@ -129,6 +151,9 @@ enum Reaction {
     Snores,
     Waves,
     Toasts,
+    Sways(f32),
+    Reels,
+    Carries,
 }
 
 impl Reaction {
@@ -148,6 +173,8 @@ impl Reaction {
             Self::Snores => 2.6,
             Self::Waves => 1.8,
             Self::Toasts => 2.4,
+            Self::Sways(_) | Self::Carries => 0.9,
+            Self::Reels => 2.4,
         }
     }
 
@@ -163,10 +190,20 @@ impl Reaction {
         )
     }
 
+    fn is_gust(self) -> bool {
+        matches!(self, Self::Sways(_))
+    }
+
     fn is_struck(self) -> bool {
         matches!(
             self,
-            Self::Jolts(_) | Self::Bats | Self::Cheers | Self::Ducks | Self::Heads | Self::Pats
+            Self::Jolts(_)
+                | Self::Bats
+                | Self::Cheers
+                | Self::Ducks
+                | Self::Heads
+                | Self::Pats
+                | Self::Reels
         )
     }
 }
@@ -179,8 +216,27 @@ pub struct Moved {
     pub raised: f32,
     pub face: Face,
     pub glance: At,
+    pub spin: f32,
+    pub trail: At,
+    pub gait: Option<f32>,
+    pub floor: Option<f32>,
     pub confetti: Option<f32>,
     pub hearts: Option<f32>,
+}
+
+impl Moved {
+    fn towards(self, to: Self, share: f32) -> Self {
+        let part = |of: fn(&Self) -> f32| of(&self) + (of(&to) - of(&self)) * share;
+        Self {
+            by: mixed(self.by, to.by, share),
+            turn: part(|one| one.turn),
+            squash: part(|one| one.squash),
+            raised: part(|one| one.raised),
+            spin: part(|one| one.spin),
+            glance: mixed(self.glance, to.glance, share),
+            ..to
+        }
+    }
 }
 
 fn moved(reaction: Reaction, mood: Mood, time: f32) -> Moved {
@@ -228,7 +284,7 @@ fn moved(reaction: Reaction, mood: Mood, time: f32) -> Moved {
         },
         Reaction::Bats => Moved {
             raised,
-            ..hops(9., 1.)
+            ..hops(16., 1.)
         },
         Reaction::Heads => hops(20., 1.),
         Reaction::Pats => Moved {
@@ -239,6 +295,7 @@ fn moved(reaction: Reaction, mood: Mood, time: f32) -> Moved {
         },
         Reaction::Cheers => Moved {
             raised,
+            spin: smooth(share),
             confetti: Some(time),
             ..hops(11., 4.)
         },
@@ -255,6 +312,7 @@ fn moved(reaction: Reaction, mood: Mood, time: f32) -> Moved {
             turn: (time * 6.).sin() * 0.05 * bow,
             squash: 0.04 * bow,
             face: Face::Happy,
+            spin: smooth(share),
             hearts: Some(time),
             ..still
         },
@@ -292,7 +350,33 @@ fn moved(reaction: Reaction, mood: Mood, time: f32) -> Moved {
             squash: -0.045 * (share * 2. * PI).sin(),
             ..still
         },
-        Reaction::Waves => hops(4., 3.),
+        Reaction::Waves => hops(8., 3.),
+        Reaction::Sways(side) => Moved {
+            turn: side * 0.26 * (time * 8.).sin() * (-2.6 * time).exp() * (1. - share),
+            glance: (side * 3. * bow, 0.),
+            ..still
+        },
+        Reaction::Reels => {
+            let shakes = smooth((share - 0.65) / 0.1);
+            let reels = (time * 5.).sin() * 0.13 * (time * 5.).min(1.);
+            let clears = (time * 34.).sin() * 0.3 * (1. - share);
+            Moved {
+                turn: reels + (clears - reels) * shakes,
+                squash: 0.05 * (time * 7.).sin() * (1. - share),
+                face: if shakes < 0.5 {
+                    Face::Dizzy
+                } else {
+                    Face::Usual
+                },
+                ..still
+            }
+        }
+        Reaction::Carries => Moved {
+            squash: 0.2 * (time * 9.).sin() * (-3. * time).exp() * (1. - share),
+            glance: (0., -3.4 * raised),
+            face: startled,
+            ..still
+        },
     }
 }
 
@@ -318,12 +402,18 @@ fn smooth(share: f32) -> f32 {
     share * share * (3. - 2. * share)
 }
 
-fn walked((x, y): At, left: f32, time: f32) -> Moved {
+fn walked((x, down): At, left: f32, time: f32) -> Moved {
+    let off = smooth(left / HOPS_UP);
+    let walks = f32::from(off >= 1. && left < 0.99);
     let steps = (time * 11.).sin();
-    let goes = f32::from(left > 0.01 && left < 0.99);
     Moved {
-        by: (x * left, y * left - steps.abs() * 6. * goes),
-        turn: steps * 0.05 * goes,
+        by: (
+            x * left,
+            down * off - (off * PI).sin() * 34. - steps.abs() * 4. * walks,
+        ),
+        turn: steps * 0.05 * walks,
+        gait: (off > 0.).then_some(if walks > 0. { time * 11. } else { 0. }),
+        floor: (off >= 1.).then_some(down),
         ..Moved::default()
     }
 }
@@ -337,6 +427,7 @@ pub enum Grabbed {
 pub struct Leaving {
     pub figure: Figure,
     pub at: At,
+    drop: f32,
     since: Instant,
 }
 
@@ -344,11 +435,20 @@ impl Leaving {
     pub fn passed(&self, now: Instant) -> f32 {
         (now - self.since).as_secs_f32() / LEAVES
     }
+
+    pub fn walks(&self, side: f32, now: Instant) -> Moved {
+        let passed = self.passed(now).clamp(0., 1.);
+        walked((side * 260., self.drop), passed, passed * LEAVES)
+    }
 }
 
 pub struct Picked(pub TableToy);
 
 impl EventEmitter<Picked> for Play {}
+
+pub struct Opens(pub u64);
+
+impl EventEmitter<Opens> for Play {}
 
 #[derive(Default)]
 pub struct Play {
@@ -376,7 +476,14 @@ pub struct Play {
     errands: BTreeMap<u64, (Errand, Instant)>,
     aloft: BTreeMap<u64, Flight>,
     moods: BTreeMap<u64, Mood>,
-    turns: BTreeMap<u64, (Mood, Instant)>,
+    turns: BTreeMap<u64, (Mood, Mood, Instant)>,
+    blends: BTreeMap<u64, (Moved, Instant)>,
+    stacks: Stacks<u64>,
+    carriers: BTreeSet<u64>,
+    dizzy: BTreeSet<u64>,
+    knocked: Option<(At, Instant)>,
+    hand: Hand,
+    seen: Option<Instant>,
     tables: Option<Vec<Vec<u64>>>,
     places: BTreeMap<u64, At>,
     slides: BTreeMap<u64, (f32, Instant)>,
@@ -432,6 +539,7 @@ impl Play {
             return self.wait(window, cx);
         }
         let (floated, was_looking, carried) = (self.floats(), self.is_looking(), self.carries());
+        let knocked = self.knocked.is_some();
         let mut travelled = self.travellers().collect::<BTreeSet<_>>();
         let acted = self.reactions.keys().chain(self.turns.keys()).copied();
         let acted = acted.collect::<BTreeSet<_>>();
@@ -440,6 +548,10 @@ impl Play {
             App::notify(cx, above);
         }
         travelled.extend(self.travellers());
+        let carriers = self.stacks.pairs().into_iter().map(|(_, base)| base);
+        let carriers = carriers.collect::<BTreeSet<_>>();
+        travelled.extend(&carriers);
+        travelled.extend(std::mem::replace(&mut self.carriers, carriers));
         let breathes = !self.runs || calmly && self.breath.falls(motion::BREATHES, now);
         let all = breathes || calmly && (was_looking || self.is_looking());
         for painting in &self.paintings {
@@ -451,6 +563,7 @@ impl Play {
                         || calmly && (acted.contains(&key) || self.stirs(key))
                 }
                 Stirs::WhenCarried => carried || self.carries() || !self.runs,
+                Stirs::WhenKnocked => knocked || self.knocked.is_some(),
             };
             if is_due {
                 App::notify(cx, painting.entity_id());
@@ -475,6 +588,8 @@ impl Play {
             || !self.turns.is_empty()
             || !self.slides.is_empty()
             || !self.aloft.is_empty()
+            || self.knocked.is_some()
+            || self.reactions.values().any(|(one, _)| one.is_gust())
     }
 
     fn is_looking(&self) -> bool {
@@ -528,6 +643,33 @@ impl Play {
         }
     }
 
+    pub fn rides(&self, key: u64) -> bool {
+        self.stacks.rides(&key)
+    }
+
+    pub fn riders(&self, base: u64) -> impl Iterator<Item = (u64, &Flight)> {
+        let riders = std::iter::successors(self.stacks.on(&base), |rider| self.stacks.on(rider));
+        riders.filter_map(|rider| Some((*rider, self.aloft.get(rider)?)))
+    }
+
+    fn perch(&self, rider: u64, base: u64, stage: &Stage) -> Option<At> {
+        let (x, y) = self.head_of(base, stage)?;
+        if self.stacks.rides(&base) {
+            return Some((x, y - FIGURE * 0.45));
+        }
+        let chin = self.figures.get(&rider)?.persona.chin();
+        Some((x, stage.spot(base)?.at.1 - BUBBLE - FIGURE * (1. - chin)))
+    }
+
+    pub fn face_aloft(&self, key: u64, flight: &Flight) -> Face {
+        match () {
+            _ if self.stacks.rides(&key) => Face::Happy,
+            _ if flight.is_dizzy() => Face::Dizzy,
+            _ if flight.kicks() => Face::Startled,
+            _ => Face::Yawning,
+        }
+    }
+
     pub fn flights(&self) -> impl Iterator<Item = (u64, &Flight)> {
         self.aloft.iter().map(|(key, flight)| (*key, flight))
     }
@@ -552,6 +694,10 @@ impl Play {
         self.aloft.contains_key(&key) || self.returning().any(|one| one == key)
     }
 
+    pub fn opens(&self, key: u64) -> bool {
+        !self.is_away(key) || self.rides(key) || self.stage.borrow().asks(key)
+    }
+
     pub fn arrives(&self, key: u64) -> Option<Instant> {
         match self.errands.get(&key) {
             Some((Errand::Arrives(_), since)) => Some(*since + seconds(WALKS)),
@@ -565,21 +711,34 @@ impl Play {
     }
 
     fn moved(&self, key: u64, mood: Mood, now: Instant) -> Moved {
+        let found = self.poses(key, mood, now);
+        match self.blends.get(&key) {
+            Some((from, since)) => {
+                let share = (now.max(*since) - *since).as_secs_f32() / BLENDS;
+                from.towards(found, smooth(share))
+            }
+            None => found,
+        }
+    }
+
+    fn poses(&self, key: u64, mood: Mood, now: Instant) -> Moved {
         let mut found = match self.reactions.get(&key) {
             Some(&(reaction, since)) if now >= since => {
                 moved(reaction, mood, (now - since).as_secs_f32())
             }
             _ => Moved::default(),
         };
+        let stage = self.stage.borrow();
+        let drop = stage.spot(key).map_or(0., |spot| stage.down(spot));
         let walk = match self.errand(key, now) {
             Some((Errand::Arrives(from), time)) => {
-                walked((from, 0.), 1. - smooth(time / WALKS), time)
+                walked((from, drop), 1. - smooth(time / WALKS), time)
             }
             Some((Errand::Brings(to), time)) => {
                 let back = 2. * BRINGS + WAITS - time;
                 Moved {
                     face: Face::Happy,
-                    ..walked(to, smooth(time.min(back) / BRINGS), time)
+                    ..walked((to.0, drop), smooth(time.min(back) / BRINGS), time)
                 }
             }
             Some((Errand::Returns(from), time)) => {
@@ -590,6 +749,11 @@ impl Play {
                         from.1 * (1. - share) - (share * PI).sin() * 70.,
                     ),
                     turn: (share * PI).sin() * -0.12 * from.0.signum(),
+                    face: if self.dizzy.contains(&key) {
+                        Face::Dizzy
+                    } else {
+                        Face::Usual
+                    },
                     ..Moved::default()
                 }
             }
@@ -605,6 +769,7 @@ impl Play {
         }
         found.by = (found.by.0 + walk.by.0, found.by.1 + walk.by.1);
         found.turn += walk.turn;
+        (found.gait, found.floor) = (walk.gait, walk.floor);
         if walk.face != Face::Usual {
             found.face = walk.face;
         }
@@ -618,13 +783,22 @@ impl Play {
             return None;
         }
         let mood = figure.mood;
-        let empty_handed = |eased: f32| (Mood::Staring, smooth(eased));
-        let (was, eased) = match self.errand(key, now) {
+        let empty_handed = |eased: f32| (Mood::Staring, mood, smooth(eased));
+        let (was, mood, eased) = match self.errand(key, now) {
             Some((Errand::Arrives(_), time)) => empty_handed((time - WALKS) / EASES),
             Some((Errand::Brings(_), _)) => empty_handed(0.),
             _ => self.turned(key, mood, now),
         };
-        let moved = self.moved(key, mood, now);
+        let mut moved = self.moved(key, mood, now);
+        if let Some(before) = now.checked_sub(LAGS).filter(|_| moved != Moved::default()) {
+            let before = self.moved(key, mood, before);
+            let lean = (before.turn - moved.turn) * 60.;
+            let lags = |lag: f32| (lag * 0.7).clamp(-7., 7.);
+            moved.trail = (
+                lags(before.by.0 - moved.by.0 + lean),
+                lags(before.by.1 - moved.by.1),
+            );
+        }
         let time = if self.time == 0. {
             0.
         } else {
@@ -640,23 +814,22 @@ impl Play {
             },
             face: moved.face,
             raised: moved.raised,
+            trail: moved.trail,
+            spin: moved.spin,
+            gait: moved.gait,
             ..Act::of(figure.persona, mood, time)
         };
         Some((act, moved))
     }
 
-    pub fn aside(&self, key: u64, now: Instant) -> Option<f32> {
-        let figure = self.figures.get(&key).filter(|_| !self.is_away(key))?;
-        Some(self.act(key, figure, now)?.1.by.0)
-    }
-
-    fn turned(&self, key: u64, mood: Mood, now: Instant) -> (Mood, f32) {
+    fn turned(&self, key: u64, mood: Mood, now: Instant) -> (Mood, Mood, f32) {
         match self.turns.get(&key) {
-            Some((was, since)) => (
+            Some((was, to, since)) => (
                 *was,
+                *to,
                 smooth(((now - *since).as_secs_f32() / EASES).max(0.01)),
             ),
-            None => (mood, 1.),
+            None => (mood, mood, 1.),
         }
     }
 
@@ -669,13 +842,123 @@ impl Play {
             Some((Errand::Arrives(_), time)) => smooth((time - WALKS) / HANDS_OVER),
             Some((Errand::Brings(_), time)) => 1. - smooth(time / BRINGS),
             _ => {
-                let (was, eased) = self.turned(key, mood, now);
-                mixed((with_guest(was), 0.), (with_guest(mood), 0.), eased).0
+                let (was, to, eased) = self.turned(key, mood, now);
+                mixed((with_guest(was), 0.), (with_guest(to), 0.), eased).0
+            }
+        }
+    }
+
+    pub fn gust(&self, key: u64, now: Instant) -> f32 {
+        match self.reactions.get(&key) {
+            Some((reaction, since)) if reaction.is_gust() && now >= *since => {
+                let share = (now - *since).as_secs_f32() / reaction.lasts(Mood::Typing);
+                (share.min(1.) * PI).sin().max(0.)
+            }
+            _ => 0.,
+        }
+    }
+
+    pub fn on_stage(&self, at: Point<Pixels>) -> At {
+        self.stage.borrow().on_stage(at)
+    }
+
+    fn knock_on(&self, y: f32, now: Instant) -> Option<(f32, f32)> {
+        let ((x, from), since) = self.knocked?;
+        let is_here = (-4. ..=60.).contains(&(from - y));
+        is_here.then(|| (x, now.saturating_duration_since(since).as_secs_f32()))
+    }
+
+    pub fn dip(&self, y: f32, now: Instant) -> f32 {
+        self.knock_on(y, now).map_or(0., |(_, time)| {
+            3.4 * (time * 26.).sin() * (-9. * time).exp()
+        })
+    }
+
+    pub fn shaken(&self, (x, y): At, now: Instant) -> f32 {
+        self.knock_on(y, now).map_or(0., |(from, time)| {
+            let away = (x - from).abs();
+            let hop = |height: f32, since: f32, lasts: f32| {
+                let share = ((time - away / SPREADS - since) / lasts).clamp(0., 1.);
+                height * 4. * share * (1. - share)
+            };
+            (hop(10., 0., 0.24) + hop(3., 0.24, 0.14)) * (1. - away / HEARD).max(0.15)
+        })
+    }
+
+    pub fn knock(&mut self, at: Point<Pixels>, now: Instant) {
+        let stage = self.stage.clone();
+        let stage = stage.borrow();
+        let at = stage.on_stage(at);
+        self.knocked = Some((at, now));
+        for spot in &stage.spots {
+            let away = at.0 - spot.at.0;
+            let reaction = match spot.mood {
+                Mood::Calling | Mood::Broken | Mood::Staring => continue,
+                Mood::Dozing => Reaction::Greets,
+                _ => Reaction::Nods(away.signum()),
+            };
+            if away.abs() < HEARD && (spot.at.1 - at.1).abs() < FIGURE {
+                let heard = now + seconds(away.abs() / SPREADS);
+                self.reactions.entry(spot.key).or_insert((reaction, heard));
+            }
+        }
+        if self.is_still()
+            && let Some(ball) = &mut self.ball
+            && (-4. ..=60.).contains(&(at.1 - ball.at.1 - ball.radius))
+        {
+            let near = 1. - (ball.at.0 - at.0).abs() / HEARD;
+            ball.speed = (0., -320. * near.max(0.3));
+            (self.rolls, self.touched) = (true, true);
+        }
+    }
+
+    fn head_of(&self, key: u64, stage: &Stage) -> Option<At> {
+        let (x, y) = match self.aloft.get(&key) {
+            Some(flight) => flight.body.at,
+            None => stage.spot(key)?.at,
+        };
+        let tall = self.figures.get(&key)?.persona.tall();
+        Some((x, y + FIGURE * (0.45 - tall)))
+    }
+
+    fn whoever_is_under(&self, key: u64, stage: &Stage) -> Option<u64> {
+        let (x, y) = self.aloft.get(&key)?.body.at;
+        let feet = y + FIGURE * 0.45;
+        let mut under = stage.spots.iter().map(|spot| spot.key).filter(|&base| {
+            let stands = !self.is_away(base) || self.stacks.rides(&base);
+            base != key && stands && !stage.asks(base) && self.stacks.takes(&base)
+        });
+        under
+            .find(|&base| {
+                self.head_of(base, stage).is_some_and(|head| {
+                    (head.0 - x).abs() < 44. && (-64. ..=48.).contains(&(feet - head.1))
+                })
+            })
+            .filter(|_| !stage.asks(key))
+    }
+
+    fn whoosh(&mut self, from: At, to: At, now: Instant) {
+        let (left, right) = (from.0.min(to.0), from.0.max(to.0));
+        let stage = self.stage.clone();
+        for spot in &stage.borrow().spots {
+            let is_free = self.reactions.get(&spot.key).is_none_or(|(one, _)| {
+                one.is_small() && *one != Reaction::Waves || *one == Reaction::Greets
+            });
+            if is_free
+                && spot.mood != Mood::Calling
+                && (left..=right).contains(&spot.at.0)
+                && (spot.at.1 - to.1).abs() < 64.
+            {
+                self.reacts(spot.key, Reaction::Sways((to.0 - from.0).signum()), now);
             }
         }
     }
 
     fn reacts(&mut self, key: u64, reaction: Reaction, at: Instant) {
+        if let Some(now) = self.seen.filter(|_| self.reactions.contains_key(&key)) {
+            let mood = self.figures.get(&key).map_or(Mood::Typing, |one| one.mood);
+            self.blends.insert(key, (self.moved(key, mood, now), now));
+        }
         self.reactions.insert(key, (reaction, at));
     }
 
@@ -691,6 +974,14 @@ impl Play {
         });
         let under = pointer.and_then(|at| Some((stage.under(at)?.key, at.0)));
         drop(stage);
+        if let Some(at) = pointer {
+            self.hand.moves(at, now);
+            if let Some(from) = self.pointer.filter(|_| self.held.is_none())
+                && self.hand.pull(now).speed.0.abs() > WHOOSH
+            {
+                self.whoosh(from, at, now);
+            }
+        }
         if let Some((key, x)) = under.filter(|_| self.held.is_none())
             && self.strokes.is_stroked(key, x, now)
         {
@@ -745,9 +1036,11 @@ impl Play {
                     && !place.is_some_and(is_renamed)
                     && let Some((figure, at)) = self.figures.get(old).zip(self.places.get(old))
                 {
+                    let stage = self.stage.borrow();
                     self.left.push(Leaving {
                         figure: figure.clone(),
                         at: *at,
+                        drop: stage.spot(*old).map_or(0., |spot| stage.down(spot)),
                         since: now,
                     });
                 }
@@ -773,10 +1066,15 @@ impl Play {
     pub fn see(&mut self, moods: BTreeMap<u64, Mood>, now: Instant) {
         let was = std::mem::replace(&mut self.moods, moods.clone());
         for (key, mood) in moods {
+            if mood == Mood::Calling && self.arrives(key).is_some() {
+                self.errands.remove(&key);
+                self.reactions.remove(&key);
+            }
             let Some(was) = was.get(&key).filter(|was| **was != mood) else {
                 continue;
             };
-            self.turns.insert(key, (*was, now));
+            self.turns.entry(key).or_insert((*was, mood, now));
+            self.stacks.ends(&key);
             if mood == Mood::LeaningBack && was.busy() {
                 let there = match self.way_to_head(key) {
                     Some((head, way)) => {
@@ -801,7 +1099,7 @@ impl Play {
         let stage = self.stage.borrow();
         let (own, head) = (stage.spot(key)?.at, stage.spot(table[0])?.at);
         let way = (head.0 - own.0, head.1 - own.1);
-        (way.1.abs() < FIGURE).then(|| (table[0], (way.0 - 74. * way.0.signum(), way.1)))
+        Some((table[0], (way.0 - 74. * way.0.signum(), way.1)))
     }
 
     pub fn toast(&mut self, keys: Vec<u64>, now: Instant) -> Instant {
@@ -915,7 +1213,7 @@ impl Play {
     pub fn grab_figure(&mut self, key: u64, at: Point<Pixels>, now: Instant) {
         let at = self.stage.borrow().on_stage(at);
         let mut held = Held::new(Grabbed::Figure(key), at, now);
-        held.lifted = self.aloft.contains_key(&key);
+        held.lifted = self.aloft.contains_key(&key) && !self.opens(key);
         self.held = Some(held);
         self.reacts(key, Reaction::Settles, now);
         self.lift();
@@ -928,9 +1226,14 @@ impl Play {
         }) else {
             return;
         };
-        let home = self.stage.borrow().spot(key).map(|spot| spot.at);
-        if let Some(home) = home {
+        let home = self.stage.borrow().spot(key).copied();
+        if let Some(Spot { at: home, mood, .. }) = home {
+            let by = self
+                .seen
+                .map_or((0., 0.), |now| self.moved(key, mood, now).by);
+            let home = (home.0 + by.0, home.1 + by.1);
             self.errands.remove(&key);
+            self.stacks.remove(&key);
             self.aloft
                 .entry(key)
                 .or_insert_with(|| Flight::new(Body::new(home, FIGURE * 0.45), FIGURE * 0.28))
@@ -959,6 +1262,12 @@ impl Play {
                 if let Some(flight) = self.aloft.get_mut(&key) {
                     flight.thrown(speed);
                 }
+                let stage = self.stage.clone();
+                let under = self.whoever_is_under(key, &stage.borrow());
+                if let Some(base) = under.filter(|_| gentle(speed)) {
+                    self.stacks.put(key, base);
+                    self.reacts(base, Reaction::Carries, now);
+                }
             }
             Grabbed::Toy(_) => {
                 if let Some(ball) = &mut self.ball {
@@ -977,8 +1286,14 @@ impl Play {
     }
 
     pub fn goes_on(&mut self, now: Instant) -> bool {
+        self.seen = Some(now);
         let stage = self.stage.clone();
         let stage = stage.borrow();
+        self.blends
+            .retain(|_, (_, since)| now < *since + seconds(BLENDS));
+        self.knocked = self
+            .knocked
+            .filter(|(_, since)| now < *since + seconds(KNOCKS));
         self.reactions.retain(|key, (reaction, since)| {
             stage
                 .spot(*key)
@@ -993,7 +1308,12 @@ impl Play {
             goes
         });
         for key in landed {
-            self.reacts(key, Reaction::Settles, now);
+            let reaction = if self.dizzy.remove(&key) {
+                Reaction::Reels
+            } else {
+                Reaction::Settles
+            };
+            self.reacts(key, reaction, now);
         }
         for (keys, at) in std::mem::take(&mut self.toasts) {
             if now >= at {
@@ -1005,8 +1325,17 @@ impl Play {
             }
         }
         self.aloft.retain(|key, _| stage.spot(*key).is_some());
-        self.turns
-            .retain(|_, (_, since)| now < *since + seconds(EASES));
+        let moods = &self.moods;
+        self.turns.retain(|key, (was, to, since)| {
+            if now < *since + seconds(EASES) {
+                return true;
+            }
+            let next = moods.get(key).filter(|mood| *mood != to);
+            if let Some(mood) = next {
+                (*was, *to, *since) = (*to, *mood, now);
+            }
+            next.is_some()
+        });
         self.slides
             .retain(|_, (_, since)| now < *since + seconds(EASES));
         self.left.retain(|left| left.passed(now) < 1.);
@@ -1086,7 +1415,8 @@ impl Play {
 
     fn target(&self) -> Option<At> {
         let ball = self.ball.filter(|_| !self.is_still()).map(|ball| ball.at);
-        let flying = self.aloft.values().next().map(|flight| flight.body.at);
+        let mut flying = self.flights().filter(|(key, _)| !self.stacks.rides(key));
+        let flying = flying.next().map(|(_, flight)| flight.body.at);
         ball.or(flying).or(self.pointer)
     }
 
@@ -1112,7 +1442,23 @@ impl Play {
     }
 
     fn fly(&mut self, seconds: f32, stage: &Stage, now: Instant) {
+        self.stacks.passes(seconds);
+        for (rider, base) in self.stacks.pairs() {
+            let is_gone = self.is_away(base) && !self.stacks.rides(&base);
+            let asks = stage.asks(rider) || stage.asks(base);
+            if self.stacks.is_over(&rider) || is_gone || asks {
+                self.stacks.remove(&rider);
+                if let Some(flight) = self.aloft.get_mut(&rider) {
+                    flight.thrown((190., -420.));
+                }
+            }
+        }
+        let perches = self.stacks.pairs().into_iter();
+        let perches =
+            perches.filter_map(|(rider, base)| Some((rider, self.perch(rider, base, stage)?)));
+        let perches = perches.collect::<BTreeMap<_, _>>();
         let held = self.held.as_ref().filter(|held| held.lifted);
+        let pressed = self.held.as_ref().filter(|held| !held.lifted);
         let mut landed = Vec::new();
         let mut struck = Vec::new();
         for (key, flight) in &mut self.aloft {
@@ -1122,7 +1468,24 @@ impl Play {
                 flight.dangles(seconds, held.to, held.hand.pull(now), &stage.room());
                 continue;
             }
+            if let Some(perch) = perches.get(key) {
+                flight.rides(seconds, *perch);
+                if let Some(ball) = &mut self.ball
+                    && self.rolls
+                    && flight.body.bumps(ball, 140.)
+                {
+                    self.stacks.ends(key);
+                }
+                continue;
+            }
+            if pressed.is_some_and(|held| matches!(held.what, Grabbed::Figure(who) if who == *key))
+            {
+                continue;
+            }
             if !flight.falls(seconds, &stage.place_of(&flight.body)) {
+                if flight.is_dizzy() {
+                    self.dizzy.insert(*key);
+                }
                 landed.push((*key, flight.body.at));
                 continue;
             }
@@ -1188,6 +1551,7 @@ impl Play {
         if !self.rolls {
             return;
         }
+        let mut struck = Vec::new();
         let room = stage.place_of(ball);
         self.rolls = goes(self.toy, ball, &mut self.side, seconds, &room);
         for spot in &stage.spots {
@@ -1204,16 +1568,18 @@ impl Play {
             } else {
                 HARD
             };
+            let is_free = |spot: &Spot| matches!(spot.mood, Mood::LeaningBack | Mood::Sipping);
+            let leaps = is_free(spot) && !self.returned;
+            let reach = if leaps { REACH + LEAPS } else { REACH };
             if is_busy
                 || closing >= 0.
-                || distance > REACH + ball.radius
+                || distance > reach + ball.radius
                 || length(ball.speed) < slowest
                 || self.aloft.contains_key(&spot.key)
             {
                 continue;
             }
-            let is_free = |spot: &Spot| matches!(spot.mood, Mood::LeaningBack | Mood::Sipping);
-            let reaction = if is_free(spot) && !self.returned {
+            let reaction = if leaps {
                 let (most, reaction) = match self.toy {
                     TableToy::PaperBall | TableToy::PaperPlane => (1, Reaction::Bats),
                     TableToy::RubberBall => (3, Reaction::Heads),
@@ -1246,7 +1612,10 @@ impl Play {
             if self.toy != TableToy::PaperPlane {
                 ball.spin = ball.speed.0 / BALL;
             }
-            self.reactions.insert(spot.key, (reaction, now));
+            struck.push((spot.key, reaction));
+        }
+        for (key, reaction) in struck {
+            self.reacts(key, reaction, now);
         }
     }
 }
@@ -1702,6 +2071,193 @@ mod tests {
         assert_eq!(play.reactions[&0].0, Reaction::Enjoys);
     }
 
+    fn at(x: f32, y: f32) -> Point<Pixels> {
+        point(px(x), px(y))
+    }
+
+    #[test]
+    fn a_knock_makes_everything_hop_once_and_leaves_whoever_needs_you_alone() {
+        let mut play = play(&[Mood::Typing, Mood::Dozing, Mood::Calling]);
+        let start = until_quiet(&mut play, Instant::now(), |_| ());
+        play.knock(at(276., 210.), start);
+        assert_eq!(play.reactions[&0].0, Reaction::Nods(1.));
+        assert_eq!(play.reactions[&1].0, Reaction::Greets);
+        assert!(!play.reactions.contains_key(&2));
+        let hops = |play: &Play, x: f32, after: f32| play.shaken((x, 200.), start + seconds(after));
+        assert!(hops(&play, 276., 0.1) > hops(&play, 100., 0.1));
+        assert!(play.dip(200., start + seconds(0.05)) > 0.);
+        assert_eq!(play.dip(422., start + seconds(0.05)), 0.);
+        let end = until_quiet(&mut play, start, |_| ());
+        assert_eq!(
+            (play.dip(200., end), play.shaken((276., 200.), end)),
+            (0., 0.)
+        );
+    }
+
+    #[test]
+    fn a_quick_pointer_along_the_row_sways_everybody_but_whoever_needs_you() {
+        let sweeps = |pause: u64| {
+            let mut play = play(&[Mood::Typing, Mood::Calling, Mood::Dozing]);
+            let mut now = until_quiet(&mut play, Instant::now(), |_| ());
+            for step in 0..12 {
+                now += Duration::from_millis(pause);
+                play.point(Some(at(step as f32 * 50., 140.)), now);
+            }
+            let swayed = |(key, (reaction, _)): (&u64, &(Reaction, Instant))| {
+                (*reaction == Reaction::Sways(1.)).then_some(*key)
+            };
+            play.reactions.iter().filter_map(swayed).collect::<Vec<_>>()
+        };
+        assert_eq!(sweeps(8), [0, 2]);
+        assert!(sweeps(60).is_empty());
+    }
+
+    #[test]
+    fn whoever_is_shaken_gets_dizzy_and_recovers_in_the_seat() {
+        let mut play = council(&[Mood::Typing, Mood::Dozing]);
+        let mut now = until_quiet(&mut play, Instant::now(), |_| ());
+        play.grab_figure(1, at(276., 110.), now);
+        for step in 0..60 {
+            now += Duration::from_millis(16);
+            play.pull(at(276. + (step as f32 * 0.7).sin() * 70., 90.), now);
+            play.goes_on(now);
+        }
+        assert!(play.flights().all(|(_, flight)| flight.is_dizzy()));
+        now += Duration::from_millis(400);
+        play.let_go(now);
+        let mut reeled = false;
+        until_quiet(&mut play, now, |play| {
+            let reaction = play.reactions.get(&1);
+            reeled |= reaction.is_some_and(|(one, _)| *one == Reaction::Reels);
+        });
+        assert!(reeled && !play.is_away(1));
+    }
+
+    fn stacked(moods: &[Mood]) -> (Play, Instant) {
+        let mut play = play(moods);
+        for (key, &mood) in moods.iter().enumerate() {
+            let figure = Figure {
+                persona: Persona::Sonnet,
+                mood,
+                phase: 0.,
+                helpers: Vec::new(),
+            };
+            play.figures.insert(key as u64, figure);
+        }
+        let mut now = until_quiet(&mut play, Instant::now(), |_| ());
+        let stage = play.stage.clone();
+        let head = play.head_of(0, &stage.borrow()).unwrap();
+        let to = (head.0, head.1 - FIGURE * 0.73);
+        play.grab_figure(1, at(276., 110.), now);
+        for step in 1..=60 {
+            now += Duration::from_millis(16);
+            let (x, y) = mixed((276., 110.), to, (step as f32 / 40.).min(1.));
+            play.pull(at(x, y), now);
+            play.goes_on(now);
+        }
+        play.let_go(now);
+        (play, now)
+    }
+
+    fn after(play: &mut Play, mut now: Instant, passed: f32) -> Instant {
+        let until = now + seconds(passed);
+        while now < until {
+            now += Duration::from_millis(16);
+            play.goes_on(now);
+        }
+        now
+    }
+
+    #[test]
+    fn whoever_is_put_on_a_head_stays_a_while_and_then_goes_home() {
+        let (mut play, now) = stacked(&[Mood::Typing, Mood::Dozing]);
+        assert!(play.rides(1));
+        assert_eq!(play.reactions[&0].0, Reaction::Carries);
+        let now = after(&mut play, now, 5.);
+        assert!(play.rides(1));
+        let now = after(&mut play, now, 14.);
+        assert!(!play.rides(1) && !play.is_away(1));
+        assert!(!play.goes_on(now));
+    }
+
+    #[test]
+    fn only_a_drag_lifts_a_rider_off() {
+        let (mut play, now) = stacked(&[Mood::Typing, Mood::Dozing]);
+        let now = after(&mut play, now, 1.);
+        let (x, y) = play.aloft[&1].body.at;
+        play.grab_figure(1, at(x, y), now);
+        let now = after(&mut play, now, 0.1);
+        play.let_go(now);
+        assert!(play.rides(1) && play.opens(1));
+        play.grab_figure(1, at(x, y), now);
+        play.pull(at(x + 30., y), now);
+        assert!(!play.rides(1) && !play.opens(1));
+    }
+
+    #[test]
+    fn whoever_needs_you_opens_even_in_the_air() {
+        let (mut play, now) = stacked(&[Mood::Typing, Mood::Dozing]);
+        play.stage.borrow_mut().spots[1].mood = Mood::Calling;
+        let now = after(&mut play, now, 0.1);
+        assert!(play.is_away(1) && !play.rides(1) && play.opens(1));
+        let there = play.aloft[&1].body.at;
+        play.grab_figure(1, at(there.0, there.1), now);
+        let now = after(&mut play, now, 0.1);
+        assert_eq!(play.aloft[&1].body.at, there);
+        play.let_go(now);
+        until_quiet(&mut play, now, |play| assert!(play.opens(1)));
+        assert!(!play.is_away(1));
+    }
+
+    #[test]
+    fn whoever_needs_you_is_there_without_the_walk() {
+        let mut play = council(&[Mood::Typing; 4]);
+        let now = Instant::now();
+        play.seat(vec![vec![0]], now);
+        play.seat(vec![vec![0, 1, 2, 3]], now);
+        let sees = |play: &mut Play, calling: &[u64]| {
+            let mood = |key| match calling.contains(&key) {
+                true => Mood::Calling,
+                false => Mood::Typing,
+            };
+            play.see((0..4).map(|key| (key, mood(key))).collect(), now);
+            [1, 2, 3].map(|key| play.arrives(key).is_some())
+        };
+        assert_eq!(sees(&mut play, &[3]), [true, true, false]);
+        assert_eq!(sees(&mut play, &[2, 3]), [true, false, false]);
+    }
+
+    #[test]
+    fn nobody_sits_on_whoever_needs_you() {
+        assert!(!stacked(&[Mood::Calling, Mood::Dozing]).0.rides(1));
+        assert!(!stacked(&[Mood::Typing, Mood::Calling]).0.rides(1));
+        for asks in [0, 1] {
+            let (mut play, now) = stacked(&[Mood::Typing, Mood::Dozing]);
+            play.stage.borrow_mut().spots[asks].mood = Mood::Calling;
+            after(&mut play, now, 0.1);
+            assert!(!play.rides(1));
+        }
+    }
+
+    #[test]
+    fn a_new_reaction_goes_on_from_the_pose_there_is() {
+        let mut play = council(&[Mood::Typing]);
+        let start = until_quiet(&mut play, Instant::now(), |_| ());
+        for (first, next) in [
+            (Reaction::Greets, Reaction::Jolts(1.)),
+            (Reaction::Cheers, Reaction::Sways(-1.)),
+            (Reaction::Reels, Reaction::Settles),
+        ] {
+            play.reactions.insert(0, (first, start));
+            let now = start + seconds(0.3);
+            play.goes_on(now);
+            let was = play.moved(0, Mood::Typing, now);
+            play.reacts(0, next, now);
+            let is = play.moved(0, Mood::Typing, now);
+            assert_eq!((is.by, is.turn, is.squash), (was.by, was.turn, was.squash));
+        }
+    }
+
     #[test]
     fn every_reaction_ends_where_it_began() {
         for reaction in [
@@ -1722,6 +2278,9 @@ mod tests {
             Reaction::Snores,
             Reaction::Waves,
             Reaction::Toasts,
+            Reaction::Sways(1.),
+            Reaction::Reels,
+            Reaction::Carries,
         ] {
             for mood in [Mood::Typing, Mood::Sipping, Mood::Dozing] {
                 let lasts = reaction.lasts(mood);

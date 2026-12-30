@@ -1,30 +1,31 @@
-use super::super::cast::{At, Pen, Persona, Pose, Tones, along};
+use super::super::cast::{At, Pen, Persona, Pose, Tones, mixed};
 use super::super::play::Play;
-use super::drawn::{SURFACE, paper_ball};
-use super::furniture::Table;
+use super::drawn::paper_ball;
 use crate::seats::Mood;
-use gpui_kit::{Hsla, black, hsla, point, px};
+use gpui_kit::{Hsla, hsla, point, px};
 use std::f32::consts::{PI, TAU};
 use std::time::{Duration, Instant};
 
-const SIZE: f32 = 1.25;
-const REACH: f32 = 40.;
-const MOST_WIDE: f32 = 76.;
+const USUAL: f32 = 176.;
+const BESIDE: f32 = 0.33;
+const FURTHEST: f32 = 68.;
 const LIFTS: f32 = 34.;
 const DROPS: f32 = 0.86;
 const HELD: f32 = 15.;
+const SHEET: f32 = 3.2;
 
 pub struct Station {
     pub key: u64,
     pub persona: Persona,
     pub mood: Mood,
-    pub seat: Option<f32>,
     pub at: At,
+    pub side: f32,
     pub pages: usize,
 }
 
 pub struct Work {
-    pub table: Table,
+    pub slot: f32,
+    pub shelf: [Hsla; 2],
     pub head: Option<Station>,
     pub guests: Vec<Station>,
     pub tones: Tones,
@@ -46,25 +47,6 @@ pub fn pages(worked: Duration) -> usize {
         .count()
 }
 
-pub fn before_seat(across: f32, drop: f32, (half, depth): (f32, f32)) -> At {
-    let y = SURFACE + drop + 72.;
-    let edge = (half * 0.95 * narrowed(y, depth) - REACH).max(0.);
-    ((across * 0.88).clamp(-edge, edge), y)
-}
-
-pub fn at_the_front(order: usize, count: usize, slot: f32, (half, depth): (f32, f32)) -> At {
-    let apart = slot.min(half * 1.5 / count as f32);
-    let across = (order as f32 - (count - 1) as f32 / 2.) * apart;
-    let bow = (1. - (across / half).powi(2)).max(0.).sqrt();
-    (across, SURFACE + depth * (1. + 0.82 * bow))
-}
-
-fn narrowed(y: f32, depth: f32) -> f32 {
-    (1. - ((y - SURFACE - depth) / depth).powi(2))
-        .max(0.)
-        .sqrt()
-}
-
 fn hop(share: f32) -> f32 {
     if share < 0.92 {
         (share / 0.92 * PI).sin() * LIFTS
@@ -75,18 +57,22 @@ fn hop(share: f32) -> f32 {
 
 fn on(pen: &mut Pen, at: At, size: f32, draws: impl FnOnce(&mut Pen)) {
     let (origin, scale) = (pen.origin, pen.scale);
-    pen.origin = origin + point(px(at.0 * scale), px(at.1 * scale));
-    pen.scale = scale * size;
+    pen.origin += point(px(at.0 * scale), px(at.1 * scale));
+    pen.scale *= size;
     draws(pen);
     (pen.origin, pen.scale) = (origin, scale);
 }
 
-fn shade(pen: &mut Pen, x: f32, reach: f32) {
-    let radii = (reach, reach * 0.26);
-    pen.oval((x + 3., 0.5), radii, 0., black().opacity(0.16));
+fn shade(pen: &mut Pen, x: f32, reach: f32, tones: Tones) {
+    let shade = tones.shade.opacity(0.4);
+    pen.block((x - reach, -1.), (2. * reach, 2.), 1., shade);
 }
 
 impl Work {
+    fn size(&self) -> f32 {
+        1.12 * (self.slot / USUAL).clamp(0.84, 1.1)
+    }
+
     fn stage(&self, one: &Station, play: &Play, now: Instant) -> Stage {
         let share = play.sheet(one.key, one.mood, now);
         if play.arrives(one.key).is_some() && share < 1. {
@@ -100,16 +86,25 @@ impl Work {
         }
     }
 
-    fn shelf(&self) -> (f32, f32) {
-        let wide = (self.guests.len() as f32 * 10.).clamp(14., MOST_WIDE);
-        (wide, wide / self.guests.len().max(1) as f32)
+    fn beside(&self, one: &Station, side: f32) -> At {
+        (
+            one.at.0 + side * (self.slot * BESIDE).min(FURTHEST),
+            one.at.1,
+        )
+    }
+
+    fn shelf(&self) -> (At, f32, f32) {
+        let head = self.head.as_ref().map_or((0., 0.), |head| head.at);
+        let count = self.guests.len().max(1) as f32;
+        let wide = (count * 11.).min(self.slot * 0.33 / self.size()).max(16.);
+        let across = (self.slot * 0.42).min(88.);
+        ((head.0 + across, head.1), wide, wide / count)
     }
 
     fn slot(&self, order: usize) -> At {
-        let (wide, slot) = self.shelf();
-        let head = self.head.as_ref().map_or((0., 0.), |head| head.at);
+        let (at, wide, slot) = self.shelf();
         let x = (order as f32 + 0.5) * slot - wide / 2.;
-        (self.table.x + head.0 + (x + 9.) * SIZE, head.1)
+        (at.0 + x * self.size(), at.1)
     }
 
     fn cover(&self, order: usize) -> Hsla {
@@ -120,9 +115,6 @@ impl Work {
         let guests = self.guests.iter();
         let stages = guests.map(|one| (one, self.stage(one, play, now)));
         let stages = stages.collect::<Vec<_>>();
-        for one in self.head.iter().chain(&self.guests) {
-            self.mirrored(pen, one, play, now);
-        }
         if let Some(head) = &self.head {
             let books = stages.iter().map(|(_, stage)| match *stage {
                 Stage::Answered => Some(0.),
@@ -132,15 +124,15 @@ impl Work {
                 }
                 _ => None,
             });
-            self.lead(pen, head, &books.collect::<Vec<_>>());
+            self.lead(pen, head, &books.collect::<Vec<_>>(), play, now);
         }
         for (one, stage) in &stages {
-            self.guest(pen, one, *stage);
+            self.guest(pen, one, *stage, play, now);
         }
         for (order, (one, stage)) in stages.iter().enumerate() {
-            let own = (self.table.x + one.at.0, one.at.1);
+            let own = self.beside(one, one.side);
             match *stage {
-                Stage::Awaited(share) if share > 0. => {
+                Stage::Awaited(share) if share > 0. && self.head.is_some() => {
                     self.travels(pen, (self.slot(order), own), share, None)
                 }
                 Stage::Brought(share) if share < DROPS => {
@@ -152,86 +144,86 @@ impl Work {
         }
     }
 
-    fn mirrored(&self, pen: &mut Pen, one: &Station, play: &Play, now: Instant) {
-        let Some((seat, aside)) = one.seat.zip(play.aside(one.key, now)) else {
-            return;
-        };
-        let across = seat + aside;
-        let bow = 1. - (across / self.table.half).powi(2);
-        if across.abs() + REACH < self.table.half {
-            let edge = self.table.middle() - self.table.depth * bow.sqrt();
-            let (x, y) = (self.table.x + across, edge + 2.);
-            let shape = [
-                (x - 36., y + across.abs() * 0.02),
-                (x + 36., y + across.abs() * 0.02),
-                (x + 31., y + 34.),
-                (x + 17., y + 48.),
-                (x - 17., y + 48.),
-                (x - 31., y + 34.),
-            ];
-            let color = self.tones.body;
-            let shine = [color.opacity(self.table.shine()), color.opacity(0.)];
-            pen.slope(&shape, 180., shine);
-        }
+    fn lays(
+        &self,
+        pen: &mut Pen,
+        at: At,
+        (play, now): (&Play, Instant),
+        draws: impl FnOnce(&mut Pen),
+    ) {
+        let place = pen.origin + point(px(at.0), px(at.1));
+        let lift = play.shaken(play.on_stage(place), now);
+        on(pen, (at.0, at.1 - lift), self.size(), draws);
     }
 
-    fn lead(&self, pen: &mut Pen, head: &Station, books: &[Option<f32>]) {
-        let (at, tones) = ((self.table.x + head.at.0, head.at.1), self.tones);
-        let ([wood, dark], (wide, slot)) = (self.table.shelf(), self.shelf());
-        on(pen, at, SIZE, |pen| {
-            let left = 9. - wide / 2.;
-            if books.is_empty() {
-                keepsake(pen, head.persona, 0., tones);
-                return;
-            }
-            keepsake(pen, head.persona, left - 17., tones);
-            if head.mood == Mood::Calling {
-                bell(pen, left + wide + 18., tones);
-            }
-            pen.oval((12., 1.5), (wide / 2. + 8., 5.), 0., black().opacity(0.16));
+    fn lead(
+        &self,
+        pen: &mut Pen,
+        head: &Station,
+        books: &[Option<f32>],
+        play: &Play,
+        now: Instant,
+    ) {
+        let (tones, [wood, dark]) = (self.tones, self.shelf);
+        self.lays(pen, self.beside(head, -1.), (play, now), |pen| {
+            keepsake(pen, head.persona, 0., tones);
+        });
+        if books.is_empty() {
+            return;
+        }
+        let (at, wide, slot) = self.shelf();
+        self.lays(pen, at, (play, now), |pen| {
+            let left = -wide / 2.;
+            shade(pen, 0., wide / 2. + 6., tones);
             for x in [left - 4., left + wide + 0.5] {
-                pen.block((x, -11.), (3.5, 13.), 1.5, dark);
+                pen.block((x, -13.), (3.5, 13.), 1.5, dark);
             }
-            pen.block((left, -8.), (wide, 2.4), 1., dark);
             for (order, lift) in books.iter().enumerate() {
                 let x = left + order as f32 * slot;
                 if let Some(lift) = lift {
                     let high = [23., 20., 25., 21., 24., 22.][order % 6];
-                    let (wide, top) = (slot - 1.4, -high - lift);
+                    let (wide, top) = (slot - 1.4, -high - lift - 2.);
                     pen.block((x + 0.7, top), (wide, high), 1.3, self.cover(order));
                     pen.block((x + 0.7, top + 4.), (wide, 2.8), 0., tones.positive);
                 } else {
-                    pen.block((x + 1.6, -5.), (slot - 3.2, 3.), 1., dark.opacity(0.4));
+                    pen.block((x + 1.6, -5.), (slot - 3.2, 2.4), 1., dark.opacity(0.6));
                 }
             }
-            pen.block((left - 4., -3.5), (wide + 8., 5.5), 2., wood);
+            pen.block((left - 4., -3.5), (wide + 8., 4.), 1.5, wood);
         });
     }
 
-    fn guest(&self, pen: &mut Pen, one: &Station, stage: Stage) {
-        let side = if one.at.0 < 0. { 1. } else { -1. };
+    fn guest(&self, pen: &mut Pen, one: &Station, stage: Stage, play: &Play, now: Instant) {
         let tones = self.tones;
         let grown = match stage {
             Stage::Awaited(share) => (share * 3.).min(1.),
             _ => 1.,
         };
-        on(pen, (self.table.x + one.at.0, one.at.1), SIZE, |pen| {
-            if one.seat.is_some() && grown > 0. {
-                on(pen, (side * 29., 0.), grown, |pen| {
-                    keepsake(pen, one.persona, 0., tones);
+        if grown > 0. {
+            self.lays(pen, self.beside(one, -one.side), (play, now), |pen| {
+                on(pen, (0., 0.), grown, |pen| {
+                    if one.mood == Mood::Calling {
+                        bell(pen, 0., tones);
+                    } else {
+                        keepsake(pen, one.persona, 0., tones);
+                    }
                 });
-            }
-            match stage {
+            });
+        }
+        let gust = play.gust(one.key, now);
+        self.lays(
+            pen,
+            self.beside(one, one.side),
+            (play, now),
+            |pen| match stage {
                 Stage::AtWork => {
-                    pile(pen, one.pages, tones);
+                    pile(pen, one.pages, gust, tones);
+                    let top = -SHEET * (one.pages + 1) as f32;
                     match one.mood {
                         Mood::Scribbling => {
-                            let y = -4. - one.pages as f32 * 2.6;
-                            pen.line(&[(-7., y + 4.), (10., y - 1.)], 2.4, tones.warning);
-                            pen.dot((-8., y + 4.3), 1., tones.body);
+                            pen.line(&[(-9., top - 1.4), (8., top - 1.4)], 2.4, tones.warning);
                         }
-                        Mood::Calling => bell(pen, side * -27., tones),
-                        Mood::Broken => on(pen, (side * -26., -6.), 0.75, |pen| {
+                        Mood::Broken => on(pen, (0., top - 6.), 0.75, |pen| {
                             paper_ball(pen, 0.4, tones);
                         }),
                         _ => {}
@@ -240,86 +232,68 @@ impl Work {
                 Stage::Answered if self.head.is_none() => book(pen, tones.body, tones),
                 Stage::Answered => mug(pen, tones),
                 Stage::Awaited(_) | Stage::Brought(_) => {}
-            }
-        });
+            },
+        );
     }
 
     fn travels(&self, pen: &mut Pen, (from, to): (At, At), share: f32, cover: Option<Hsla>) {
-        let over = ((from.0 + to.0) / 2., from.1.max(to.1) + 36.);
-        let ground = along(from, over, to, share);
+        let ground = mixed(from, to, share);
         let lift = match cover {
-            Some(_) => (share * PI).sin() * LIFTS + share * HELD * SIZE,
+            Some(_) => (share * PI).sin() * LIFTS + share * HELD * self.size(),
             None => hop(share),
         };
-        let air = (lift / LIFTS).min(1.);
-        let radii = (24. - air * 5., 6. - air * 1.4);
-        let under = (ground.0 + 4. + air * 12., ground.1 + 3.);
-        pen.oval(under, radii, 0., black().opacity(0.20 - air * 0.07));
         let tones = self.tones;
         let turn = (to.0 - from.0).signum() * (share * TAU).sin() * 0.2;
-        let grown = SIZE * (1. + air * 0.16);
-        on(pen, (ground.0, ground.1 - lift), grown, |pen| {
+        on(pen, (ground.0, ground.1 - lift), self.size(), |pen| {
             pen.pose = Pose {
                 turn,
                 ..Pose::default()
             };
             match cover {
                 Some(cover) => book(pen, cover, tones),
-                None => sheet(pen, (0., 0.), 0., true, tones),
+                None => page(pen, tones),
             }
             pen.pose = Pose::default();
         });
     }
 }
 
-fn sheet(pen: &mut Pen, (x, y): At, lean: f32, is_top: bool, tones: Tones) {
-    let corners = [
-        (x - 13. + lean, y - 6.),
-        (x + 14. + lean, y - 6.),
-        (x + 17. - lean, y + 5.),
-        (x - 17. - lean, y + 5.),
-        (x - 13. + lean, y - 6.),
-    ];
-    pen.polygon(&corners[..4], tones.paper);
-    pen.line(&corners, 0.8, tones.shade.opacity(0.8));
-    if is_top {
-        let lines = [(-9., 9.), (-10., 11.), (-11., 3.)];
-        let lines = lines.iter().enumerate().map(|(order, (from, to))| {
-            let y = y - 3. + order as f32 * 2.9;
-            [(x + from, y), (x + to, y)]
-        });
-        pen.strokes(&lines.collect::<Vec<_>>(), 1., tones.shade.opacity(0.8));
-    }
+fn page(pen: &mut Pen, tones: Tones) {
+    pen.block((-13., -30.), (26., 31.), 2., tones.shade);
+    pen.block((-12., -29.), (24., 29.), 1.4, tones.paper);
+    let lines = [(-23., 7.), (-18., 8.), (-13., 7.), (-8., 1.)];
+    let lines = lines.map(|(y, to)| [(-8., y), (to, y)]);
+    pen.strokes(&lines, 1.4, tones.shade);
 }
 
-fn pile(pen: &mut Pen, pages: usize, tones: Tones) {
-    pen.oval((3., 0.), (20., 5.), 0., black().opacity(0.16));
+fn pile(pen: &mut Pen, pages: usize, gust: f32, tones: Tones) {
+    shade(pen, 0., 18., tones);
+    pen.block((-16., -SHEET - 2.6), (11., 4.), 1.4, tones.metal);
+    pen.block((-16., -SHEET), (32., SHEET), 1.2, tones.metal);
     for page in 0..pages {
-        let x = [0., 1.6, -1.4, 0.9, -1.8, 1.1, -0.6][page % 7];
-        let y = -4. - page as f32 * 2.6;
-        sheet(pen, (x, y), x * 0.6, page + 1 == pages, tones);
+        let x = [0., 1.8, -1.6, 1., -2., 1.3, -0.8][page % 7];
+        let is_top = page + 1 == pages;
+        let up = if is_top { gust * 9. } else { gust * 2. };
+        let y = -SHEET * (page + 2) as f32 - up;
+        pen.pose.turn = if is_top { gust * 0.35 } else { 0. };
+        pen.block((x - 15., y), (30., SHEET), 0.8, tones.shade);
+        pen.block((x - 14.4, y + 0.3), (28.8, SHEET - 0.9), 0.6, tones.paper);
+        pen.pose = Pose::default();
     }
 }
 
 fn book(pen: &mut Pen, color: Hsla, tones: Tones) {
-    pen.polygon(
-        &[(-17., 0.5), (17., 0.5), (17., 5.), (-17., 5.)],
-        tones.paper,
-    );
-    pen.line(&[(-16., 2.8), (16., 2.8)], 0.8, tones.shade);
-    pen.line(&[(-17., 5.4), (17., 5.4)], 1.8, color);
-    let cover = [(-13., -11.), (14., -11.), (18., 1.), (-17.5, 1.)];
-    pen.polygon(&cover, color);
-    let band = [(-7., -11.), (-3.6, -11.), (-5.8, 1.), (-9.8, 1.)];
-    pen.polygon(&band, tones.positive);
+    pen.block((-16., -10.), (32., 10.), 2., color);
+    pen.block((-14., -7.6), (30., 5.2), 0., tones.paper);
+    pen.line(&[(-13., -5.), (15., -5.)], 0.8, tones.shade);
+    pen.block((-11., -10.), (4., 10.), 0., tones.positive);
 }
 
 fn mug(pen: &mut Pen, tones: Tones) {
-    shade(pen, 0., 10.);
-    pen.arc((6.5, -6.5), (4.2, 4.2), 0., (-1.5, 1.5), 2., tones.metal);
-    pen.block((-7., -13.), (13.5, 13.5), 2.6, tones.metal);
-    pen.oval((-0.2, -13.), (6.8, 2.1), 0., tones.shade);
-    pen.oval((-0.2, -12.6), (5.2, 1.3), 0., tones.deep);
+    shade(pen, 0., 9., tones);
+    pen.arc((7., -7.), (4., 4.2), 0., (-1.5, 1.5), 2.2, tones.metal);
+    pen.block((-7., -14.), (14., 14.), 2.6, tones.metal);
+    pen.block((-7., -10.), (14., 3.), 0., tones.positive);
     for (x, high) in [(-2.5, 6.), (2., 8.)] {
         let steam = tones.muted.opacity(0.45);
         for side in [-1., 1.] {
@@ -331,7 +305,7 @@ fn mug(pen: &mut Pen, tones: Tones) {
 }
 
 fn bell(pen: &mut Pen, x: f32, tones: Tones) {
-    shade(pen, x, 10.);
+    shade(pen, x, 10., tones);
     pen.shape(
         (x - 8., -3.),
         &[
@@ -350,7 +324,7 @@ fn pot(pen: &mut Pen, x: f32, tones: Tones) {
 }
 
 fn keepsake(pen: &mut Pen, persona: Persona, x: f32, tones: Tones) {
-    shade(pen, x, 9.);
+    shade(pen, x, 9., tones);
     match persona {
         Persona::Opus => {
             let tip = (x + 9., -27.);
@@ -387,11 +361,12 @@ fn keepsake(pen: &mut Pen, persona: Persona, x: f32, tones: Tones) {
         }
         Persona::Fable => {
             let flame = hsla(0.11, 0.85, 0.62, 1.);
-            pen.oval((x, -20.), (8., 10.), 0., flame.opacity(0.16));
+            pen.dot((x, -19.), 9., flame.opacity(0.18));
+            pen.block((x - 4.3, -15.8), (8.6, 15.), 1.8, tones.shade);
             pen.block((x - 3.5, -15.), (7., 14.), 1.4, tones.paper);
             pen.line(&[(x + 2.8, -13.), (x + 2.8, -3.)], 1., tones.shade);
             pen.oval((x, -19.5), (2.3, 4.4), 0., flame);
-            pen.oval((x, -0.8), (8.5, 2.6), 0., tones.metal);
+            pen.block((x - 8.5, -3.), (17., 3.), 1.5, tones.metal);
         }
         Persona::Coder | Persona::Mini => {
             pen.oval((x, -4.8), (9.5, 5.6), 0., tones.warning);
@@ -462,6 +437,7 @@ fn keepsake(pen: &mut Pen, persona: Persona, x: f32, tones: Tones) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Places, outward};
     use super::*;
     use std::prelude::v1::test;
 
@@ -473,33 +449,70 @@ mod tests {
     }
 
     #[test]
-    fn everything_in_front_of_an_agent_lies_on_the_table() {
-        let is_on = |(x, y): At, (half, depth): (f32, f32)| {
-            let reach = (x.abs() + 20.) / half;
-            reach.powi(2) + ((y - SURFACE - depth) / depth).powi(2) <= 1.
-        };
-        for (half, depth) in [
-            (170., 82.),
-            (372., 82.),
-            (530., 82.),
-            (372., 156.),
-            (484., 203.),
+    fn everything_an_agent_works_with_lies_on_the_table() {
+        for (width, most) in [
+            (340., 0.),
+            (520., 0.),
+            (792., 0.),
+            (1_056., 0.),
+            (972., 1_400.),
         ] {
-            for step in 0..=20 {
-                let across = (half - 85.) * step as f32 / 20.;
-                let bow = 1. - (across / (half + 14.)).powi(2);
-                let drop = depth * (1. - bow.sqrt());
-                let at = before_seat(across, drop, (half, depth));
-                assert!(is_on(at, (half, depth)), "{across} {depth}");
-            }
-            for count in 1..=8 {
-                let mut last = f32::MIN;
-                for order in 0..count {
-                    let at = at_the_front(order, count, 176., (half, depth));
-                    assert!(is_on(at, (half, depth)) && at.0 > last + 30., "{at:?}");
-                    last = at.0;
+            for count in 1..=14 {
+                let places = Places::around(count, width, most);
+                let seats = places.seats().collect::<Vec<_>>();
+                let mut stations = seats.iter().enumerate().map(|(key, &at)| Station {
+                    key: key as u64,
+                    persona: Persona::Opus,
+                    mood: Mood::Typing,
+                    at,
+                    side: outward(at.0, seats[0].0),
+                    pages: 1,
+                });
+                let ink = crate::theme::dark();
+                let work = Work {
+                    slot: places.slot,
+                    shelf: [ink.text; 2],
+                    head: stations.next(),
+                    guests: stations.collect(),
+                    tones: Tones::of(&ink, true),
+                };
+                let size = work.size();
+                let mut laid = Vec::new();
+                for one in &work.guests {
+                    laid.push((work.beside(one, one.side), 16. * size));
+                    laid.push((work.beside(one, -one.side), 9. * size));
+                }
+                if let Some(head) = &work.head {
+                    laid.push((work.beside(head, -1.), 9. * size));
+                }
+                if count > 1 {
+                    let (at, wide, _) = work.shelf();
+                    laid.push((at, (wide / 2. + 4.) * size));
+                }
+                for (order, &((x, y), reach)) in laid.iter().enumerate() {
+                    let off = (x - width / 2.).abs() + reach;
+                    assert!(off <= places.half, "{x} of {count} in {width}");
+                    for &((other, row), beside) in &laid[..order] {
+                        let apart = (x - other).abs() - reach - beside;
+                        assert!(y != row || apart > -1., "{count} in {width}: {apart}");
+                    }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_shelf_keeps_its_least_width_in_the_narrowest_pane() {
+        for width in [1., 60., 90., 150.] {
+            let ink = crate::theme::dark();
+            let work = Work {
+                slot: Places::around(5, width, 0.).slot,
+                shelf: [ink.text; 2],
+                head: None,
+                guests: Vec::new(),
+                tones: Tones::of(&ink, true),
+            };
+            assert!(work.shelf().1 >= 16., "{width}");
         }
     }
 

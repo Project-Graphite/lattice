@@ -6,7 +6,7 @@ use super::motion;
 use super::parts::{HubExt, Pressed, tip};
 use super::play::goes;
 use super::table::drawn::plaything;
-use super::toss::{self, Body, Clock, Flight, Held, Holds, Room, Strokes};
+use super::toss::{self, Body, Clock, Flight, Hand, Held, Holds, Room, Stacks, Strokes};
 use super::{Hub, Open};
 use crate::files;
 use crate::live::{Activity, LiveSession};
@@ -42,6 +42,10 @@ const HOPS: f32 = 1.5;
 const NODS_OFF: f32 = 0.7;
 const FUN: f32 = 9.;
 const CLOSE: f32 = 44.;
+const DAZED: f32 = 2.;
+const SWAYS: f32 = 0.9;
+const WHOOSH: f32 = 1_700.;
+const HEAD: f32 = FIGURE * 0.7;
 
 struct Walker {
     look: u64,
@@ -58,6 +62,9 @@ struct Walker {
     up: f32,
     joy: f32,
     hop: f32,
+    dazed: f32,
+    sways: f32,
+    side: f32,
     alone: f32,
 }
 
@@ -79,6 +86,9 @@ impl Walker {
             up: 0.,
             joy: 0.,
             hop: 0.,
+            dazed: 0.,
+            sways: 0.,
+            side: 1.,
             alone: 6.,
         };
         this.x = this.roll();
@@ -123,7 +133,8 @@ impl Walker {
     }
 
     fn strolls(&self) -> bool {
-        self.flight.is_none() && self.activity == Activity::Working && self.hop <= 0.
+        let stands = self.flight.is_none() && self.hop <= 0. && self.dazed <= 0.;
+        stands && self.activity == Activity::Working
     }
 
     fn dozes(&self) -> bool {
@@ -132,7 +143,8 @@ impl Walker {
     }
 
     fn lives(&mut self, seconds: f32) {
-        for left in [&mut self.up, &mut self.joy, &mut self.hop, &mut self.alone] {
+        let left = [&mut self.up, &mut self.joy, &mut self.hop, &mut self.alone];
+        for left in left.into_iter().chain([&mut self.dazed, &mut self.sways]) {
             *left = (*left - seconds).max(0.);
         }
         let towards = if self.dozes() { seconds } else { -seconds };
@@ -155,9 +167,25 @@ impl Walker {
         self.flight.is_some()
             || self.joy > 0.
             || self.hop > 0.
+            || self.dazed > 0.
+            || self.sways > 0.
             || self.asleep != f32::from(self.dozes())
             || self.waves(time) > 0.05
             || self.strolls() && !self.rests()
+    }
+
+    fn pose(&self, time: f32) -> Pose {
+        let passed = SWAYS - self.sways;
+        let sways = self.side * 0.26 * (passed * 8.).sin() * (-2.6 * passed).exp();
+        let reels = (time * 5.).sin() * 0.13 * self.dazed.min(1.);
+        self.flight.map_or(
+            Pose {
+                turn: sways * (self.sways / SWAYS) + reels,
+                squash: 0.,
+                about: (50., 100.),
+            },
+            |flight| flight.pose(),
+        )
     }
 
     fn body(&self, width: f32) -> Body {
@@ -203,6 +231,7 @@ impl Walker {
         }
         if !flight.falls(seconds, room) {
             self.x = ((flight.body.at.0 - FIGURE / 2.) / (room.width - FIGURE)).clamp(0., 1.);
+            self.dazed = if flight.is_dizzy() { DAZED } else { 0. };
             self.flight = None;
             self.goal = self.roll();
             self.rest = 1.;
@@ -305,6 +334,7 @@ struct Yard {
     fun: f32,
     treats: Vec<Treat>,
     held: Option<Held<Grabbed>>,
+    stacks: Stacks<String>,
     chased: bool,
     width: f32,
     top: f32,
@@ -321,6 +351,7 @@ impl Yard {
             fun: 0.,
             treats: Vec::new(),
             held: None,
+            stacks: Stacks::default(),
             chased: false,
             width: FIGURE * 2.,
             top: 0.,
@@ -332,9 +363,12 @@ impl Yard {
         (self.width, self.top) = (width, top);
         self.walkers
             .retain(|id, _| present.contains_key(id.as_str()));
+        self.stacks.keeps(|id| present.contains_key(id.as_str()));
         for (id, session) in present {
             if let Some(walker) = self.walkers.get_mut(*id) {
-                walker.activity = session.shown();
+                if std::mem::replace(&mut walker.activity, session.shown()) != session.shown() {
+                    self.stacks.ends(&(*id).to_owned());
+                }
             } else {
                 let mut walker = Walker::new(id);
                 walker.activity = session.shown();
@@ -351,6 +385,7 @@ impl Yard {
 
     fn settle(&mut self) {
         self.held = None;
+        self.stacks = Stacks::default();
         self.treats.clear();
         self.rolls = false;
         self.fun = 0.;
@@ -364,8 +399,58 @@ impl Yard {
             && let Grabbed::Walker(id) = &held.what
             && let Some(walker) = self.walkers.get_mut(id)
         {
+            self.stacks.remove(id);
             walker.lifted(held.to, self.width);
         }
+    }
+
+    fn whoever_is_under(&self, id: &String) -> Option<String> {
+        let asks = |walker: &Walker| walker.activity == Activity::NeedsYou;
+        let own = self.walkers.get(id).filter(|own| !asks(own))?;
+        let (x, y) = own.body(self.width).at;
+        let mut others = self.walkers.iter().filter(|(base, walker)| {
+            let stands = walker.flight.is_none() || self.stacks.rides(base);
+            *base != id && stands && !asks(walker) && self.stacks.takes(base)
+        });
+        let under = others.find(|(_, walker)| {
+            let at = walker.body(self.width).at;
+            (at.0 - x).abs() < 22. && (-24. ..=20.).contains(&(y - at.1 + HEAD))
+        });
+        under.map(|(base, _)| base.clone())
+    }
+
+    fn breeze(&mut self, from: f32, to: f32) {
+        let width = self.width;
+        for walker in self.walkers.values_mut().filter(|walker| walker.is_free()) {
+            let x = walker.body(width).at.0;
+            if (from.min(to)..=from.max(to)).contains(&x) && walker.sways <= 0. {
+                (walker.sways, walker.side) = (SWAYS, (to - from).signum());
+            }
+        }
+    }
+
+    fn rides(&mut self, seconds: f32) -> BTreeMap<String, At> {
+        self.stacks.passes(seconds);
+        let mut perches = BTreeMap::new();
+        for (rider, base) in self.stacks.pairs() {
+            let under = self
+                .walkers
+                .get(&base)
+                .filter(|walker| walker.flight.is_none() || self.stacks.rides(&base));
+            match under.filter(|_| !self.stacks.is_over(&rider)) {
+                Some(walker) => {
+                    let (x, y) = walker.body(self.width).at;
+                    perches.insert(rider, (x, y - HEAD));
+                }
+                None => {
+                    self.stacks.remove(&rider);
+                    if let Some(walker) = self.walkers.get_mut(&rider) {
+                        walker.thrown((150., -320.));
+                    }
+                }
+            }
+        }
+        perches
     }
 
     fn let_go(&mut self, now: Instant) {
@@ -377,6 +462,11 @@ impl Yard {
             Grabbed::Walker(id) => {
                 if let Some(walker) = self.walkers.get_mut(id).filter(|_| held.lifted) {
                     walker.thrown(speed);
+                    if toss::gentle(speed)
+                        && let Some(base) = self.whoever_is_under(id)
+                    {
+                        self.stacks.put(id.clone(), base);
+                    }
                 }
             }
             Grabbed::Ball(_) => {
@@ -418,7 +508,9 @@ impl Yard {
             bottom: STRIP,
             ledges: &[],
         };
+        let perches = self.rides(seconds);
         let held = self.held.as_ref().filter(|held| held.lifted);
+        let pressed = self.held.as_ref().filter(|held| !held.lifted);
         let mut free = Vec::new();
         for (id, walker) in &mut self.walkers {
             match held.filter(|held| matches!(&held.what, Grabbed::Walker(who) if who == id)) {
@@ -432,8 +524,15 @@ impl Yard {
                     }
                 }
                 None => {
-                    walker.flies(seconds, &room);
-                    free.push(walker);
+                    if let Some((flight, on)) = walker.flight.as_mut().zip(perches.get(id)) {
+                        flight.rides(seconds, *on);
+                    } else {
+                        let is_pressed = |held: &Held<Grabbed>| matches!(&held.what, Grabbed::Walker(who) if who == id);
+                        if !pressed.is_some_and(is_pressed) {
+                            walker.flies(seconds, &room);
+                        }
+                        free.push(walker);
+                    }
                 }
             }
         }
@@ -636,6 +735,8 @@ pub struct Company {
     yard: Yard,
     strip: Rc<Cell<Point<Pixels>>>,
     strokes: Strokes<String>,
+    hand: Hand,
+    swept: f32,
     pictures: BTreeMap<String, (Rc<Cell<Shown>>, Entity<Picture>)>,
     clock: Clock,
     quick: motion::Beat,
@@ -666,6 +767,8 @@ impl Company {
             yard: Yard::new(),
             strip: Rc::default(),
             strokes: Strokes::default(),
+            hand: Hand::default(),
+            swept: 0.,
             pictures: BTreeMap::new(),
             clock: Clock::default(),
             quick: motion::Beat::default(),
@@ -773,22 +876,27 @@ impl Company {
                     || walker.moves(yard.time)
                     || calmly && walker.activity == Activity::Working)
             {
-                shown.set(self.shown(walker, shown.get(), false));
+                shown.set(self.shown(id, walker, shown.get(), false));
                 App::notify(cx, picture.entity_id());
             }
         }
     }
 
-    fn shown(&self, walker: &Walker, known: Shown, still: bool) -> Shown {
+    fn shown(&self, id: &str, walker: &Walker, known: Shown, still: bool) -> Shown {
+        let rides = self.yard.stacks.rides(&id.to_owned());
         let flight = walker.flight;
         let time = if still { 0. } else { self.yard.time };
-        let is_kicking = flight.is_some_and(|flight| flight.kicks());
+        let is_kicking = !rides && flight.is_some_and(|flight| flight.kicks());
         let walks =
             !still && (walker.strolls() && !walker.rests() || self.yard.chased && walker.up >= 3.);
         let hop = (walker.hop * 2. * PI).sin().abs() * (3.5 * motion::vigour()).min(5.);
         let (x, y) = walker.corner(self.yard.width);
         Shown {
-            pose: flight.map(|flight| flight.pose()).unwrap_or_default(),
+            pose: if still {
+                Pose::default()
+            } else {
+                walker.pose(time)
+            },
             manner: Manner {
                 gait: match flight {
                     Some(flight) => is_kicking.then_some(flight.age * 15.),
@@ -796,7 +904,8 @@ impl Company {
                 },
                 left: walker.left,
                 startled: is_kicking,
-                happy: walker.joy > 0. || walker.hop > 0.,
+                dizzy: walker.dazed > 0. || flight.is_some_and(|flight| flight.is_dizzy()),
+                happy: rides || walker.joy > 0. || walker.hop > 0.,
                 asleep: if still {
                     f32::from(walker.dozes())
                 } else {
@@ -841,8 +950,23 @@ impl Company {
     }
 
     fn is_kicking(&self, id: &str) -> bool {
-        let flight = self.yard.walkers.get(id).and_then(|walker| walker.flight);
-        flight.is_some_and(|flight| flight.kicks())
+        let walker = self.yard.walkers.get(id);
+        let walker = walker.filter(|walker| walker.activity != Activity::NeedsYou);
+        let flight = walker.and_then(|walker| walker.flight);
+        flight.is_some_and(|flight| flight.kicks()) && !self.yard.stacks.rides(&id.to_owned())
+    }
+
+    fn sweeps(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let (now, x) = (cx.background_executor().now(), f32::from(at.x));
+        self.hand.moves((x, 0.), now);
+        let from = std::mem::replace(&mut self.swept, x);
+        if self.yard.held.is_none()
+            && !cx.reduce_motion()
+            && self.hand.pull(now).speed.0.abs() > WHOOSH
+        {
+            self.yard.breeze(from, x);
+            self.run(window, cx);
+        }
     }
 
     fn strokes(&mut self, id: &str, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
@@ -889,6 +1013,7 @@ impl Company {
                 gait: None,
                 left: false,
                 startled: false,
+                dizzy: false,
                 happy: false,
                 asleep: 0.,
                 waves: 0.,
@@ -897,7 +1022,12 @@ impl Company {
             by: (0., 0.),
             enjoyed: None,
         };
-        let shown = self.shown(self.yard.walkers.get(&session.id)?, known, still);
+        let shown = self.shown(
+            &session.id,
+            self.yard.walkers.get(&session.id)?,
+            known,
+            still,
+        );
         let (kept, picture) = self.pictures.entry(session.id.clone()).or_insert_with(|| {
             let shown = Rc::new(Cell::new(shown));
             (shown.clone(), cx.new(|_| Picture(shown)))
@@ -1073,8 +1203,11 @@ fn character(
     };
     let act = Act {
         pose,
+        gait: manner.gait,
         face: if manner.startled {
             Face::Startled
+        } else if manner.dizzy {
+            Face::Dizzy
         } else if manner.happy {
             Face::Happy
         } else {
@@ -1096,6 +1229,7 @@ pub fn posing(company: Companions, cx: &App) -> Div {
                     gait: None,
                     left: false,
                     startled: false,
+                    dizzy: false,
                     happy: false,
                     asleep: 0.,
                     waves: 0.,
@@ -1196,9 +1330,13 @@ impl Render for Company {
             .children(flying);
         let is_lifted = self.yard.held.as_ref().map(|held| held.lifted);
         div()
+            .id("companions")
             .relative()
             .w_full()
             .h(px(STRIP))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                this.sweeps(event.position, window, cx);
+            }))
             .child(
                 div()
                     .relative()
@@ -1656,11 +1794,56 @@ mod tests {
     }
 
     #[test]
+    fn one_put_on_another_rides_a_while_but_never_on_one_that_needs_you() {
+        for (under, rides) in [(Activity::Working, true), (Activity::NeedsYou, false)] {
+            let mut yard = yard(&[("a", 0.2, Activity::Working), ("b", 0.6, under)]);
+            let now = Instant::now();
+            let (x, y) = yard.walkers["b"].body(yard.width).at;
+            let mut held = Held::new(Grabbed::Walker("a".to_owned()), (x, y), now);
+            held.lifted = true;
+            yard.held = Some(held);
+            yard.lift();
+            let flight = yard.walkers.get_mut("a").unwrap().flight.as_mut();
+            flight.unwrap().body.at = (x, y - HEAD);
+            yard.let_go(now);
+            assert_eq!(yard.stacks.rides(&"a".to_owned()), rides);
+            until_quiet(&mut yard, |_| ());
+            assert!(yard.walkers["a"].flight.is_none());
+            assert!(!yard.stacks.rides(&"a".to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_quick_pointer_sways_those_it_passes() {
+        let mut yard = yard(&[
+            ("a", 0.2, Activity::Working),
+            ("b", 0.4, Activity::NeedsYou),
+            ("c", 0.9, Activity::Working),
+        ]);
+        yard.breeze(50., 500.);
+        let sways = |yard: &Yard| yard.walkers.values().map(|one| one.sways > 0.).collect();
+        let swayed: Vec<_> = sways(&yard);
+        assert_eq!(swayed, [true, false, false]);
+        until_quiet(&mut yard, |_| ());
+        let swayed: Vec<_> = sways(&yard);
+        assert_eq!(swayed, [false; 3]);
+    }
+
+    #[test]
     fn every_kind_of_pet_can_be_chosen_and_turns_up_among_all_pets() {
         let chosen = Companions::CHOICES.map(|(_, company)| Pet::of(company, 0));
         assert!(Pet::ALL.iter().all(|pet| chosen.contains(&Some(*pet))));
         let mixed = (0..6).map(|look| Pet::of(Companions::Mixed, look).unwrap());
         assert_eq!(mixed.collect::<Vec<_>>(), Pet::ALL);
+    }
+
+    #[test]
+    fn whoever_carried_one_that_ended_takes_another_at_once() {
+        let mut yard = yard(&[("a", 0.5, Activity::Working), ("b", 0.2, Activity::Working)]);
+        yard.stacks.put("b".to_owned(), "a".to_owned());
+        let session = live("a", Activity::Working, 0);
+        yard.follow(&BTreeMap::from([("a", &session)]), 900., -600.);
+        assert!(yard.stacks.takes(&"a".to_owned()));
     }
 
     #[test]

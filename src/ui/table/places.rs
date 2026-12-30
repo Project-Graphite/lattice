@@ -4,13 +4,17 @@ use crate::settings::TablePlace;
 use crate::theme::Ink;
 use gpui_kit::{Hsla, hsla};
 
-const USUAL: f32 = 203.;
+const USUAL: f32 = 156.;
+const LIGHTS: f32 = 20.;
 
 pub struct Room {
+    pub order: usize,
+    pub down: f32,
     pub width: f32,
     pub top: f32,
     pub floor: f32,
     pub bottom: f32,
+    pub is_hall: bool,
 }
 
 impl Room {
@@ -60,6 +64,9 @@ pub fn chance(of: impl std::hash::Hash) -> f32 {
 
 pub fn backdrop(pen: &mut Pen, place: TablePlace, room: &Room, ink: &Ink, dark: bool) {
     if place == TablePlace::Plain {
+        if room.is_hall {
+            plain(pen, room, ink);
+        }
         return;
     }
     let paints = paints(place, ink, dark);
@@ -76,11 +83,12 @@ pub fn backdrop(pen: &mut Pen, place: TablePlace, room: &Room, ink: &Ink, dark: 
     match place {
         TablePlace::Library => pen.block((0., floor), (width, 5.), 0., paints.near),
         TablePlace::Garden => {
+            pen.block((0., floor), (width, 2.5), 0., paints.near);
             for tuft in 0..(width / 46.) as usize {
                 let x = (tuft as f32 + chance((tuft, "x"))) * 46.;
                 let y = floor + 1.;
                 for lean in [-4., 0., 4.] {
-                    pen.line(&[(x, y), (x + lean, y - 8.)], 2., paints.floor);
+                    pen.line(&[(x, y), (x + lean, y - 8.)], 2., paints.near);
                 }
             }
         }
@@ -88,8 +96,7 @@ pub fn backdrop(pen: &mut Pen, place: TablePlace, room: &Room, ink: &Ink, dark: 
             pen.block((0., floor), (width, 3.), 0., paints.near);
             for seam in 1..(width / 120.) as usize + 1 {
                 let x = seam as f32 * 120.;
-                let away = (x - width / 2.) * 0.25;
-                let ends = [(x, floor + 3.), (x + away, room.bottom)];
+                let ends = [(x, floor + 3.), (x, room.bottom)];
                 pen.line(&ends, 1.2, paints.near);
             }
         }
@@ -97,11 +104,35 @@ pub fn backdrop(pen: &mut Pen, place: TablePlace, room: &Room, ink: &Ink, dark: 
     }
 }
 
+fn plain(pen: &mut Pen, room: &Room, ink: &Ink) {
+    let (floor, top) = (room.floor, room.top + 8.);
+    let arches = ((room.width / 210.) as usize).max(1) | 1;
+    let apart = room.width / arches as f32;
+    let wide = apart * 0.72;
+    for arch in 0..arches {
+        let x = (arch as f32 + 0.5) * apart;
+        let left = x - wide / 2.;
+        let high = floor - top - 10.;
+        let frame = ink.raised.blend(ink.outline.opacity(0.7));
+        pen.block((left, top), (wide, high), wide / 2., frame);
+        let sill = (wide - 24., high - 12.);
+        pen.block((left + 12., top + 12.), sill, sill.0 / 2., ink.raised);
+        pen.line(&[(x, top + 12.), (x, floor - 60.)], 3., frame);
+        for down in [0.42, 0.68] {
+            let y = top + high * down;
+            pen.line(&[(left + 13., y), (left + wide - 13., y)], 3., frame);
+        }
+    }
+    pen.block((0., floor - 54.), (room.width, 54.), 0., ink.background);
+    pen.block((0., floor - 56.), (room.width, 4.), 2., ink.outline);
+    pen.block((0., floor), (room.width, 2.), 1., ink.outline_strong);
+}
+
 fn library(pen: &mut Pen, room: &Room, paints: &Paints) {
     let (width, wide) = (room.width, 150.);
     let count = (width / wide).ceil() as usize;
     let gap = (width - count as f32 * wide) / 2.;
-    let levels = (3. * room.taller()).round() as usize;
+    let levels = (room.high() / 64.).round() as usize;
     let shelf = (room.high() - 18.) / levels as f32;
     for case in 0..count {
         let left = gap + case as f32 * wide + 5.;
@@ -110,7 +141,7 @@ fn library(pen: &mut Pen, room: &Room, paints: &Paints) {
             pen.block((left, base - 4.), (wide - 10., 4.), 0., paints.near);
             let mut x = left + 5.;
             for book in 0..12 {
-                let key = |part: &str| chance((case, level, book, part));
+                let key = |part: &str| chance((case, level, book, part, room.order));
                 let thick = 7. + key("wide") * 7.;
                 if x + thick > left + wide - 15. {
                     break;
@@ -135,7 +166,7 @@ fn library(pen: &mut Pen, room: &Room, paints: &Paints) {
     for lamp in 0..((width / 460.) as usize).max(1) {
         let lamps = ((width / 460.) as usize).max(1) as f32;
         let x = width * (lamp as f32 + 0.5) / lamps;
-        let y = room.top + 30. + (room.taller() - 1.) * 80.;
+        let y = 30. + room.top * 0.6;
         pen.polygon(
             &[
                 (x - 14., y),
@@ -160,7 +191,7 @@ fn library(pen: &mut Pen, room: &Room, paints: &Paints) {
 }
 
 fn garden(pen: &mut Pen, room: &Room, paints: &Paints) {
-    let (width, grown) = (room.width, room.taller().min(1.9));
+    let (width, grown) = (room.width, room.taller().min(2.6));
     for hill in 0..3 {
         let x = width * (0.12 + 0.38 * hill as f32);
         pen.oval(
@@ -172,7 +203,7 @@ fn garden(pen: &mut Pen, room: &Room, paints: &Paints) {
     }
     let count = (width / 190.).ceil() as usize;
     for tree in 0..count {
-        let key = |part: &str| chance((tree, part));
+        let key = |part: &str| chance((tree, part, room.order));
         let x = (tree as f32 + 0.2 + key("x") * 0.6) * width / count as f32;
         let high = (62. + key("high") * 44.) * grown;
         let crown = room.floor - high;
@@ -182,11 +213,15 @@ fn garden(pen: &mut Pen, room: &Room, paints: &Paints) {
             pen.dot(at, reach * grown, paints.near);
         }
     }
+    if room.top > -LIGHTS {
+        return;
+    }
     let spans = (width / 260.).ceil() as usize;
     for span in 0..spans {
-        let from = (span as f32 * width / spans as f32, room.top + 12.);
+        let from = (span as f32 * width / spans as f32, room.top + 5.);
         let to = (from.0 + width / spans as f32, from.1);
-        let over = ((from.0 + to.0) / 2., from.1 + 38.);
+        let sag = (-10. - room.top).clamp(14., 38.);
+        let over = ((from.0 + to.0) / 2., from.1 + sag);
         pen.bend(from, over, to, 1.4, paints.near);
         for bulb in 1..6 {
             let (x, y) = along(from, over, to, bulb as f32 / 6.);
@@ -199,11 +234,12 @@ fn garden(pen: &mut Pen, room: &Room, paints: &Paints) {
 fn space(pen: &mut Pen, room: &Room, paints: &Paints) {
     let (width, high) = (room.width, room.high());
     for star in 0..(width / 13. * room.taller()) as usize {
-        let key = |part: &str| chance((star, part));
+        let key = |part: &str| chance((star, part, room.order));
         let place = (key("x") * width, room.top + key("y") * high);
         pen.dot(place, 0.7 + key("size") * 0.9, paints.light.opacity(0.35));
     }
-    let planet = (width * 0.8, room.top + high * 0.42);
+    let side = [0.8, 0.28, 0.56][room.order % 3];
+    let planet = (width * side, room.top + high * 0.42);
     let ring = |pen: &mut Pen, from: f32| {
         let turn = (from, from + std::f32::consts::PI);
         pen.arc(planet, (62., 13.), -0.3, turn, 4., paints.near);
@@ -212,9 +248,13 @@ fn space(pen: &mut Pen, room: &Room, paints: &Paints) {
     pen.dot(planet, 36., paints.far);
     pen.arc(planet, (27., 27.), 0., (3.4, 4.6), 5., paints.near);
     ring(pen, 0.);
-    pen.dot((width * 0.15, room.top + high * 0.3), 15., paints.far);
     pen.dot(
-        (width * 0.15 - 4., room.top + high * 0.3 - 3.),
+        (width * (side - 0.65).abs(), room.top + high * 0.3),
+        15.,
+        paints.far,
+    );
+    pen.dot(
+        (width * (side - 0.65).abs() - 4., room.top + high * 0.3 - 3.),
         3.5,
         paints.near,
     );
@@ -232,7 +272,7 @@ pub fn alive(pen: &mut Pen, place: TablePlace, room: &Room, time: f32, light: Hs
         TablePlace::Plain | TablePlace::Library => return,
     };
     for one in 0..(room.width / apart * room.taller()) as usize {
-        let key = |part: &str| chance((one, part));
+        let key = |part: &str| chance((one, part, room.order));
         let from = (
             30. + key("fx") * (room.width - 60.),
             room.top + 24. + key("fy") * (room.high() - 30.),
@@ -251,6 +291,7 @@ pub fn alive(pen: &mut Pen, place: TablePlace, room: &Room, time: f32, light: Hs
         }
     }
 }
+
 pub fn light(place: TablePlace, ink: &Ink, dark: bool) -> Hsla {
     paints(place, ink, dark).light
 }

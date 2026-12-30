@@ -2,7 +2,7 @@ use super::super::cast::{At, Pen, blinking, mixed};
 use crate::seats::Mood;
 use crate::settings::Companions;
 use gpui_kit::{Hsla, rgb};
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 const SCARVES: [u32; 6] = [0xE5484D, 0xF5A524, 0x30A46C, 0x3E8FD8, 0x8E6FD8, 0xD8598F];
 
@@ -57,6 +57,7 @@ pub struct Manner {
     pub gait: Option<f32>,
     pub left: bool,
     pub startled: bool,
+    pub dizzy: bool,
     pub happy: bool,
     pub asleep: f32,
     pub waves: f32,
@@ -95,7 +96,14 @@ pub fn draw(pen: &mut Pen, (pet, look): (Pet, u64), manner: Manner) {
 }
 
 fn eye(pen: &mut Pen, at: impl Fn(f32, f32) -> At, look: u64, manner: Manner, night: Hsla) {
-    if manner.startled {
+    if manner.dizzy {
+        let coil = (0..=24).map(|step| {
+            let share = step as f32 / 24.;
+            let (sin, cos) = (share * 2.2 * TAU + manner.time * 7.).sin_cos();
+            at(cos * share * 6., sin * share * 6.)
+        });
+        pen.line(&coil.collect::<Vec<_>>(), 1.6, night);
+    } else if manner.startled {
         pen.dot(at(0., 0.), 6., rgb(0xFFFFFF).into());
         pen.dot(at(1., 0.), 2.8, night);
     } else if manner.asleep > 0.5 {

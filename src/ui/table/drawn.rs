@@ -1,7 +1,7 @@
-use super::super::cast::{self, Act, At, Face, Pen, Persona, Tones, mixed};
+use super::super::cast::{self, Act, At, Face, Pen, Persona, Tones};
 use super::super::parts::{Pressed, tip};
-use super::super::play::{BALL, FIGURE, Figure, Picked, Play};
-use super::super::toss::{self, Holds, length};
+use super::super::play::{BALL, FIGURE, Figure, Opens, Picked, Play};
+use super::super::toss::{self, Flight, Holds, length};
 use crate::files;
 use crate::seats::Mood;
 use crate::settings::TableToy;
@@ -12,10 +12,8 @@ use gpui_kit::*;
 use std::rc::Rc;
 use std::time::Instant;
 
-pub const DEPTH: f32 = 82.;
 pub const BUBBLE: f32 = 50.;
 pub const SURFACE: f32 = BUBBLE + FIGURE;
-pub const BASE: f32 = 66.;
 const CHOICE: f32 = 36.;
 
 pub type Paint = Rc<dyn Fn(&mut Pen, &Play, Instant)>;
@@ -26,6 +24,7 @@ pub enum Stirs {
     Slowly,
     With(u64),
     WhenCarried,
+    WhenKnocked,
 }
 
 pub struct Painting {
@@ -36,35 +35,29 @@ pub struct Painting {
 
 impl Render for Painting {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (play, paint) = (self.play.clone(), self.paint.clone());
+        let (stirs, play, paint) = (self.stirs, self.play.clone(), self.paint.clone());
         canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
                 let now = cx.background_executor().now();
-                paint(&mut Pen::new(window, bounds.origin, 1.), play.read(cx), now);
+                let mut mask = window.content_mask();
+                if matches!(stirs, Stirs::With(_)) {
+                    let (left, right) = (mask.bounds.left(), mask.bounds.right());
+                    let left = left.max(bounds.left());
+                    mask.bounds.size.width = right.min(bounds.right()) - left;
+                    mask.bounds.origin.x = left;
+                }
+                window.with_content_mask(Some(mask), |window| {
+                    paint(&mut Pen::new(window, bounds.origin, 1.), play.read(cx), now);
+                });
             },
         )
         .size_full()
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Shades {
-    pub back: Hsla,
-    pub side: Hsla,
-    pub tones: Tones,
-}
-
-impl Shades {
-    pub fn of(cx: &App) -> Self {
-        let ink = ink(cx);
-        let dark = cx.theme().is_dark();
-        Self {
-            back: if dark { ink.raised } else { ink.surface },
-            side: ink.outline_strong,
-            tones: Tones::of(ink, dark),
-        }
-    }
+pub fn tones(cx: &App) -> Tones {
+    Tones::of(ink(cx), cx.theme().is_dark())
 }
 
 pub fn put(pen: &mut Pen, key: u64, (x, top): At, play: &Play, now: Instant, tones: Tones) {
@@ -96,6 +89,21 @@ pub fn put(pen: &mut Pen, key: u64, (x, top): At, play: &Play, now: Instant, ton
     if !play.is_away(key) {
         person(pen, key, (x, top), figure, play, now, tones);
     }
+    for (rider, flight) in play.riders(key) {
+        if let Some(act) = play.aloft(rider, flight) {
+            let at = (
+                flight.body.at.0 - FIGURE / 2.,
+                flight.body.at.1 - FIGURE * 0.55,
+            );
+            let origin = play.stage.borrow().origin + point(px(at.0), px(at.1));
+            let mut mask = pen.window.content_mask();
+            let card = pen.origin.y + px(top - BUBBLE / 2.);
+            mask.bounds.size.height = card - mask.bounds.top();
+            pen.window.with_content_mask(Some(mask), |window| {
+                cast::perform(window, origin, FIGURE, act, tones);
+            });
+        }
+    }
 }
 
 fn person(
@@ -110,6 +118,7 @@ fn person(
     let Some((act, moved)) = play.act(key, figure, now) else {
         return;
     };
+    let below = top + FIGURE;
     let (x, top) = (x + moved.by.0, top + moved.by.1);
     let gaze = play.gaze.map_or((0., 0.), |(at, drawn)| {
         let at = point(px(at.0), px(at.1)) + play.stage.borrow().origin - pen.origin;
@@ -126,6 +135,9 @@ fn person(
         },
         ..act
     };
+    if let Some(floor) = moved.floor {
+        on_the_floor(pen, (x, below + floor), act.persona, tones);
+    }
     let origin = pen.origin + point(px(x - FIGURE / 2.), px(top));
     cast::perform(pen.window, origin, FIGURE, act, tones);
     if let Some(passed) = moved.confetti {
@@ -133,6 +145,12 @@ fn person(
     }
     if let Some(passed) = moved.hearts {
         pen.hearts((x, top + 14.), passed, tones.danger);
+    }
+}
+
+fn on_the_floor(pen: &mut Pen, (x, y): At, persona: Persona, tones: Tones) {
+    if !persona.floats() {
+        pen.block((x - 32., y - 1.), (64., 4.), 2., tones.shade.opacity(0.4));
     }
 }
 
@@ -155,26 +173,6 @@ fn confetti(pen: &mut Pen, (x, y): At, passed: f32, tones: Tones) {
             3.,
             colors[piece % colors.len()].opacity((2. - passed * 1.1).clamp(0., 1.)),
         );
-    }
-}
-
-pub fn chair(pen: &mut Pen, x: f32, top: f32, head: bool, shades: &Shades) {
-    let (wide, high) = if head {
-        (96., FIGURE + 2.)
-    } else {
-        (84., FIGURE - 30.)
-    };
-    let from = top + FIGURE - high;
-    let round = if head { wide / 2. } else { wide / 3. };
-    pen.block((x - wide / 2., from), (wide, high + 8.), round, shades.side);
-    pen.block(
-        (x - wide / 2. + 2.5, from + 2.5),
-        (wide - 5., high + 8.),
-        round - 2.,
-        shades.back,
-    );
-    if head {
-        pen.dot((x, from - 1.), 4.5, shades.side);
     }
 }
 
@@ -288,8 +286,9 @@ impl Play {
                         move |bounds, _, window, _| {
                             let mut pen = Pen::new(window, bounds.center(), 1.);
                             if is_still {
-                                let shadow = tones.shade.opacity(0.35);
-                                pen.oval((0., ball.radius), (ball.radius, 2.4), 0., shadow);
+                                let shadow = tones.shade.opacity(0.4);
+                                let (left, wide) = (-0.8 * ball.radius, 1.6 * ball.radius);
+                                pen.block((left, ball.radius - 0.5), (wide, 2.), 1., shadow);
                             }
                             plaything(&mut pen, toy, ball.turn, side, tones);
                         },
@@ -365,6 +364,21 @@ impl Play {
         )
     }
 
+    fn aloft(&self, key: u64, flight: &Flight) -> Option<Act> {
+        let figure = self.figures.get(&key)?;
+        let kicks = flight.kicks() && !self.rides(key);
+        Some(Act {
+            pose: flight.pose(),
+            was: Mood::Staring,
+            eased: 0.,
+            face: self.face_aloft(key, flight),
+            raised: if kicks { 1. } else { 0. },
+            trail: flight.trail(),
+            gait: Some(if kicks { flight.age * 15. } else { 0. }),
+            ..Act::of(figure.persona, figure.mood, 0.)
+        })
+    }
+
     fn above(
         &self,
         this: &Entity<Self>,
@@ -381,18 +395,10 @@ impl Play {
         };
         let mut shown = Vec::new();
         for (key, flight) in self.flights() {
-            let Some(figure) = self.figures.get(&key) else {
+            let Some(act) = self.aloft(key, flight) else {
                 continue;
             };
-            let kicks = flight.kicks();
-            let act = Act {
-                pose: flight.pose(),
-                was: Mood::Staring,
-                eased: 0.,
-                face: if kicks { Face::Startled } else { Face::Yawning },
-                raised: if kicks { 1. } else { 0. },
-                ..Act::of(figure.persona, figure.mood, 0.)
-            };
+            let rides = self.rides(key);
             shown.push(
                 framed(flight.body.at)
                     .id(("aloft", key))
@@ -410,7 +416,20 @@ impl Play {
                             };
                         toss::grabbed(figure, window.listener_for(this, grabs))
                     })
-                    .child(figured(act, tones))
+                    .on_click(
+                        window.listener_for(this, move |this, _: &ClickEvent, _, cx| {
+                            if this.opens(key) {
+                                cx.emit(Opens(key));
+                            }
+                        }),
+                    )
+                    .map(|this| {
+                        if rides {
+                            this.h(px(FIGURE * (1. - act.persona.chin())))
+                        } else {
+                            this.child(figured(act, tones))
+                        }
+                    })
                     .into_any_element(),
             );
         }
@@ -424,16 +443,17 @@ impl Play {
             } else {
                 1.
             };
-            let hop = (passed * 15.).sin().abs() * 6.;
-            let at = mixed(left.at, (left.at.0 + side * 190., left.at.1), passed);
+            let moved = left.walks(side, now);
+            let at = (left.at.0 + moved.by.0, left.at.1 + moved.by.1);
             let act = Act {
                 was: Mood::Staring,
                 eased: 0.,
                 face: Face::Happy,
+                gait: moved.gait,
                 ..Act::of(left.figure.persona, left.figure.mood, 0.)
             };
             shown.push(
-                framed((at.0, at.1 - hop))
+                framed(at)
                     .opacity(1. - passed * passed)
                     .child(figured(act, tones))
                     .into_any_element(),
@@ -455,7 +475,7 @@ pub struct Above(pub Entity<Play>);
 
 impl Render for Above {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tones = Shades::of(cx).tones;
+        let tones = tones(cx);
         let now = cx.background_executor().now();
         let (this, play) = (&self.0, self.0.read(cx));
         let stage = play.stage.clone();
@@ -478,11 +498,10 @@ impl Render for Above {
 }
 
 pub fn asleep_on_the_table(pen: &mut Pen, (x, y): At, time: f32, tones: Tones) {
-    let shade = black().opacity(0.16);
-    pen.oval((x + 4., y + 17.), (31., 6.), 0., shade);
+    pen.block((x - 40., y - 2.), (80., 2.), 1., tones.shade.opacity(0.4));
     cast::draw(
         pen.window,
-        pen.origin + point(px(x - 45.), px(y - 72.)),
+        pen.origin + point(px(x - 45.), px(y - 90.)),
         90.,
         Persona::Haiku,
         Mood::Dozing,
