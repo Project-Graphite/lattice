@@ -445,6 +445,11 @@ impl FileTab {
                 let path = self.path.clone();
                 help.update(cx, |help, cx| help.moved(path, cx));
             }
+            if let Some(page) = self.html().cloned() {
+                let project = language::project_of(self.desk.read(cx), &self.path, cx);
+                let path = self.path.clone();
+                page.update(cx, |page, cx| page.moved(path, project, window, cx));
+            }
             let path = self.path.clone();
             let by_hand_only = self.by_hand_only(cx);
             let reading = async move { (Rules::of(&path), by_hand_only(), path) };

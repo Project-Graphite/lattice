@@ -4,7 +4,7 @@ use crate::engine::{self, Seal};
 use crate::mailbox::{Mailbox, locked};
 use crate::menus::Listed;
 use crate::pages::{Heard, Pages};
-use crate::ui::links::open_link;
+use crate::ui::links::open_from_page;
 use crate::ui::parts::{HubExt, on_mail_in, spawn_then};
 use crate::ui::web::finding::Finder;
 use crate::ui::web::{self, PAPER, offers, sought, theme, with_engine};
@@ -19,11 +19,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wry::{PageLoadEvent, PermissionResponse};
 
 const PAUSE: Duration = Duration::from_millis(400);
 const PATIENCE: Duration = Duration::from_secs(3);
+const BETWEEN_LINKS: Duration = Duration::from_secs(1);
 const RETURN: &str = "(([x, y]) => {
   const go = () => {
     scrollTo({ left: x, top: y, behavior: 'instant' });
@@ -61,6 +62,7 @@ pub struct Html {
     typing: Option<Task<()>>,
     asking: Option<Task<()>>,
     place: Option<[f64; 2]>,
+    linked: Option<Instant>,
     offers: Rc<RefCell<Vec<Listed<Linking>>>>,
     said: Mailbox<Said>,
     _listening: Task<()>,
@@ -110,6 +112,7 @@ impl Html {
             typing: None,
             asking: None,
             place: None,
+            linked: None,
             offers: Rc::new(RefCell::new(vec![Destination::Tab.listed()])),
             said,
         }
@@ -120,9 +123,11 @@ impl Html {
             Said::Key(key) if self.shown => cx.emit(HtmlEvent::Key(key)),
             Said::Key(_) => {}
             Said::Link(url) => {
-                if let Some(link) = self.pages.link(&url) {
-                    self.hub
-                        .update(cx, |hub, cx| hub.follow_link(&link, None, cx));
+                let is_early = self.linked.is_some_and(|at| at.elapsed() < BETWEEN_LINKS);
+                if let Some(link) = self.pages.link(&url).filter(|_| !is_early) {
+                    self.linked = Some(Instant::now());
+                    let looking = async move { open_from_page(&link) };
+                    spawn_then(cx, looking, |this, open, cx| this.hub.open(open, cx)).detach();
                 }
             }
             Said::Picked(url, linking) => {
@@ -167,7 +172,7 @@ impl Html {
     fn follow(&mut self, link: String, linking: Linking, cx: &mut Context<Self>) {
         match linking {
             Linking::To(to) => {
-                let looking = async move { open_link(&link, None) };
+                let looking = async move { open_from_page(&link) };
                 spawn_then(cx, looking, move |this, open, cx| match open {
                     Open::Web(url) if is_web(&url) => {
                         let private = false;
@@ -194,6 +199,11 @@ impl Html {
         self.offers.replace(offers(places, Some(browsers)));
     }
 
+    #[cfg(test)]
+    pub fn address(&self) -> String {
+        self.pages.address()
+    }
+
     pub fn is_shown(&self) -> bool {
         self.shown
     }
@@ -217,6 +227,18 @@ impl Html {
         }
     }
 
+    pub fn moved(
+        &mut self,
+        path: PathBuf,
+        project: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pages = Arc::new(Pages::new(path, project));
+        self.close(cx);
+        self.show(self.shown, window, cx);
+    }
+
     pub fn write(&mut self, text: &SharedString, cx: &mut Context<Self>) {
         self.typing = None;
         if *locked(&self.text) == *text {
@@ -234,6 +256,9 @@ impl Html {
 
     fn turn_to(&mut self, text: SharedString, cx: &mut Context<Self>) {
         *locked(&self.text) = text;
+        if self.view.is_none() {
+            return;
+        }
         let places = self.said.clone();
         self.act(
             |page| {
@@ -291,6 +316,9 @@ impl Html {
     }
 
     fn built(&self, window: &mut Window, cx: &mut Context<Self>) -> Result<WebView, String> {
+        if cfg!(test) {
+            return Err("Tests open no pages".to_owned());
+        }
         let [heard, picked, loads] = std::array::from_fn(|_| self.said.clone());
         let (pages, text) = (self.pages.clone(), self.text.clone());
         let answering = cx.background_executor().clone();

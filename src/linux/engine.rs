@@ -112,7 +112,7 @@ impl Seal {
         let [link, window] = std::array::from_fn(|_| {
             let (heard, touched) = (self.heard.clone(), self.touched.clone());
             move |url: String| {
-                let touched = touched.get();
+                let touched = touched.take();
                 if touched.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
                     heard(Heard::Link(url));
                 }

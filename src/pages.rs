@@ -44,6 +44,7 @@ fn named(part: &str) -> Option<String> {
     let mut parts = Path::new(&name).components();
     let is_one = matches!(parts.next(), Some(Component::Normal(only)) if *only == *name)
         && parts.next().is_none()
+        && !name.contains('\\')
         && !(cfg!(windows) && name.contains(':'));
     is_one.then_some(name)
 }

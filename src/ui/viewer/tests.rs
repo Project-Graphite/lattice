@@ -1976,6 +1976,18 @@ fn an_html_file_opens_as_its_page_and_the_source_works_without_one(cx: &mut Test
         opened.cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(20));
     }
+    let address = page.read_with(opened.cx, |page, _| page.address());
+    let moved = opened.folder.join("inner").join("page.html");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(opened.folder.join("page.html"), &moved).unwrap();
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.moved_to(moved, window, cx));
+    });
+    let is_there = page.read_with(opened.cx, |page, _| page.address());
+    assert_eq!(
+        is_there.matches("/_").count(),
+        address.matches("/_").count() + 1
+    );
     opened.cx.update(|_, cx| cx.remove_global::<Shared>());
     opened.done();
 }
