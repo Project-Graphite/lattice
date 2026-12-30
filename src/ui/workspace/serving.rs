@@ -2,15 +2,15 @@ use super::looking::LINES_TOLD;
 use super::{View, Workspace};
 use crate::board::Standing;
 use crate::direct::{Surrounding, TerminalAsk};
-use crate::git;
 use crate::terminal::Terminal;
 use crate::ui::Open;
+use crate::ui::links::changed;
 use crate::ui::session::SessionTab;
 use crate::ui::web::Told;
 use crate::wsl;
 use gpui_kit::*;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 const LOOKS_AGAIN: Duration = Duration::from_millis(100);
@@ -35,24 +35,6 @@ fn place_of(asked: Option<&str>, home: Option<PathBuf>) -> Result<Option<PathBuf
         return Err(format!("There is no folder {}", wsl::shown(&folder)));
     }
     Ok(Some(folder))
-}
-
-fn changed(path: &Path) -> Result<Open, String> {
-    let folder = path.parent().unwrap_or(path);
-    let root = git::root(folder).ok_or("This file is in no Git repository")?;
-    let status = git::status(&root)?;
-    let sides = [(status.unstaged, false), (status.staged, true)];
-    let found = sides.into_iter().find_map(|(files, staged)| {
-        let mut files = files.into_iter();
-        let file = files.find(|file| file.on_disk(&status.root) == path)?;
-        Some((file, staged))
-    });
-    let (file, staged) = found.ok_or_else(|| format!("Nothing changed in {}", wsl::shown(path)))?;
-    Ok(Open::Diff {
-        root: status.root,
-        file,
-        staged,
-    })
 }
 
 async fn ends(

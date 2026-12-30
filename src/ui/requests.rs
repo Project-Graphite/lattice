@@ -1425,6 +1425,7 @@ pub mod tests {
                 lasting: Vec::new(),
                 offers: Value::Null,
                 kept: None,
+                helper: None,
             };
             let (hub, heard) = (told.hub.clone(), answers.clone());
             let answer: Answering = Rc::new(move |answer, _| heard.borrow_mut().push(answer));
@@ -1613,6 +1614,7 @@ pub mod tests {
                 { "type": "addDirectories", "directories": ["C:/shed"], "destination": "session" },
             ]),
             kept: None,
+            helper: None,
         };
         let (hub, heard) = (told.hub.clone(), answers.clone());
         let answer: Answering = Rc::new(move |answer, _| heard.borrow_mut().push(answer));

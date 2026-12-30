@@ -1,4 +1,4 @@
-use crate::board::{Board, Card, Comment, Holds, Section, Spot, Standing};
+use crate::board::{Board, Card, Comment, Holds, Opens, Section, Spot, Standing};
 use crate::ui::session::figures::{so_far, told};
 
 fn state(state: Standing) -> &'static str {
@@ -10,10 +10,19 @@ fn state(state: Standing) -> &'static str {
     }
 }
 
+fn see(opens: Option<&Opens>) -> Option<String> {
+    Some(format!(", see {}", opens?.place()))
+}
+
 pub(super) fn card(card: &Card) -> String {
     let when = card.when.as_ref().map(|when| format!("{when}: "));
     let state = card.state.map(|known| format!(" ({})", state(known)));
-    let line = [when, Some(card.text.clone()), state];
+    let line = [
+        when,
+        Some(card.text.clone()),
+        state,
+        see(card.opens.as_ref()),
+    ];
     let line = line.into_iter().flatten().collect::<String>();
     let note = card.note.iter().flat_map(|note| note.lines());
     [line.as_str()]
@@ -50,7 +59,10 @@ pub(super) fn section(section: &Section, answer: Option<&Comment>) -> String {
         }
         Holds::Progress(bars) => bars
             .iter()
-            .map(|bar| format!("- {}: {}", bar.text, so_far(bar)))
+            .map(|bar| {
+                let see = see(bar.opens.as_ref()).unwrap_or_default();
+                format!("- {}: {}{see}", bar.text, so_far(bar))
+            })
             .collect::<Vec<_>>(),
         Holds::Chart(chart) => {
             let points = chart.points.iter();
@@ -113,6 +125,22 @@ mod tests {
         assert_eq!(
             board(&harvest, |_| None),
             "# Harvest\n\nTwo trees are left\n\n## To pick\n\n- Plums (stuck)\n  The ladder\n  is broken\n\n## Picked\n\n- Monday: Sort\n\n- Baskets: 3 of 8\n\n- Oak: 1,200 kg\n\n```mermaid\nflowchart TB\n    Pick --> Sort\n```\n"
+        );
+    }
+
+    #[test]
+    fn a_card_and_a_bar_are_copied_with_the_place_they_open() {
+        let gate = serde_json::from_value::<Board>(json!({"title": "Gate", "parts": [
+            {"timeline": [
+                {"text": "Hang", "state": "waiting", "opens": {"file": "src/gate.rs", "line": 12}},
+                {"text": "Oil", "opens": {"file": "src/hinge.rs", "changes": true}},
+            ]},
+            {"progress": [{"text": "Doors", "done": 40, "opens": {"file": "doors.md"}}]},
+        ]}))
+        .unwrap();
+        assert_eq!(
+            board(&gate, |_| None),
+            "# Gate\n\n- Hang (waiting), see src/gate.rs:12\n- Oil, see changes in src/hinge.rs\n\n- Doors: 40%, see doors.md\n"
         );
     }
 

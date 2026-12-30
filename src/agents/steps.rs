@@ -218,6 +218,7 @@ impl Step {
         if self.outcome.as_ref().is_some_and(stays) {
             return;
         }
+        let known = self.background().cloned();
         if outcome.background.is_some() {
             outcome.whole = None;
             if self.printed.is_empty() {
@@ -228,6 +229,10 @@ impl Step {
                 outcome = outcome.printed(&self.printed);
             }
             self.printed.clear();
+            outcome.background = known.map(|known| Background {
+                is_running: false,
+                ..known
+            });
         }
         if !outcome.changes.is_empty() {
             self.changes = std::mem::take(&mut outcome.changes);

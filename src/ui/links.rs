@@ -1,9 +1,13 @@
+use super::changes::review;
 use super::parts::spawn_then;
 use super::{Hub, Open, TerminalEvent};
+use crate::board::Opens;
 use crate::files;
 use crate::finder::split_position;
+use crate::git;
 use crate::lsp::text;
 use crate::system::is_program;
+use crate::wsl;
 use gpui_kit::{App, ClickEvent, Context, Entity, Pixels, Point, SharedString, Window};
 use std::path::{Path, PathBuf};
 
@@ -72,7 +76,65 @@ pub fn open_link(link: &str, folder: Option<&Path>) -> Open {
     }
 }
 
+pub fn changed(path: &Path) -> Result<Open, String> {
+    let folder = path.parent().unwrap_or(path);
+    let root = git::root(folder).ok_or("This file is in no Git repository")?;
+    let status = git::status(&root)?;
+    let sides = [(status.unstaged, false), (status.staged, true)];
+    let found = sides.into_iter().find_map(|(files, staged)| {
+        let mut files = files.into_iter();
+        let file = files.find(|file| file.on_disk(&status.root) == path)?;
+        Some((file, staged))
+    });
+    let (file, staged) = found.ok_or_else(|| format!("Nothing changed in {}", wsl::shown(path)))?;
+    Ok(Open::Diff {
+        root: status.root,
+        file,
+        staged,
+    })
+}
+
+fn opened(opens: &Opens, folder: Option<&Path>) -> Result<Option<Open>, String> {
+    let there = found(&opens.file, folder);
+    if opens.changes {
+        let gone = || Some(files::resolved(files::places(&opens.file, folder).first()?));
+        let path = there.clone().or_else(gone);
+        let shown = path.and_then(|path| changed(&path).ok());
+        if shown.is_some() || there.is_some() {
+            return Ok(shown);
+        }
+    }
+    let path = there.ok_or_else(|| format!("{} does not exist", opens.file))?;
+    Ok(Some(match opens.line {
+        _ if path.is_dir() => Open::Place(path),
+        Some(line) => Open::FileAt {
+            path,
+            line: line.max(1),
+            column: 1,
+        },
+        None if has_kind(&path, &["htm", "html"]) => Open::Web(text::uri(&path)),
+        None => Open::File(path),
+    }))
+}
+
 impl Hub {
+    pub fn open_place(
+        &self,
+        opens: Opens,
+        folder: Option<&Path>,
+        session: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let (folder, session) = (folder.map(Path::to_owned), session.to_owned());
+        let looking = async move { opened(&opens, folder.as_deref()) };
+        spawn_then(cx, looking, move |this, found, cx| match found {
+            Ok(Some(open)) => this.open(open, cx),
+            Ok(None) => this.open(review(this, &session, None), cx),
+            Err(problem) => this.fail(problem, cx),
+        })
+        .detach();
+    }
+
     pub fn open_outside(&mut self, url: &str, cx: &mut Context<Self>) {
         if leaves(url) {
             cx.open_url(url);
@@ -273,5 +335,45 @@ mod tests {
         }
         assert!(runs(Path::new(r"C:\work\Build.CMD")));
         assert!(!runs(Path::new(r"C:\work\notes.md")));
+    }
+
+    #[test]
+    fn what_a_card_opens_is_found_as_a_link_is_and_a_missing_file_is_told() {
+        let folder = std::env::temp_dir().join(format!("lattice-opens-{}", std::process::id()));
+        fs::create_dir_all(folder.join("src")).unwrap();
+        for name in ["src/main.rs", "C# notes 100%.md", "page.html"] {
+            fs::write(folder.join(name), "").unwrap();
+        }
+        let opens = |file: &str, line: Option<u32>, changes: bool| Opens {
+            file: file.to_owned(),
+            line,
+            changes,
+        };
+        let told = |opens: Opens| match super::opened(&opens, Some(&folder)) {
+            Ok(Some(Open::File(path))) => format!("file {}", files::name(&path)),
+            Ok(Some(Open::FileAt { path, line, .. })) => format!("{}:{line}", files::name(&path)),
+            Ok(Some(Open::Place(path))) => format!("folder {}", files::name(&path)),
+            Ok(Some(Open::Web(url))) => format!("web {}", url.starts_with("file:")),
+            Ok(Some(_)) => unreachable!(),
+            Ok(None) => "the session's changes".to_owned(),
+            Err(problem) => problem,
+        };
+        let whole = folder.join("src").join("main.rs").display().to_string();
+        for (file, line, changes, wanted) in [
+            ("src/main.rs", None, false, "file main.rs"),
+            ("src/main.rs", Some(4), false, "main.rs:4"),
+            ("src/main.rs", Some(0), false, "main.rs:1"),
+            (whole.as_str(), Some(4), false, "main.rs:4"),
+            ("C# notes 100%.md", Some(2), false, "C# notes 100%.md:2"),
+            ("page.html", None, false, "web true"),
+            ("page.html", Some(3), false, "page.html:3"),
+            ("src", None, false, "folder src"),
+            ("src/main.rs", None, true, "the session's changes"),
+            ("src/gone.rs", Some(4), false, "src/gone.rs does not exist"),
+            ("src/gone.rs", None, true, "src/gone.rs does not exist"),
+        ] {
+            assert_eq!(told(opens(file, line, changes)), wanted, "{file}");
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 }

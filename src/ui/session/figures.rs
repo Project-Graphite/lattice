@@ -67,11 +67,8 @@ pub(super) fn so_far(bar: &Bar) -> String {
     }
 }
 
-pub(super) fn progress(bars: &[Bar], cx: &App) -> Div {
-    v_flex().gap_2p5().children(
-        bars.iter()
-            .map(|bar| row(&bar.text, so_far(bar), bar.share(), true, cx)),
-    )
+pub(super) fn progress(bar: &Bar, cx: &App) -> Div {
+    row(&bar.text, so_far(bar), bar.share(), true, cx)
 }
 
 fn heights(points: &[ChartPoint]) -> Vec<f32> {

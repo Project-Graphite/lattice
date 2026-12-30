@@ -1,5 +1,5 @@
-use super::{BoardView, copying};
-use crate::board::{Holds, Spot};
+use super::{BoardView, copying, placing};
+use crate::board::{Holds, Kind, Spot};
 use crate::gh;
 use crate::ui::Open;
 use crate::ui::parts::{HubExt, afterwards, copies, entry, spawn_then};
@@ -52,6 +52,13 @@ impl BoardView {
             Holds::Picture(picture) => Some(copies("Copy picture path", picture.file.clone())),
             _ => None,
         }));
+        if let Some(opens) = spot.and_then(|spot| board.opens(spot)).cloned() {
+            let (glyph, label) = (placing::glyph(&opens), placing::label(&opens));
+            let open = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                this.open(&opens, cx);
+            };
+            items.push(entry(&this, label, glyph, open));
+        }
         if let Some(id) = follows.and_then(|follows| follows.terminal) {
             let show = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                 this.tab
@@ -119,11 +126,7 @@ impl BoardView {
             let cards = if is_folded {
                 Vec::new()
             } else {
-                section
-                    .spots()
-                    .into_iter()
-                    .chain(section.choices())
-                    .collect()
+                section.stops()
             };
             [section.spot.clone()].into_iter().chain(cards)
         });
@@ -176,6 +179,10 @@ impl BoardView {
         }
         let Keystroke { key, modifiers, .. } = &event.keystroke;
         let asks = key == "menu" || key == "f10" && modifiers.shift;
+        if key == "enter" && modifiers.secondary(cx) && modifiers.number_of_modifiers() == 1 {
+            self.send_answers(window, cx);
+            return cx.stop_propagation();
+        }
         if modifiers.modified() && !asks {
             return;
         }
@@ -191,13 +198,19 @@ impl BoardView {
             "end" => last,
             _ => {
                 let Some(chosen) = chosen else { return };
+                let opens = self.kept.board.opens(&chosen).cloned();
                 match key.as_str() {
                     "left" if chosen.card.is_some() => self.choose(chosen.section(), cx),
                     "left" if self.kept.fold_of(&chosen).is_none() => self.turn(&chosen, cx),
                     "right" if self.kept.fold_of(&chosen).is_some() => self.turn(&chosen, cx),
                     "left" | "right" => {}
-                    "enter" | "space" if chosen != chosen.takes_comments() => {
+                    "enter" | "space" if chosen.kind == Kind::Question && chosen.card.is_some() => {
                         self.answer_with(chosen, window, cx);
+                    }
+                    "enter" | "space"
+                        if opens.is_some() && (key == "enter" || chosen.kind == Kind::Progress) =>
+                    {
+                        opens.iter().for_each(|opens| self.open(opens, cx));
                     }
                     "enter" | "space" if chosen.card.is_some() => self.turn_note(&chosen, cx),
                     "enter" | "space" => self.turn(&chosen, cx),

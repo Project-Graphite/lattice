@@ -1,6 +1,6 @@
 use super::SessionTab;
 use super::entries::written;
-use super::figures::{chart, progress};
+use super::figures::chart;
 use crate::board::{self, Board, Card, Fold, Holds, Kept, Section, Spot, Standing, mark};
 use crate::diagrams::{Drawn, Look, drawn};
 use crate::direct::Command;
@@ -29,6 +29,7 @@ mod asking;
 mod commenting;
 mod copying;
 mod picturing;
+mod placing;
 mod reaching;
 
 const WIDTH: f32 = 340.;
@@ -62,6 +63,7 @@ pub struct BoardView {
     heights: Rc<RefCell<HashMap<Spot, Pixels>>>,
     places: Rc<RefCell<HashMap<Spot, Bounds<Pixels>>>>,
     commented: commenting::Commented,
+    answers: asking::Answers,
     chosen: Option<Spot>,
     focus: FocusHandle,
     pictures: HashMap<String, (Look, Option<Arc<Drawn>>)>,
@@ -98,6 +100,7 @@ impl BoardView {
             heights: Rc::default(),
             places: Rc::default(),
             commented: commenting::Commented::default(),
+            answers: asking::Answers::default(),
             chosen: None,
             focus: cx.focus_handle(),
             pictures: HashMap::new(),
@@ -336,19 +339,32 @@ impl BoardView {
 
     fn words(&self, spot: &Spot, card: &Card, cx: &Context<Self>) -> Div {
         let ink = ink(cx);
+        let title = self
+            .written(format!("{:x}-text", hashed(spot)), &card.text)
+            .when(card.state == Some(Standing::Done), |this| {
+                this.text_color(ink.muted)
+            });
         v_flex()
             .flex_1()
             .min_w_0()
             .when(card.state == Some(Standing::Doing), |this| {
                 this.font_medium()
             })
-            .child(
-                self.written(format!("{:x}-text", hashed(spot)), &card.text)
-                    .when(card.state == Some(Standing::Done), |this| {
-                        this.text_color(ink.muted)
-                    }),
-            )
+            .child(match &card.opens {
+                None => title.into_any_element(),
+                Some(opens) => div()
+                    .id(("title", hashed(spot)))
+                    .cursor_pointer()
+                    .child(title)
+                    .on_click(self.opening(opens, cx))
+                    .into_any_element(),
+            })
             .children(self.note(spot, cx))
+            .children(
+                card.opens
+                    .as_ref()
+                    .map(|opens| h_flex().child(self.place_line(spot, opens, cx))),
+            )
             .children(
                 self.comments_on(spot, cx)
                     .into_iter()
@@ -648,7 +664,9 @@ impl BoardView {
             _ if is_folded => None,
             Holds::Text(text) => Some(self.said(section, text, window, cx).into_any_element()),
             Holds::Diagram(source) => self.diagram(key, source, cx),
-            Holds::Progress(bars) => Some(progress(bars, cx).into_any_element()),
+            Holds::Progress(bars) => {
+                Some(self.progress(section, bars, window, cx).into_any_element())
+            }
             Holds::Chart(drawn) => Some(chart(drawn, cx).into_any_element()),
             Holds::Question(question) => {
                 let question = self.question(section, question, window, cx);
@@ -711,9 +729,12 @@ impl Render for BoardView {
         self.draw_next(cx);
         self.hang_next(cx);
         let tab = self.tab.upgrade();
-        self.commented = tab
-            .map(|tab| tab.read(cx).commented(&self.kept.comments, cx))
-            .unwrap_or_default();
+        let told = tab.map(|tab| {
+            let tab = tab.read(cx);
+            let commented = tab.commented(&self.kept.comments, cx);
+            (commented, tab.answers_in(&self.kept, cx))
+        });
+        (self.commented, self.answers) = told.unwrap_or_default();
         let Kept {
             board, changed_ms, ..
         } = &self.kept;
@@ -787,6 +808,7 @@ impl Render for BoardView {
                     )
                     .children(self.comment_box(cx)),
             )
+            .children(self.answers_bar(cx))
     }
 }
 
@@ -872,12 +894,15 @@ impl SessionTab {
     pub(super) fn board_button(&self, cx: &mut Context<Self>) -> Option<Div> {
         let kept = &self.board.as_ref()?.read(cx).kept;
         let is_closed = kept.is_closed;
-        let awaits = is_closed && kept.awaits();
+        let is_open = is_closed && kept.awaits();
+        let has_unsent = is_closed && !self.answers_in(kept, cx).chosen.is_empty();
+        let awaits = is_open || has_unsent;
         let has_news = kept.has_news || awaits;
         let tip = match (is_closed, has_news) {
             (false, _) => "Close the board",
             (true, false) => "Show the board",
-            (true, true) if awaits => "Answer the question on the board",
+            (true, true) if is_open => "Answer the question on the board",
+            (true, true) if awaits => "Send your answers on the board",
             (true, true) => "Show updated board",
         };
         Some(
@@ -1031,7 +1056,7 @@ impl SessionTab {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::board::Went;
     use crate::direct::Event;

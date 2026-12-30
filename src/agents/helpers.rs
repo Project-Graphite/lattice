@@ -33,6 +33,7 @@ pub struct Helper {
     pub id: String,
     pub name: String,
     pub task: String,
+    pub place: String,
     pub ended: Option<Ending>,
     pub doing: Option<Step>,
     pub transcript: PathBuf,
@@ -47,6 +48,22 @@ pub struct Parent {
     pub transcript: PathBuf,
     pub runs_since: Option<u64>,
     pub tells_steps: bool,
+}
+
+impl Helper {
+    pub fn called<'a>(helpers: &'a [Self], name: &str) -> Option<&'a Self> {
+        let is_it = |helper: &&Self| {
+            [&helper.id, &helper.place, &helper.task]
+                .map(String::as_str)
+                .contains(&name)
+        };
+        helpers.iter().rev().find(is_it).or_else(|| {
+            let ending = format!("/{name}");
+            let is_near = |helper: &&Self| helper.place.ends_with(&ending);
+            let mut near = helpers.iter().filter(is_near);
+            near.next().filter(|_| near.next().is_none())
+        })
+    }
 }
 
 fn written(path: &Path) -> Option<(u64, u64)> {
@@ -117,6 +134,7 @@ impl Parent {
                 let helper = Helper {
                     name: text::of(&about["agentType"]).to_owned(),
                     task: text::of(&about["description"]).to_owned(),
+                    place: String::new(),
                     ended: (about["finished"] == true).then_some(Ending::Done),
                     doing: None,
                     transcript: folder.join(format!("agent-{id}.jsonl")),
@@ -156,6 +174,7 @@ impl Parent {
                     .collect::<Vec<_>>()
                     .join(", "),
                 task: text::title(&task).unwrap_or_else(|| steps::codex_task(&place)),
+                place,
                 ended: None,
                 doing: None,
                 transcript: match &distro {
@@ -182,6 +201,7 @@ impl Parent {
             Ok(Helper {
                 name: row.get(1)?,
                 task: text::titled(Agent::Antigravity, [&title, &preview]),
+                place: String::new(),
                 ended: match (is_running, is_killed) {
                     (true, _) => None,
                     (_, true) => Some(Ending::Stopped),
@@ -288,6 +308,40 @@ mod tests {
             transcript,
             runs_since: Some(0),
             tells_steps: true,
+        }
+    }
+
+    #[test]
+    fn a_short_name_finds_a_helper_only_when_no_other_goes_by_it() {
+        let helper = |id: &str, place: &str| Helper {
+            id: id.to_owned(),
+            name: String::new(),
+            task: format!("Task {id}"),
+            place: place.to_owned(),
+            ended: None,
+            doing: None,
+            transcript: PathBuf::new(),
+            size: 0,
+            written_ms: 0,
+        };
+        let helpers = [
+            helper("1", "/root/first/review"),
+            helper("2", "/root/second/review"),
+            helper("3", "/root/paint"),
+            helper("4", ""),
+        ];
+        for (name, found) in [
+            ("/root/first/review", Some("1")),
+            ("second/review", Some("2")),
+            ("review", None),
+            ("eview", None),
+            ("paint", Some("3")),
+            ("Task 4", Some("4")),
+            ("2", Some("2")),
+            ("roof", None),
+        ] {
+            let called = Helper::called(&helpers, name);
+            assert_eq!(called.map(|helper| helper.id.as_str()), found, "{name}");
         }
     }
 

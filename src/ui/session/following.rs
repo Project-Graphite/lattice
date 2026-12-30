@@ -5,7 +5,7 @@ use crate::gh::{self, Outcome};
 use crate::ui::now_ms;
 use crate::ui::parts::HubExt;
 use gpui_kit::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -47,7 +47,12 @@ impl BoardView {
                     return;
                 };
                 let terminals = cx.update(|cx| terminals_of(&own, cx));
-                own.update(cx, |tab, cx| tab.keep_followed(&pulls, &terminals, cx));
+                own.update(cx, |tab, cx| {
+                    if !open_tasks_on(tab, cx).is_empty() {
+                        tab.look_behind(cx);
+                    }
+                    tab.keep_followed(&pulls, &terminals, cx);
+                });
                 drop(own);
                 cx.background_executor().timer(EVERY).await;
             }
@@ -78,6 +83,11 @@ fn terminals_of(session: &Entity<SessionTab>, cx: &App) -> HashMap<u64, Standing
     opened.unwrap_or_default()
 }
 
+fn open_tasks_on(tab: &SessionTab, cx: &App) -> HashSet<String> {
+    let board = tab.board.as_ref();
+    board.map_or_else(HashSet::new, |board| board.read(cx).kept.open_tasks())
+}
+
 impl SessionTab {
     fn keep_followed(
         &mut self,
@@ -88,13 +98,19 @@ impl SessionTab {
         let (Some(board), Some(session)) = (&self.board, &self.id) else {
             return;
         };
+        let tasks = open_tasks_on(self, cx).into_iter();
+        let tasks = tasks.filter_map(|task| Some((self.stands_of(&task, cx)?, task)));
+        let tasks = tasks
+            .map(|(standing, task)| (task, standing))
+            .collect::<HashMap<_, _>>();
         let data = self.hub.read(cx).paths.data.clone();
         let kept = board.update(cx, |board, cx| {
             let mut kept = board.kept.clone();
-            let has_changed = kept.board.follow(|follows| {
+            let has_changed = kept.follow(|follows| {
                 let terminal = follows.terminal.and_then(|id| terminals.get(&id));
                 let pull = follows.pull.and_then(|number| pulls.get(&number));
-                terminal.or(pull).copied()
+                let task = follows.task.and_then(|task| tasks.get(&task));
+                terminal.or(pull).or(task).copied()
             });
             if !has_changed {
                 return Ok(());

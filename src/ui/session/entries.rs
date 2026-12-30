@@ -1057,7 +1057,9 @@ impl SessionTab {
         let is_long = step.detail.lines().nth(1).is_some() || step.detail.chars().count() > 90;
         let (output, left_out) = match &step.outcome {
             None => (last_lines(&step.printed, LINES_RUNNING), 0),
-            Some(outcome) if outcome.background.is_some() && !step.is_helper() => {
+            Some(_)
+                if step.background().is_some() && !step.is_helper() && !step.printed.is_empty() =>
+            {
                 (step.printed.clone(), 0)
             }
             Some(outcome) => (outcome.output.clone(), outcome.left_out),

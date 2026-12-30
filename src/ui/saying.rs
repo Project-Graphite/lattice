@@ -91,6 +91,37 @@ impl Message {
         }
     }
 
+    pub fn comments_on(comments: Vec<Comment>) -> Option<Self> {
+        Self::joined(&comments.into_iter().map(Self::comment).collect())
+    }
+
+    fn know(&mut self, known: &[Comment]) {
+        for earlier in &mut self.earlier {
+            earlier.know(known);
+        }
+        let Some(about) = &mut self.about else {
+            return;
+        };
+        if let Some(now) = known.iter().find(|now| now.at_ms == about.at_ms) {
+            about.clone_from(now);
+            if now.on.answer.is_some() {
+                self.text.clone_from(&now.words);
+            }
+        }
+    }
+
+    fn without(self, at_ms: u64) -> Option<Self> {
+        let (number, sent_ms, pictures) = (self.number, self.at_ms, self.pictures.clone());
+        let left = self.apart().into_iter();
+        let left = left.filter(|message| !message.is_about(at_ms)).collect();
+        Some(Self {
+            number,
+            at_ms: sent_ms,
+            pictures,
+            ..Self::joined(&left)?
+        })
+    }
+
     pub fn is_comment(&self) -> bool {
         self.about.is_some() && self.earlier.iter().all(Self::is_comment)
     }
@@ -116,7 +147,8 @@ impl Message {
 
     fn joined(messages: &VecDeque<Self>) -> Option<Self> {
         let front = messages.front()?;
-        let mut earlier = messages.iter().cloned().collect::<Vec<_>>();
+        let earlier = messages.iter().cloned().flat_map(Self::apart);
+        let mut earlier = earlier.collect::<Vec<_>>();
         let pictures = earlier
             .iter_mut()
             .flat_map(|message| std::mem::take(&mut message.pictures))
@@ -142,7 +174,8 @@ impl Message {
     }
 
     pub fn apart(mut self) -> Vec<Self> {
-        let mut messages = std::mem::take(&mut self.earlier);
+        let earlier = std::mem::take(&mut self.earlier).into_iter();
+        let mut messages = earlier.flat_map(Self::apart).collect::<Vec<_>>();
         messages.push(self);
         messages
     }
@@ -446,11 +479,21 @@ impl Hub {
     pub(super) fn know_comments(&mut self, id: &str, known: &[Comment]) {
         let texts = self.held.get_mut(id).map(|queue| &mut queue.texts);
         let texts = texts.into_iter().flatten();
-        for about in texts.filter_map(|message| message.about.as_mut()) {
-            if let Some(now) = known.iter().find(|now| now.at_ms == about.at_ms) {
-                about.clone_from(now);
-            }
+        texts.for_each(|message| message.know(known));
+    }
+
+    pub(super) fn unsay_comment(&mut self, id: &str, at_ms: u64, cx: &mut Context<Self>) {
+        let Some(queue) = self.held.get_mut(id) else {
+            return;
+        };
+        let mut texts = queue.texts.iter();
+        if let Some(at) = texts.position(|message| message.is_about(at_ms))
+            && let Some(message) = queue.texts.remove(at)
+            && let Some(left) = message.without(at_ms)
+        {
+            queue.texts.insert(at, left);
         }
+        cx.notify();
     }
 
     fn hears_comments(&self, id: &str) -> bool {
@@ -1236,6 +1279,32 @@ pub(super) mod tests {
         let texts = apart.iter().map(|message| message.text.as_str());
         assert_eq!(texts.collect::<Vec<_>>(), ["Mend it", "Oil it", "Paint it"]);
         assert_eq!(apart[1].pieces, messages[1].pieces);
+    }
+
+    #[test]
+    fn messages_joined_in_any_order_keep_every_word_and_picture() {
+        let one = |at: usize| {
+            let picture = PathBuf::from(format!("{at}.png"));
+            Message::new(format!("plum {at}"), vec![picture])
+        };
+        for count in 1..=6 {
+            for cuts in 0..1_u32 << (count - 1) {
+                let mut groups = vec![VecDeque::new()];
+                for at in 0..count {
+                    if at > 0 && cuts & (1 << (at - 1)) != 0 {
+                        groups.push(VecDeque::new());
+                    }
+                    groups.last_mut().unwrap().push_back(one(at));
+                }
+                let groups = groups.iter().map(|group| Message::joined(group).unwrap());
+                let once = Message::joined(&groups.collect()).unwrap();
+                let twice = Message::joined(&[once].into()).unwrap();
+                let words = (0..count).map(|at| format!("plum {at}"));
+                let words = words.collect::<Vec<_>>().join("\n\n");
+                assert_eq!(twice.shown(), words, "{count} {cuts:b}");
+                assert_eq!(twice.pictures.len(), count);
+            }
+        }
     }
 
     #[test]

@@ -329,6 +329,12 @@ impl SessionTab {
         is_it.then_some(card)
     }
 
+    pub(super) fn asks_for(&self, helper: &str) -> bool {
+        let link = self.direct.link.iter();
+        let mut asked = link.flat_map(|link| link.asks.iter().chain(&link.in_terminal));
+        asked.any(|asked| asked.helper.as_deref() == Some(helper))
+    }
+
     pub(super) fn asks_in_terminal(&self, cx: &App) -> bool {
         self.reading && self.waits_in_terminal(cx)
     }
@@ -1477,7 +1483,10 @@ impl SessionTab {
 
     pub(super) fn hand_over(&mut self, message: Message) {
         let is_plain = !message.shown().starts_with(['/', '!']);
-        let about = (self.direct.began.is_none() && is_plain).then(|| message.on_cards());
+        let answers = message.comments().into_iter();
+        let answers = answers.filter(|about| about.on.answer.is_some()).count();
+        let is_apart = self.direct.began.is_none() && is_plain && answers < 2;
+        let about = is_apart.then(|| message.on_cards());
         let text = match about {
             Some(_) => message.shown(),
             None => message.whole(),
@@ -2538,6 +2547,7 @@ pub(super) mod tests {
             lasting: Vec::new(),
             offers: serde_json::Value::Null,
             kept: None,
+            helper: None,
         };
         wire.say(&mut told, [Event::Asks(question)]);
         std::thread::sleep(Duration::from_millis(450));
@@ -2862,6 +2872,7 @@ pub(super) mod tests {
             lasting: Vec::new(),
             offers: serde_json::Value::Null,
             kept: None,
+            helper: None,
         }
     }
 
