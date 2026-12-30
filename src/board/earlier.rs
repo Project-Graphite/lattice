@@ -1,6 +1,5 @@
 use super::{Board, Holds, Kept, Kind, Standing, Went, files, settings};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -37,8 +36,7 @@ impl Earlier {
         let is_first = known.since.is_none();
         let since = known.since.get_or_insert_with(|| stood.board.clone());
         if next.is_none_or(|next| next.is_far_from(since)) {
-            known.keep(stood);
-            known.since = next.cloned();
+            known.keep(stood, next);
         } else if !is_first {
             return Ok(());
         }
@@ -46,7 +44,7 @@ impl Earlier {
         settings::save(&path, &known)
     }
 
-    fn keep(&mut self, stood: &Kept) {
+    fn keep(&mut self, stood: &Kept, next: Option<&Board>) {
         let mut board = stood.board.clone();
         for card in board.cards_mut() {
             card.follows = None;
@@ -54,7 +52,12 @@ impl Earlier {
         let answers = stood.comments.iter().filter(|comment| {
             comment.on.answer.is_some() && !comment.on.is_gone && comment.went != Went::Unsent
         });
-        self.versions.pop_if(|last| last.board == board);
+        let mut answers = answers.cloned().collect::<Vec<_>>();
+        if let Some(same) = self.versions.pop_if(|last| last.board == board)
+            && answers.is_empty()
+        {
+            answers = same.comments;
+        }
         self.versions.push(Kept {
             board,
             changed_ms: stood.changed_ms,
@@ -62,17 +65,17 @@ impl Earlier {
             has_news: false,
             folds: Vec::new(),
             opened: Vec::new(),
-            comments: answers.cloned().collect(),
+            comments: answers,
             drawn_again: Default::default(),
         });
-        let mut left = HEAVIEST;
-        let newest = self.versions.iter().rev().take(MOST);
-        let fitting = newest.map_while(|version| {
-            left = left.checked_sub(json!(version).to_string().len())?;
-            Some(())
-        });
-        let fitting = fitting.count();
-        self.versions.drain(..self.versions.len() - fitting);
+        self.since = next.cloned();
+        while self.versions.len() > MOST || self.versions.len() > 1 && self.weight() > HEAVIEST {
+            self.versions.remove(0);
+        }
+    }
+
+    fn weight(&self) -> usize {
+        serde_json::to_vec_pretty(self).map_or(0, |written| written.len())
     }
 }
 
@@ -84,7 +87,11 @@ impl Board {
                 Holds::Column(column) => column.name.as_str(),
                 _ => "",
             };
-            let lines = section.lines().into_iter().enumerate();
+            let older = match section.holds {
+                Holds::Picture(picture) => picture.before.as_deref(),
+                _ => None,
+            };
+            let lines = section.lines().into_iter().chain(older).enumerate();
             lines.map(move |(row, line)| {
                 let card = section.cards().get(row);
                 let state = card.and_then(|card| card.state);
@@ -118,7 +125,7 @@ impl Board {
 mod tests {
     use super::*;
     use crate::board::{Comment, OnBoard, answer, forget};
-    use serde_json::Value;
+    use serde_json::{Value, json};
     use std::prelude::v1::test;
 
     fn folder(name: &str) -> PathBuf {
@@ -215,6 +222,22 @@ mod tests {
     }
 
     #[test]
+    fn new_older_pictures_beside_the_same_new_ones_make_a_version() {
+        let data = folder("earlier-pairs");
+        let draws = |before: &str| {
+            let pairs = ["roof", "door", "hedge"].map(|name| {
+                json!({"picture": {"file": format!("{name}.png"), "before": format!("{before}/{name}.png")}})
+            });
+            let said = json!({"action": "show", "title": before, "parts": pairs});
+            answer(&said, &data, "gate", 7).unwrap();
+            titles(&data)
+        };
+        assert!(draws("May").is_empty());
+        assert_eq!(draws("June"), ["May"]);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
     fn versions_stay_within_their_number_and_their_size_and_the_oldest_go_first() {
         for (name, words, most) in [("number", 2, MOST), ("size", 6_000, 8)] {
             let data = folder(&format!("earlier-{name}"));
@@ -224,8 +247,8 @@ mod tests {
                     json!({"action": "show", "title": at.to_string(), "parts": [{"text": text}]});
                 answer(&said, &data, "gate", at).unwrap();
                 let versions = Earlier::versions(&data, "gate");
-                let size = versions.iter().map(|one| json!(one).to_string().len());
-                assert!(versions.len() <= MOST && size.sum::<usize>() <= HEAVIEST);
+                let size = fs::metadata(place(&data, "gate")).map_or(0, |file| file.len());
+                assert!(versions.len() <= MOST && size <= HEAVIEST as u64);
                 let newest = versions.iter().rev().map(|one| one.changed_ms);
                 assert!(newest.eq((0..at).rev().take(versions.len())));
             }
@@ -267,6 +290,12 @@ mod tests {
         assert!(!versions[0].is_closed && versions[0].board.followed().is_empty());
         let pears = &versions[0].board.parts[2].timeline[0];
         assert_eq!(pears.state, Some(Standing::Doing));
+
+        answer(&said, &data, "gate", 3).unwrap();
+        answer(&json!({"action": "remove"}), &data, "gate", 4).unwrap();
+        let versions = Earlier::versions(&data, "gate");
+        assert_eq!((versions.len(), versions[0].changed_ms), (1, 3));
+        assert_eq!(versions[0].comments, given[..1]);
         fs::remove_dir_all(data).unwrap();
     }
 }
