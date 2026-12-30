@@ -379,7 +379,7 @@ mod tests {
             assert!(has_moved(Some(&root), &folders, &mut watches));
             assert_eq!(has_moved(Some(&root), &folders, &mut watches), always);
         }
-        fs::remove_dir_all(folder).unwrap();
+        remove(&folder);
     }
 
     #[test]
@@ -400,7 +400,7 @@ mod tests {
         }
         drop(watches);
         for folder in [root, main] {
-            fs::remove_dir_all(folder).unwrap();
+            remove(&folder);
         }
     }
 
@@ -600,7 +600,7 @@ mod tests {
         drop((desk, panel, hub, heard));
         window.update(|window, _| window.remove_window());
         window.run_until_parked();
-        fs::remove_dir_all(folder).unwrap();
+        remove(&folder);
     }
 
     #[gpui_kit::test]
