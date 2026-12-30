@@ -537,6 +537,8 @@ impl FileTab {
                     does(cx, |this, _, cx| this.step(true, cx)),
                 )
                 .within(
+                    IconName::SquareDashedText,
+                    "Find in selection",
                     finder.within.is_some(),
                     does(cx, |this, _, cx| this.within_selection(cx)),
                 )

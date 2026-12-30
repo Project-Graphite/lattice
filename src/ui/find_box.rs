@@ -74,7 +74,7 @@ pub struct FindBox {
     switches: Vec<Switch>,
     told: Option<(String, bool)>,
     steps: Option<Steps>,
-    within: Option<(bool, Act)>,
+    within: Option<Switch>,
     replacing: Option<Replacing>,
     below: Pixels,
     beside: Pixels,
@@ -194,8 +194,19 @@ impl FindBox {
         self
     }
 
-    pub fn within(mut self, on: bool, act: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.within = Some((on, Box::new(act)));
+    pub fn within(
+        mut self,
+        glyph: IconName,
+        tip: &'static str,
+        on: bool,
+        act: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.within = Some(Switch {
+            glyph,
+            tip,
+            on,
+            act: Box::new(act),
+        });
         self
     }
 
@@ -244,7 +255,7 @@ impl RenderOnce for FindBox {
                 switches: self.switches.iter().map(|switch| switch.on).collect(),
                 is_told: self.told.is_some(),
                 steps: self.steps.is_some(),
-                within: self.within.as_ref().map(|(on, _)| *on),
+                within: self.within.as_ref().map(|switch| switch.on),
                 replacing: self
                     .replacing
                     .as_ref()
@@ -343,16 +354,11 @@ impl RenderOnce for FindBox {
             }))
             .children(
                 self.within
-                    .filter(|(on, _)| *on || fit.within)
-                    .map(|(on, act)| {
+                    .filter(|switch| switch.on || fit.within)
+                    .map(|switch| {
                         lit(
-                            on,
-                            button(
-                                "find-within",
-                                IconName::SquareDashedText,
-                                "Find in selection",
-                                act,
-                            ),
+                            switch.on,
+                            button("find-within", switch.glyph, switch.tip, switch.act),
                         )
                     }),
             )

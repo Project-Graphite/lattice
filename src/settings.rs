@@ -1077,6 +1077,7 @@ pub struct State {
     pub antigravity_limits: Option<(u64, Vec<Window>)>,
     pub kept: BTreeMap<String, Kept>,
     pub split_diffs: bool,
+    pub finds_in_steps: bool,
     pub board_width: Option<f32>,
     pub board_height: Option<f32>,
     pub prompt_picks: BTreeMap<String, Picks>,
