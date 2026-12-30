@@ -7,7 +7,7 @@ use super::motion::Arrivals;
 use super::naming::Naming;
 use super::parts::{HubExt, Pressed, after, button, dispatches, follow_size};
 use super::remarks::Remarks;
-use super::requests::{RequestCard, press, sync};
+use super::requests::{RequestCard, press, stop_choosing, sync};
 use super::saying::Message;
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
@@ -1835,7 +1835,15 @@ impl SessionTab {
             .border_b_1()
             .border_color(ink.outline)
             .text_size(px(12.))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.prevent_default();
+                    if !this.focus.contains_focused(window, cx) {
+                        this.focus(window, cx);
+                    }
+                }),
+            )
             .child(about)
             .child(actions)
     }
@@ -2001,8 +2009,12 @@ impl Render for SessionTab {
             .capture_key_down(cx.listener(autoscroll::key_pressed))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let is_covered = this.composer.read(cx).is_choosing() || this.gallery.is_some();
+                let is_escape = event.keystroke.key == "escape" && !is_covered && this.reading;
+                if is_escape && stop_choosing(&this.asking(), window, cx) {
+                    return cx.stop_propagation();
+                }
                 let key = match event.keystroke.key.as_str() {
-                    "escape" if !is_covered && this.reading && this.direct.glance.is_some() => {
+                    "escape" if is_escape && this.direct.glance.is_some() => {
                         this.direct.glance = None;
                         cx.notify();
                         return cx.stop_propagation();

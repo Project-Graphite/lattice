@@ -116,9 +116,11 @@ impl FileTab {
             return false;
         }
         self.settle(cx);
+        self.keep_draft(cx);
         self.hub.update(cx, |hub, cx| hub.reread_settings(cx));
         true
     }
+
     pub(super) fn keep_saved(&self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         let path = self.path.clone();
         self.hub.update(cx, |hub, cx| {

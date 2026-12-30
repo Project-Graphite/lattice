@@ -2164,7 +2164,7 @@ pub(super) mod tests {
     use crate::ui::changes::{ChangesTab, What};
     use crate::ui::composer::{Adding, Beside};
     use crate::ui::remarks::{At, Remark};
-    use crate::ui::requests::tests::{choose_always, proposal_on, shows_what_it_asks};
+    use crate::ui::requests::tests::{choose_always, chooses, proposal_on, shows_what_it_asks};
     use crate::ui::saying::tests::{echoing, live};
     use crate::ui::session::READ_OUT_FOR;
     use crate::ui::session::entries::Row;
@@ -2914,6 +2914,22 @@ pub(super) mod tests {
             wire.say(&mut told, [Event::Settled(at.to_string())]);
         }
         drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn escape_in_the_message_box_closes_the_list_of_what_to_always_allow(cx: &mut TestAppContext) {
+        let mut told = Told::new("escape-choosing", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready, Event::Began]);
+        wire.say(&mut told, [Event::Asks(asks_to_run("1"))]);
+        let card = wire
+            .tab
+            .read_with(told.cx, |tab, _| tab.asks_here()[0].1.clone());
+        told.cx.update(|_, cx| choose_always(&card, true, cx));
+        assert_eq!(wire.press(&mut told, "o i l escape"), "oil");
+        assert!(!told.cx.update(|_, cx| chooses(&card, cx)));
+        drop((wire, card));
         told.end();
     }
 
