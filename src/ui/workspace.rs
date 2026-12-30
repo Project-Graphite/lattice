@@ -2661,7 +2661,7 @@ impl Workspace {
                 Some("A download is still running here. Closing stops it.".to_owned())
             }
             View::File(view) if view.read(cx).loses_text(cx) => {
-                Some("This file has changes you have not saved. Closing loses them.".to_owned())
+                Some("This file has changes you have not saved.".to_owned())
             }
             _ => None,
         }
@@ -2678,7 +2678,8 @@ impl Workspace {
                 self.close_and_keep(id, session, window, cx);
             }
             (Some(_), Some(session)) => self.ask_to_keep(id, session, window, cx),
-            (Some(reason), None) => self.confirm(
+            (Some(reason), None) => self.ask_to_close(
+                &[id],
                 ("Close tab?", "Close it"),
                 reason,
                 move |this, window, cx| this.drop_tab(id, window, cx),
@@ -2745,10 +2746,11 @@ impl Workspace {
         self.closing_group = None;
         if !risky.is_empty() {
             let reason = format!(
-                "{} of these tabs still run or have unsaved changes. Closing stops and loses them.",
+                "{} of these tabs still run or have unsaved changes. Closing stops what runs.",
                 risky.len()
             );
-            self.confirm(
+            self.ask_to_close(
+                &risky.clone(),
                 ("Close them too?", "Close them"),
                 reason,
                 move |this, window, cx| {

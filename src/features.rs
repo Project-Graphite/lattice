@@ -140,7 +140,7 @@ pub const FEATURES: &[Feature] = &[
     Feature {
         id: "table",
         name: "Round table",
-        about: "See which agents are working, waiting for you or resting.",
+        about: "See which agents are working, need you or are resting.",
         icon: IconName::Users,
         actions: &["lattice::ShowTable"],
         ..PLAIN

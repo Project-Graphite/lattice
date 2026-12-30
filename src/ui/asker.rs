@@ -268,7 +268,7 @@ impl Asker {
             .map(|agent| Target {
                 to: To::New(agent),
                 agent,
-                name: format!("New {} session", agent.name()),
+                name: agent.unnamed(),
                 detail: String::new(),
                 cwd: None,
             })

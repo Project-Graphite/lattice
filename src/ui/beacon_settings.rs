@@ -1,3 +1,4 @@
+use super::controls::switch;
 use super::parts::{HubExt, button, picks, spawn_then};
 use super::preferences::wanted;
 use super::{Hub, Setting, icon, segments, setting, settings_section};
@@ -9,7 +10,6 @@ use crate::theme::ink;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::*;
 use std::path::Path;
@@ -137,25 +137,23 @@ impl BeaconSettings {
 
     pub fn away_section(&self, cx: &mut Context<Self>) -> Div {
         let section = settings_section("Away alerts", cx);
-        let switch =
-            setting("When I am away").about("Send requests needing my attention to my phone");
+        let row = setting("When I am away").about("Send requests needing my attention to my phone");
         let away = match &self.away {
             Ok(away) => away,
             Err(problem) => {
                 return section
-                    .child(switch.child(div().text_color(ink(cx).danger).child(problem.clone())));
+                    .child(row.child(div().text_color(ink(cx).danger).child(problem.clone())));
             }
         };
-        let section =
-            section.child(
-                switch.child(Switch::new("away").small().checked(away.enabled).on_click(
-                    cx.listener(|this, on: &bool, _, cx| {
-                        let on = *on;
-                        this.setting_up = on;
-                        this.change_away(|away| away.enabled = on, cx);
-                    }),
-                )),
-            );
+        let section = section.child(row.child(
+            switch("away", "When I am away", away.enabled, cx).on_click(cx.listener(
+                |this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.setting_up = on;
+                    this.change_away(|away| away.enabled = on, cx);
+                },
+            )),
+        ));
         if !(away.enabled || self.setting_up || wanted::searching(cx)) {
             return section;
         }

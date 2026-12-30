@@ -89,6 +89,10 @@ impl Agent {
         }
     }
 
+    pub fn unnamed(self) -> String {
+        format!("New {} session", self.name())
+    }
+
     pub fn icon(self) -> IconName {
         match self {
             Self::Claude => IconName::Asterisk,

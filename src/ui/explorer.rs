@@ -1409,7 +1409,7 @@ impl Explorer {
                             this.name(Some(path.clone()), folder, window, cx);
                         },
                     ))
-                    .item(afterwards(&this, "Delete", IconName::Trash, Self::delete))
+                    .item(afterwards(&this, "Delete", IconName::Trash, Self::delete).danger())
             })
         })
     }

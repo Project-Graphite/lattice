@@ -271,9 +271,13 @@ impl Doing {
 
     pub fn permission(tool: &str, input: &Value) -> Self {
         let preview = input_preview(if tool.starts_with("mcp__") { "" } else { tool }, input);
+        let file = ["file_path", "notebook_path"]
+            .iter()
+            .find_map(|key| input[key].as_str());
+        let wanted = file.map_or(preview, |path| crate::files::name(Path::new(path)));
         Self::Permission(match tool {
-            "Bash" | "PowerShell" | "Shell" => preview,
-            tool => format!("{} {preview}", named(tool)).trim().to_owned(),
+            "Bash" | "PowerShell" | "Shell" => wanted,
+            tool => format!("{} {wanted}", named(tool)).trim().to_owned(),
         })
     }
 
@@ -380,7 +384,6 @@ impl Doing {
             Self::SignIn => Line::of("Sign-in required"),
             Self::Trust(folder) => Line::with("Trust", folder, "?"),
             Self::InTerminal => Line::of("Input needed in the terminal"),
-            Self::NeedsYou => Line::of("Waiting for you"),
             Self::Stopped => Line::of("Stopped by you"),
             Self::LimitReached(_) => Line::of("Plan limit reached"),
             Self::Full => Line::of("Conversation full"),
@@ -643,7 +646,7 @@ mod tests {
                 "Input needed in the terminal",
                 "Needs input",
             ),
-            (Doing::NeedsYou, "Waiting for you", "Needs you"),
+            (Doing::NeedsYou, "Needs you", "Needs you"),
             (Doing::Finished, "Finished", "Finished"),
             (Doing::Stopped, "Stopped by you", "Stopped"),
             (Doing::Ready, "Ready", "Ready"),
@@ -818,6 +821,8 @@ mod tests {
         let of = |tool, input| Standing::new(Doing::permission(tool, &input), 0);
         let pushes = of("Bash", json!({"command": "git push"}));
         assert_eq!(pushes.line(0).text(), "Allow git push?");
+        let writes = of("Write", json!({"file_path": "/work/orchard/gate.txt"}));
+        assert_eq!(writes.line(0).text(), "Allow Write gate.txt?");
         let trusts = Doing::trusts("Trust this folder?\n\n/work/orchard\n\nFiles here can run");
         assert_eq!(trusts, Some(Doing::Trust("orchard".to_owned())));
         assert_eq!(Doing::trusts("Which gate?\n\nThe wide one"), None);

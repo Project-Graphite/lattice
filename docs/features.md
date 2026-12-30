@@ -24,7 +24,7 @@
   | --- | --- |
   | Moving squares | At work |
   | Clock | Waiting for its own agents, commands or a set time, and continues by itself |
-  | Diamond | Waiting for you |
+  | Diamond | Needs you |
   | Tick | Finished; green until you have seen it |
   | Small square | Stopped by you |
   | Triangle | Failed or not responding |
@@ -115,7 +115,7 @@ Claude Code keeps running in its terminal while you use conversation view. Codex
 - **File icons.** Choose **Default** or the coloured icons of the [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme) under **Settings > Look**. They follow the file name, its ending or the folder name in the **Files** panel, tabs, search, Git, conversations and groups, with the set's own variants on light themes.
 - **Find anything.** `Ctrl+P` opens files by name, `Ctrl+Shift+P` lists every command, and `Ctrl+Shift+F` searches and replaces inside files with a preview and undo.
 - **Editor.** Multiple cursors, folding, sticky headers, coloured brackets, an optional minimap and the usual VS Code line shortcuts.
-- **Your work is kept.** Unsaved text survives closing, crashes and updates. If a file also changes on disk, both versions are shown side by side.
+- **Your work is kept.** Unsaved text survives closing, crashes and updates. Closing the tab of a file with unsaved changes offers **Save**, and a file that cannot be saved stays open. If a file also changes on disk, both versions are shown side by side.
 - **Changes in the gutter.** Click a mark to see the old lines, undo or stage them, or ask an agent about them.
 - **Code help.** Completions, definitions, references, rename, quick fixes and formatting come from the language servers already on your PC. If one is missing, a button copies the command that installs it.
 - **Trust comes first.** A language server can run code from your project, so Lattice asks once per folder.

@@ -918,10 +918,19 @@ impl SessionsPanel {
                             .text_size(px(11.5))
                             .text_color(ink.muted)
                             .child(agent_icon(agent, 12.))
-                            .children(words)
-                            .child(one_line(detail))
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(18.))
+                                    .overflow_hidden()
+                                    .flex_wrap()
+                                    .gap_x_1p5()
+                                    .children(words)
+                                    .child(one_line(detail).flex_basis(px(46.))),
+                            )
                             .children(fill.map(|fill| context::mark(fill, "row-context", cx)))
-                            .child(when),
+                            .when(!when.is_empty(), |this| this.child(when)),
                     )
             });
         if is_naming {

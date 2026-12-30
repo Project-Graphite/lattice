@@ -68,7 +68,7 @@
     "progress.bar.background": "$accent",
     "ring": "$muted",
     "scrollbar.background": "#00000000",
-    "scrollbar.thumb.background": "$outline_strong",
+    "scrollbar.thumb.background": "$line_number",
     "scrollbar.thumb.hover.background": "$muted",
     "secondary.background": "$raised",
     "secondary.foreground": "$text",

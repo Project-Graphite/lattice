@@ -1055,6 +1055,7 @@ impl SessionTab {
             .and_then(|plan| near_limit::mark(&plan, &model, cx));
         let words = self.words(cx);
         let nap = self.nap(cx);
+        let is_asked = !self.asking().is_empty() || self.asks_in_terminal(cx);
         h_flex()
             .min_h(px(24.))
             .px_1()
@@ -1067,10 +1068,11 @@ impl SessionTab {
                     .flex_1()
                     .min_w_0()
                     .gap_2()
-                    .child(words.mark(cx))
-                    .map(|this| match nap {
-                        Some(nap) => this.child(div().min_w_0().truncate().child(nap)),
-                        None => this.child(words.spoken()),
+                    .when(!is_asked, |this| {
+                        this.child(words.mark(cx)).map(|this| match nap {
+                            Some(nap) => this.child(div().min_w_0().truncate().child(nap)),
+                            None => this.child(words.spoken()),
+                        })
                     })
                     .when(self.is_asleep(cx), |this| {
                         this.pressable("Wake session", ink)

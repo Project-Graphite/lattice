@@ -138,7 +138,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `discord.folder` | `false` | Shows the open folder name |
 | `discord.branch` | `false` | Shows the Git branch of a session in that folder |
 | `discord.title` | `false` | Shows the title of the session that has worked the longest |
-| `discord.only_at_work` | `false` | Hides Discord status when no agent is working or waiting for you |
+| `discord.only_at_work` | `false` | Hides Discord status when no agent is working or needs you |
 | `custom.off` | `[]` | Features disabled in **Customise** |
 | `custom.built_in_mods` | `[]` | Built-in mods enabled in **Customise** |
 | `custom.duet_apart` | `true` | Managed by Lattice: keeps Duet's toggle separate from Slate's |

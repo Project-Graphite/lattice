@@ -1,7 +1,7 @@
 use super::note;
 use crate::shared_mods;
 use crate::theme::{corner, ink, mono};
-use crate::ui::controls::{Card, tracks};
+use crate::ui::controls::{Card, switch, tracks};
 use crate::ui::parts::{
     HubExt, Pressed, button, chevron, chip, confirm, quiet, small_button, tinted,
 };
@@ -11,7 +11,6 @@ use crate::ui::{Hub, Open, icon, meter, settings_row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -66,8 +65,12 @@ pub fn line(columns: usize, shown: Line, cx: &App) -> Card {
                     h_flex()
                         .gap_2()
                         .child(div().min_w_0().truncate().child(shown.name.clone()))
-                        .children(shown.state.map(|(is_well, state)| {
-                            chip(state, cx).when(is_well, |chip| chip.text_color(ink.positive))
+                        .children(shown.state.map(|state| match state {
+                            (true, state) => chip(state, cx).text_color(ink.positive),
+                            (false, "Not signed in") => {
+                                chip("Not signed in", cx).text_color(ink.warning)
+                            }
+                            (false, state) => chip(state, cx),
                         })),
                 )
                 .when(!shown.about.is_empty(), |this| {
@@ -409,8 +412,8 @@ impl Added {
                     .gap_3()
                     .justify_between()
                     .text_size(px(12.5))
-                    .child(div().min_w_0().child(title))
-                    .child(Switch::new(id).small().checked(is_on).on_click(cx.listener(
+                    .child(div().min_w_0().child(title.clone()))
+                    .child(switch(id, title, is_on, cx).on_click(cx.listener(
                         move |this, &on: &bool, _, cx| {
                             this.set(&of, &changed, on.into(), cx);
                         },
@@ -506,19 +509,22 @@ impl Added {
         let agreed = listed.fingerprint.clone();
         let can_turn = listed.on || !listed.fingerprint.is_empty() && listed.state != State::Unfit;
         let is_busy = self.shared.read(cx).busy.contains(&listed.id);
-        Switch::new(SharedString::from(format!("{turned} on")))
-            .small()
-            .checked(listed.on)
-            .disabled(!can_turn || is_busy)
-            .on_click(cx.listener(move |this, &on: &bool, _, cx| {
-                let request = Request::Turn {
-                    mod_id: turned.clone(),
-                    on,
-                    agreed: agreed.clone(),
-                };
-                this.change(&turned, request, cx);
-            }))
-            .into_any_element()
+        switch(
+            SharedString::from(format!("{turned} on")),
+            listed.name.clone(),
+            listed.on,
+            cx,
+        )
+        .disabled(!can_turn || is_busy)
+        .on_click(cx.listener(move |this, &on: &bool, _, cx| {
+            let request = Request::Turn {
+                mod_id: turned.clone(),
+                on,
+                agreed: agreed.clone(),
+            };
+            this.change(&turned, request, cx);
+        }))
+        .into_any_element()
     }
 
     fn progress(&self, id: &str, part: f64, cx: &mut Context<Self>) -> Div {

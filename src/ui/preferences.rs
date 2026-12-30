@@ -7,13 +7,13 @@ use super::beacon_settings::BeaconSettings;
 use super::browser_settings::BrowserSettings;
 use super::changelog::ChangelogView;
 use super::controls::{
-    PICTURE, Room, page, page_link, page_list, pictured, sections, small_window, tick, ticks,
-    tracks,
+    PICTURE, Room, page, page_link, page_list, pictured, sections, small_window, switch, tick,
+    ticks, tracks,
 };
 use super::kinds::folder_icon;
 use super::motion::fade;
 use super::notes::NotesPanel;
-use super::parts::{HubExt, ask_for_folders, button, quiet};
+use super::parts::{HubExt, ask_for_folders, button, link, quiet};
 use super::setup::SetupPage;
 use super::viewer::sample::Sample;
 use super::{
@@ -31,9 +31,8 @@ use crate::theme::{corner, ink, mono};
 use crate::ui::scroll::Scrolls;
 use beacon_core::Request;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{ButtonVariants, Toggle};
+use gpui_kit::component::button::Toggle;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -152,12 +151,7 @@ impl SettingsExt for Entity<Hub> {
     fn switch(&self, name: &'static str, flag: Field<bool>, cx: &mut App) -> Setting {
         let on = self.update(cx, |hub, _| *flag(&mut hub.settings));
         let set = self.set(flag);
-        setting(name).child(
-            Switch::new(name)
-                .small()
-                .checked(on)
-                .on_click(move |on, _, cx| set(*on, cx)),
-        )
+        setting(name).child(switch(name, name, on, cx).on_click(move |on, _, cx| set(*on, cx)))
     }
 
     fn tick(&self, name: &'static str, flag: Field<bool>, cx: &mut App) -> Toggle {
@@ -183,12 +177,12 @@ impl SettingsExt for Entity<Hub> {
         cx: &App,
     ) -> Setting {
         let [smaller, larger] = [
-            ("smaller", IconName::Minus, -1),
-            ("larger", IconName::Plus, 1),
+            ("Smaller", IconName::Minus, -1),
+            ("Larger", IconName::Plus, 1),
         ]
         .map(|(side, glyph, by)| {
             let hub = self.clone();
-            tool(side, glyph, "Change the size").on_click(move |_, _, cx| {
+            tool(side, glyph, side).on_click(move |_, _, cx| {
                 hub.change_settings(|now| change(now, by), cx);
             })
         });
@@ -636,12 +630,12 @@ impl Preferences {
                 h_flex()
                     .gap_2()
                     .child(
-                        button("settings-guide", "Settings reference")
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                        link("settings-guide", "Settings reference", cx).on_click(cx.listener(
+                            |this, _, _, cx| {
                                 let guide = format!("{REPOSITORY}/blob/main/docs/settings.md");
                                 this.hub.open(Open::Web(guide), cx);
-                            })),
+                            },
+                        )),
                     )
                     .child(
                         button("settings-file", "Open settings.json").on_click(cx.listener(
@@ -659,9 +653,7 @@ impl Preferences {
         setting("Open with Lattice")
                 .about("Adds Open with Lattice to the right-click menu for files and folders. On Windows 11, select Show more options.")
                 .child(
-                    Switch::new("in-explorer")
-                        .small()
-                        .checked(self.in_explorer)
+                    switch("in-explorer", "Open with Lattice", self.in_explorer, cx)
                         .on_click(cx.listener(|this, on: &bool, _, cx| {
                             let program = crate::versions::program();
                             let changed = match program {
@@ -733,10 +725,8 @@ impl Preferences {
         setting("Headless sessions")
             .about("Hold requests from sessions without a window until you respond")
             .child(
-                Switch::new("headless")
-                    .small()
-                    .checked(answers)
-                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                switch("headless", "Headless sessions", answers, cx).on_click(cx.listener(
+                    |this, on: &bool, _, cx| {
                         let on = *on;
                         this.hub.update(cx, |hub, cx| {
                             hub.tell_beacon(
@@ -748,7 +738,8 @@ impl Preferences {
                                 cx,
                             );
                         });
-                    })),
+                    },
+                )),
             )
     }
 
@@ -1072,14 +1063,24 @@ impl Render for Preferences {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(div().flex_shrink_0().px(around).pt_6().child(page([field])))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(around)
+                            .pt_6()
+                            .pb_3()
+                            .child(page([field])),
+                    )
                     .child(
                         match now {
                             Some(Page::About) => shown.scrolls_by(&self.changelog.read(cx).scroll),
                             Some(Page::Agents) => shown.scrolls_by(&self.setup.read(cx).scroll),
                             _ => shown.scrolls(),
                         }
-                        .child(fade(("page-in", at), div().px(around).py_6().child(body))),
+                        .child(fade(
+                            ("page-in", at),
+                            div().px(around).pt_3().pb_6().child(body),
+                        )),
                     ),
             )
     }

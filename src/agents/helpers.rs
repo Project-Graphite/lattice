@@ -181,7 +181,7 @@ impl Parent {
             let (is_running, is_killed): (bool, bool) = (row.get(5)?, row.get(6)?);
             Ok(Helper {
                 name: row.get(1)?,
-                task: text::titled([&title, &preview]),
+                task: text::titled(Agent::Antigravity, [&title, &preview]),
                 ended: match (is_running, is_killed) {
                     (true, _) => None,
                     (_, true) => Some(Ending::Stopped),

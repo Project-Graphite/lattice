@@ -194,7 +194,6 @@ impl Home {
         let card = v_flex()
             .id(SharedString::from(session.id.clone()))
             .pressable(session.title.clone(), ink)
-            .min_h(px(124.))
             .p_4()
             .gap_1p5()
             .bg(ink.background)
@@ -221,16 +220,16 @@ impl Home {
                     .line_clamp(2)
                     .child(session.title.clone()),
             )
-            .child(
+            .children(told.map(|told| {
                 div()
                     .truncate()
                     .text_size(px(12.))
                     .text_color(ink.muted)
-                    .child(told.unwrap_or_default()),
-            )
-            .child(div().flex_1())
+                    .child(told)
+            }))
             .child(
                 h_flex()
+                    .mt_auto()
                     .gap_2()
                     .text_size(px(11.5))
                     .text_color(ink.muted)
@@ -633,7 +632,7 @@ impl Render for Home {
                         if compact {
                             this.py_5().gap_5()
                         } else {
-                            this.py_10().gap_10()
+                            this.py_8().gap_8()
                         }
                     })
                     .when(shows("overview-start"), |this| {
@@ -647,16 +646,13 @@ impl Render for Home {
                         this.child(rise(
                             "waiting",
                             1,
-                            v_flex()
-                                .gap_3()
-                                .child(heading("Waiting for you", cx))
-                                .child(
-                                    lattice(ink.outline_strong).flex().flex_col().children(
-                                        self.cards.iter().map(|card| {
-                                            div().bg(ink.background).child(card.clone())
-                                        }),
-                                    ),
+                            v_flex().gap_3().child(heading("Needs you", cx)).child(
+                                lattice(ink.outline_strong).flex().flex_col().children(
+                                    self.cards
+                                        .iter()
+                                        .map(|card| div().bg(ink.background).child(card.clone())),
                                 ),
+                            ),
                         ))
                     })
                     .when(table, |this| {
@@ -708,18 +704,15 @@ impl Render for Home {
                                     .min_w(px(300.))
                                     .when(recent, |this| this.child(self.recent(idle, most, cx))),
                             )
-                            .when(!is_tall || has_limits, |this| {
-                                this.child(v_flex().w(px(340.)).max_w_full().gap_8().when(
-                                    has_limits,
-                                    |this| {
-                                        this.child(
-                                            v_flex()
-                                                .gap_4()
-                                                .child(heading("Plan limits", cx))
-                                                .children(limits),
-                                        )
-                                    },
-                                ))
+                            .when(has_limits, |this| {
+                                this.child(
+                                    v_flex()
+                                        .w(px(340.))
+                                        .max_w_full()
+                                        .gap_4()
+                                        .child(heading("Plan limits", cx))
+                                        .children(limits),
+                                )
                             }),
                     )),
             )

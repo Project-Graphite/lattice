@@ -240,13 +240,13 @@ impl Render for List {
                     }),
             )
             .when(count == 0, |this| {
-                this.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_color(colours.muted)
-                        .child("Nothing here"),
-                )
+                this.child(div().px_2().py_1().text_color(colours.muted).child(
+                    if self.kind == Kind::Problems && self.rows.is_empty() {
+                        "No problems found"
+                    } else {
+                        "No matches"
+                    },
+                ))
             })
             .child(
                 uniform_list(

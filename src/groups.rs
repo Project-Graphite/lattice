@@ -81,7 +81,7 @@ impl Member {
     pub fn name(&self) -> String {
         match self {
             Self::Session { name, .. } => name.clone(),
-            Self::New { agent, .. } => format!("New {} session", agent.name()),
+            Self::New { agent, .. } => agent.unnamed(),
             Self::Terminal { command, .. } => {
                 command.clone().unwrap_or_else(|| "Terminal".to_owned())
             }

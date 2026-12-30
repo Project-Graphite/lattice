@@ -62,6 +62,44 @@ impl Workspace {
         );
     }
 
+    pub(super) fn ask_to_close(
+        &mut self,
+        tabs: &[u64],
+        (title, does): (&'static str, &'static str),
+        said: String,
+        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = tabs.iter().filter_map(|&tab| match self.view(tab)? {
+            View::File(file) if file.read(cx).loses_text(cx) => Some(file),
+            _ => None,
+        });
+        let files = files.collect::<Vec<_>>();
+        if files.is_empty() {
+            return self.confirm((title, does), said, then, window, cx);
+        }
+        let then: Answer = Rc::new(then);
+        let leaves = then.clone();
+        let saves: Answer = Rc::new(move |this, window, cx| {
+            let mut files = files.iter();
+            if files.all(|file| file.update(cx, |file, cx| file.save_to_close(cx))) {
+                then(this, window, cx);
+            }
+        });
+        let save = self.ask(
+            title,
+            said.into(),
+            [
+                ("Close without saving".into(), leaves),
+                ("Save".into(), saves),
+            ],
+            window,
+            cx,
+        );
+        window.focus(&save, cx);
+    }
+
     pub(super) fn ask(
         &mut self,
         title: &'static str,
@@ -69,8 +107,9 @@ impl Workspace {
         answers: [(SharedString, Answer); 2],
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let this = cx.entity();
+    ) -> FocusHandle {
+        let (this, main) = (cx.entity(), cx.focus_handle());
+        let focus = main.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             let [stop, keep] = answers.clone().map(|(label, answer)| {
                 let this = this.clone();
@@ -94,9 +133,10 @@ impl Workspace {
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(stop.danger())
-                    .child(keep.primary()),
+                    .child(keep.primary().track_focus(&focus)),
             )
         });
         cx.notify();
+        main
     }
 }

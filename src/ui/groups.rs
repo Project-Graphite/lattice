@@ -836,7 +836,7 @@ impl GroupsPanel {
                 .agents()
                 .fold(menu, |menu, agent| {
                     menu.item(add(
-                        format!("New {} session", agent.name()),
+                        agent.unnamed(),
                         agent.icon(),
                         Member::New {
                             agent,

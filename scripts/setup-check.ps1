@@ -95,7 +95,7 @@ try {
     Wait-Until 'The keeper does not hold the shell' { (Get-SessionCount) -eq 1 }
     Wait-Until 'Lattice did not save which terminal the tab shows' { (Get-Content $state -Raw -ErrorAction SilentlyContinue) -match '"kept":\s*"\w+"' }
     $keeper = Get-CimInstance Win32_Process -Filter "Name = 'lattice.exe'" | Where-Object CommandLine -Match ' --keeper '
-    $held = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($keeper.ProcessId)")
+    $held = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($keeper.ProcessId)" | Where-Object CreationDate -GE $keeper.CreationDate)
     if ($held.Count -ne 2 -or $held.Name -notcontains 'conhost.exe') { throw "The keeper should have a shell and its conhost.exe, but has: $($held.Name -join ', ')" }
     "The keeper holds: $($held.Name -join ', ')"
 

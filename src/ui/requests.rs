@@ -554,6 +554,18 @@ impl RequestCard {
         self.choosing && self.altered(cx).is_none()
     }
 
+    fn stops_choosing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.is_choosing(cx) {
+            return false;
+        }
+        self.choosing = false;
+        if self.rule.focus_handle(cx).contains_focused(window, cx) {
+            window.focus(&self.feedback.focus_handle(cx), cx);
+        }
+        cx.notify();
+        true
+    }
+
     fn press(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.sending || self.is_choosing(cx) || !self.settled() {
             return;
@@ -979,9 +991,18 @@ impl Render for RequestCard {
         let why = why.map(|why| self.quiet(self.readable(&why), cx).flex_shrink_0());
         let body = div().flex_shrink_0().child(self.body(cx));
         arriving(card, self.came, window, cx)
+            .when(is_choosing, |this| {
+                this.capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && this.stops_choosing(window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+            })
             .min_h_0()
             .gap_3()
             .p_4()
+            .border_l_2()
+            .border_color(ink.warning)
             .child(
                 v_flex()
                     .min_h_0()
@@ -1049,7 +1070,8 @@ impl Render for RequestCard {
                                     v_flex()
                                         .id("asked")
                                         .min_h(px(40.))
-                                        .pr_3()
+                                        .mr(px(-12.))
+                                        .pr(px(12.))
                                         .scrolls()
                                         .gap_3()
                                         .children(why)
@@ -1172,8 +1194,11 @@ impl RequestCard {
                                     .with_size(self.size())
                                     .label("Always allow…")
                                     .disabled(self.sending)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.choosing = true;
+                                        if this.has_rule {
+                                            window.focus(&this.rule.focus_handle(cx), cx);
+                                        }
                                         cx.notify();
                                     })),
                             )
@@ -1182,7 +1207,6 @@ impl RequestCard {
             })
             .child(
                 Button::new("deny")
-                    .ghost()
                     .with_size(self.size())
                     .label(if kind == PermissionKind::Plan {
                         "Keep planning"
@@ -1196,7 +1220,6 @@ impl RequestCard {
             .when(kind == PermissionKind::Tool, |this| {
                 this.child(
                     Button::new("stop")
-                        .ghost()
                         .with_size(self.size())
                         .label("Deny and stop")
                         .disabled(self.sending)
@@ -1281,6 +1304,11 @@ fn unread(request: &PendingDecision) -> bool {
             .is_none_or(|plan| plan.trim().is_empty())
 }
 
+pub fn stop_choosing(cards: &[Entity<RequestCard>], window: &mut Window, cx: &mut App) -> bool {
+    let mut cards = cards.iter();
+    cards.any(|card| card.update(cx, |card, cx| card.stops_choosing(window, cx)))
+}
+
 pub fn press(
     cards: &[Entity<RequestCard>],
     event: &KeyDownEvent,
@@ -1288,6 +1316,9 @@ pub fn press(
     cx: &mut App,
 ) {
     let key = event.keystroke.key.as_str();
+    if key == "escape" && stop_choosing(cards, window, cx) {
+        return cx.stop_propagation();
+    }
     let first = cards.first().filter(|card| {
         let card = card.read(cx);
         let is_known = match card.request.kind {
@@ -1344,6 +1375,10 @@ pub mod tests {
             card.choosing = chooses;
             cx.notify();
         });
+    }
+
+    pub fn chooses(card: &Entity<RequestCard>, cx: &App) -> bool {
+        card.read(cx).choosing
     }
 
     pub fn always_allow(card: &Entity<RequestCard>, cx: &mut App) {

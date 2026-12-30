@@ -250,7 +250,14 @@ impl Render for Gallery {
                     .border_color(ink.outline)
                     .text_size(px(13.))
                     .text_color(ink.muted)
-                    .child(window_controls().absolute().top_0().left_0().w_full())
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .child(window_controls()),
+                    )
                     .child(
                         div()
                             .flex_1()

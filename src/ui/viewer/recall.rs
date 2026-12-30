@@ -1,4 +1,5 @@
-use super::{Body, FileTab, Shown, text};
+use super::{Body, CHANGED, FileTab, Shown, text};
+use crate::files;
 use crate::git;
 use crate::local_history::{self, Why};
 use crate::ui::Open;
@@ -96,6 +97,28 @@ impl FileTab {
         self.focus(window, cx);
         self.hub.say("Restore version. Use Undo to revert", cx);
         cx.notify();
+    }
+
+    pub fn save_to_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.unsaved {
+            return true;
+        }
+        let written = match self.conflict {
+            Some(_) => Err(CHANGED.to_owned()),
+            None => self.write_now(true, cx),
+        };
+        if let Err(problem) = written {
+            let name = files::name(&self.path);
+            self.fail(
+                format!("Couldn't save {name}, so it stays open: {problem}"),
+                cx,
+            );
+            return false;
+        }
+        self.settle(cx);
+        self.keep_draft(cx);
+        self.hub.update(cx, |hub, cx| hub.reread_settings(cx));
+        true
     }
 
     pub(super) fn keep_saved(&self, bytes: Vec<u8>, cx: &mut Context<Self>) {

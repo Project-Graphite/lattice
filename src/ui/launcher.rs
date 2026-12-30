@@ -24,7 +24,7 @@ const TILE: f32 = 88.;
 const ROW: f32 = 34.;
 const LEAST_ROWS: f32 = 6.;
 const MOST_ROWS: f32 = 14.;
-const AROUND: f32 = 420.;
+const AROUND: f32 = 450.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum What {
@@ -237,7 +237,7 @@ impl Launcher {
         let most = (self.shown.len() as f32).clamp(LEAST_ROWS, MOST_ROWS);
         ((f32::from(window.viewport_size().height) - AROUND) / ROW)
             .floor()
-            .clamp(2., most)
+            .clamp(1., most)
     }
 
     fn step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {

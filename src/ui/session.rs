@@ -7,7 +7,7 @@ use super::motion::Arrivals;
 use super::naming::Naming;
 use super::parts::{HubExt, Pressed, after, button, dispatches, follow_size};
 use super::remarks::Remarks;
-use super::requests::{RequestCard, press, sync};
+use super::requests::{RequestCard, press, stop_choosing, sync};
 use super::saying::Message;
 use super::scripts::{Ending, Run, lasted};
 use super::session_details::SessionDetails;
@@ -26,7 +26,7 @@ use crate::files;
 use crate::live::{self, Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
 use crate::settings::Settings;
-use crate::standing::Mark;
+use crate::standing::{Doing, Mark};
 use crate::terminal::{
     self, Launch, NextCommand, PreviousCommand, TabNote, Terminal, TerminalEvent, tagged,
 };
@@ -617,7 +617,7 @@ impl SessionTab {
         known
             .or_else(|| self.name.clone())
             .unwrap_or_else(|| match self.agent {
-                Some(agent) => format!("New {} session", agent.name()),
+                Some(agent) => agent.unnamed(),
                 None => self
                     .heading
                     .clone()
@@ -1621,7 +1621,10 @@ impl SessionTab {
         let below = self.reading && self.takes_messages(cx);
         let is_told_below = self.reading && self.situation(cx).is_some();
         let goes_on = self.stands(cx).is_some_and(Activity::goes_on);
-        let progress = self.progress(cx).filter(|_| !self.reading && !goes_on);
+        let asks = matches!(self.standing(cx).doing, Doing::Permission(_));
+        let progress = self
+            .progress(cx)
+            .filter(|_| !self.reading && !goes_on && !asks);
         let tasks = self.tasks(cx).filter(|_| !is_told_below);
         let facts = [
             self.cwd.as_deref().map(|cwd| hub.short(cwd)),
@@ -1832,6 +1835,15 @@ impl SessionTab {
             .border_b_1()
             .border_color(ink.outline)
             .text_size(px(12.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.prevent_default();
+                    if !this.focus.contains_focused(window, cx) {
+                        this.focus(window, cx);
+                    }
+                }),
+            )
             .child(about)
             .child(actions)
     }
@@ -1997,8 +2009,12 @@ impl Render for SessionTab {
             .capture_key_down(cx.listener(autoscroll::key_pressed))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let is_covered = this.composer.read(cx).is_choosing() || this.gallery.is_some();
+                let is_escape = event.keystroke.key == "escape" && !is_covered && this.reading;
+                if is_escape && stop_choosing(&this.asking(), window, cx) {
+                    return cx.stop_propagation();
+                }
                 let key = match event.keystroke.key.as_str() {
-                    "escape" if !is_covered && this.reading && this.direct.glance.is_some() => {
+                    "escape" if is_escape && this.direct.glance.is_some() => {
                         this.direct.glance = None;
                         cx.notify();
                         return cx.stop_propagation();

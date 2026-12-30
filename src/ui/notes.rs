@@ -451,7 +451,7 @@ impl Render for NotesPanel {
                     ),
             )
             .when_some(self.problem.clone(), |this, problem| {
-                this.child(tinted(12., ink.danger, problem).mx_3().mb_2())
+                this.child(tinted(12., ink.danger, problem).mx_4().mb_2())
             })
             .map(|this| {
                 if !self.connected() {

@@ -141,7 +141,12 @@ impl UsageTab {
             date.rsplit_once(' ')
                 .map_or(date.clone(), |(short, _)| short.to_owned())
         };
-        let ends = (shown.bars.first(), shown.bars.last());
+        let apart = match self.days {
+            7 => 1,
+            30 => 7,
+            90 => 14,
+            _ => 56,
+        };
         v_flex()
             .gap_2()
             .child(
@@ -160,7 +165,7 @@ impl UsageTab {
                             .right_0()
                             .top(relative(at))
                             .border_t_1()
-                            .border_color(ink.outline)
+                            .border_color(ink.outline_strong)
                             .when(count > 0, |this| {
                                 this.child(
                                     div()
@@ -218,15 +223,30 @@ impl UsageTab {
             )
             .child(
                 h_flex()
+                    .relative()
+                    .h(px(18.))
                     .mr(px(SCALE))
-                    .justify_between()
+                    .justify_center()
                     .text_size(px(11.5))
                     .text_color(ink.muted)
-                    .children(ends.0.map(|(day, _)| label(*day)))
-                    .when(highest == 0, |this| {
-                        this.child("No usage for the selected dates")
-                    })
-                    .children(ends.1.map(|_| "Today")),
+                    .map(|this| match highest {
+                        0 => this.child("No usage for the selected dates"),
+                        _ => this.children(shown.bars.iter().rev().enumerate().step_by(apart).map(
+                            |(ago, (day, _))| {
+                                div()
+                                    .absolute()
+                                    .right(relative((ago as f32 + 0.5) / self.days as f32))
+                                    .w(px(64.))
+                                    .mr(px(-32.))
+                                    .text_center()
+                                    .child(if ago == 0 {
+                                        "Today".to_owned()
+                                    } else {
+                                        label(*day)
+                                    })
+                            },
+                        )),
+                    }),
             )
     }
 

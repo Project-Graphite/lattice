@@ -202,7 +202,7 @@ pub fn record(path: &Path, updated_ms: u64, head: &Head) -> Option<SessionRecord
     let cwd = head.cwd.as_ref()?;
     let titled = |title: &Option<String>| {
         let title = title.as_ref().or(head.prompt.as_ref());
-        title.map_or_else(|| text::UNTITLED.to_owned(), String::clone)
+        title.map_or_else(|| Agent::Claude.unnamed(), String::clone)
     };
     Some(SessionRecord {
         id: path.file_stem()?.to_str()?.to_owned(),

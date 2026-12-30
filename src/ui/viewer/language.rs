@@ -11,7 +11,7 @@ use crate::lsp::{Config, prettier, servers, text};
 use crate::theme::{corner, ink, mono};
 use crate::ui::asker::About;
 use crate::ui::desk::{Desk, DeskEvent};
-use crate::ui::parts::{HubExt, Pressed, after, after_in};
+use crate::ui::parts::{HubExt, Pressed, after, after_in, small_button};
 use crate::ui::viewer::commands::{Command, Handles, command};
 use crate::ui::viewer::format::Indent;
 use crate::ui::viewer::text::replace_text;
@@ -1346,7 +1346,14 @@ impl Language {
         let ink = ink(cx);
         let pool = self.pool.read(cx);
         let mut notes = Vec::new();
-        let button = |id: ElementId, text: String| Button::new(id).xsmall().ghost().label(text);
+        let button = |id: ElementId, text: String| {
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .flex_shrink(1.)
+                .min_w_0()
+                .label(text)
+        };
         if let Some(problem) = self.unformatted.clone() {
             notes.push(
                 h_flex()
@@ -1371,7 +1378,9 @@ impl Language {
             );
         }
         let absent = |id: ElementId, name: &str, install: &'static str| {
-            button(id, format!("Install {name} language server"))
+            small_button(id, format!("Install {name} language server"))
+                .flex_shrink(1.)
+                .min_w_0()
                 .tooltip(format!("Copy: {install}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(install.to_owned()));
