@@ -686,6 +686,7 @@ mod tests {
         std::fs::create_dir_all(&conversations).unwrap();
         let begins = |id: &str| {
             let place = conversations.join(id).with_extension("db");
+            std::thread::sleep(Duration::from_millis(30));
             std::fs::write(place, "").unwrap();
             std::thread::sleep(Duration::from_millis(30));
         };
