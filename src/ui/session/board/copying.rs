@@ -1,4 +1,4 @@
-use crate::board::{Board, Card, Holds, Section, Standing};
+use crate::board::{Board, Card, Comment, Holds, Section, Spot, Standing};
 use crate::ui::session::figures::{so_far, told};
 
 fn state(state: Standing) -> &'static str {
@@ -23,10 +23,31 @@ pub(super) fn card(card: &Card) -> String {
         .join("\n")
 }
 
-pub(super) fn section(section: &Section) -> String {
+pub(super) fn section(section: &Section, answer: Option<&Comment>) -> String {
     let lines = match section.holds {
         Holds::Text(text) => return text.trim().to_owned(),
         Holds::Diagram(source) => return format!("```mermaid\n{}\n```", source.trim()),
+        Holds::Picture(picture) => {
+            let text = picture.text.as_deref().unwrap_or("Picture");
+            return format!("![{text}](<{}>)", picture.file);
+        }
+        Holds::Question(question) => {
+            let choices = question.choices.iter().map(|choice| {
+                let is_it = answer.is_some_and(|answer| answer.words == choice.text);
+                let mark = if is_it { "x" } else { " " };
+                let recommended = match choice.recommended {
+                    true => " (recommended)",
+                    false => "",
+                };
+                let why = choice.why.as_ref().map(|why| format!(": {why}"));
+                let why = why.unwrap_or_default();
+                format!("- [{mark}] {}{recommended}{why}", choice.text)
+            });
+            [format!("{}\n", question.text)]
+                .into_iter()
+                .chain(choices)
+                .collect()
+        }
         Holds::Progress(bars) => bars
             .iter()
             .map(|bar| format!("- {}: {}", bar.text, so_far(bar)))
@@ -50,13 +71,13 @@ pub(super) fn section(section: &Section) -> String {
     lines.join("\n")
 }
 
-pub(super) fn board(board: &Board) -> String {
+pub(super) fn board<'a>(board: &Board, answer: impl Fn(&Spot) -> Option<&'a Comment>) -> String {
     let sections = board.sections();
     let told = sections.iter().map(|known| match known.holds {
-        Holds::Column(column) => format!("## {}\n\n{}", column.name, section(known))
+        Holds::Column(column) => format!("## {}\n\n{}", column.name, section(known, None))
             .trim_end()
             .to_owned(),
-        _ => section(known),
+        _ => section(known, answer(&known.spot)),
     });
     [format!("# {}", board.title)]
         .into_iter()
@@ -69,6 +90,7 @@ pub(super) fn board(board: &Board) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::{OnBoard, Went};
     use serde_json::json;
     use std::prelude::v1::test;
 
@@ -89,8 +111,37 @@ mod tests {
         ]}))
         .unwrap();
         assert_eq!(
-            board(&harvest),
+            board(&harvest, |_| None),
             "# Harvest\n\nTwo trees are left\n\n## To pick\n\n- Plums (stuck)\n  The ladder\n  is broken\n\n## Picked\n\n- Monday: Sort\n\n- Baskets: 3 of 8\n\n- Oak: 1,200 kg\n\n```mermaid\nflowchart TB\n    Pick --> Sort\n```\n"
+        );
+    }
+
+    #[test]
+    fn a_question_is_copied_with_its_answer_and_a_picture_with_its_file() {
+        let harvest = serde_json::from_value::<Board>(json!({"title": "Harvest", "parts": [
+            {"question": {"text": "Which first?", "choices": [
+                {"text": "Plums", "why": "They are ripe", "recommended": true},
+                {"text": "Figs"},
+            ]}},
+            {"picture": {"file": "docs/the shed.png", "text": "The shed"}},
+        ]}))
+        .unwrap();
+        let answer = Comment {
+            at_ms: 7,
+            on: OnBoard {
+                title: "Harvest".to_owned(),
+                spot: harvest.sections()[0].spot.clone(),
+                is_gone: false,
+                answer: Some("Figs".to_owned()),
+            },
+            quote: String::new(),
+            words: "Figs".to_owned(),
+            went: Went::Sent,
+        };
+        assert_eq!(
+            board(&harvest, |spot| (*spot == answer.on.spot)
+                .then_some(&answer)),
+            "# Harvest\n\nWhich first?\n\n- [ ] Plums (recommended): They are ripe\n- [x] Figs\n\n![The shed](<docs/the shed.png>)\n"
         );
     }
 }

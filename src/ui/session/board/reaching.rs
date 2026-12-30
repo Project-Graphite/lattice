@@ -1,5 +1,5 @@
 use super::{BoardView, copying};
-use crate::board::Spot;
+use crate::board::{Holds, Spot};
 use crate::gh;
 use crate::ui::Open;
 use crate::ui::parts::{HubExt, afterwards, copies, entry, spawn_then};
@@ -42,6 +42,16 @@ impl BoardView {
             items.push(afterwards(&this, "Comment", glyph, write));
         }
         items.extend(card.map(|card| copies("Copy card", copying::card(card))));
+        let own = spot.map(Spot::section);
+        let own = sections.iter().find(|one| Some(&one.spot) == own.as_ref());
+        items.extend(own.and_then(|section| match section.holds {
+            Holds::Question(_) => {
+                let answer = self.kept.answer_to(&section.spot);
+                Some(copies("Copy question", copying::section(section, answer)))
+            }
+            Holds::Picture(picture) => Some(copies("Copy picture path", picture.file.clone())),
+            _ => None,
+        }));
         if let Some(id) = follows.and_then(|follows| follows.terminal) {
             let show = move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                 this.tab
@@ -72,7 +82,10 @@ impl BoardView {
             let (glyph, label) = turns_all(self.kept.is_folded());
             entry(&this, label, glyph, |this, _, cx| this.turn_all(cx))
         });
-        let whole = copies("Copy board", copying::board(board));
+        let whole = copies(
+            "Copy board",
+            copying::board(board, |spot| self.kept.answer_to(spot)),
+        );
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             let menu = match items.is_empty() {
                 true => menu,
@@ -106,7 +119,11 @@ impl BoardView {
             let cards = if is_folded {
                 Vec::new()
             } else {
-                section.spots()
+                section
+                    .spots()
+                    .into_iter()
+                    .chain(section.choices())
+                    .collect()
             };
             [section.spot.clone()].into_iter().chain(cards)
         });
@@ -179,6 +196,9 @@ impl BoardView {
                     "left" if self.kept.fold_of(&chosen).is_none() => self.turn(&chosen, cx),
                     "right" if self.kept.fold_of(&chosen).is_some() => self.turn(&chosen, cx),
                     "left" | "right" => {}
+                    "enter" | "space" if chosen != chosen.takes_comments() => {
+                        self.answer_with(chosen, window, cx);
+                    }
                     "enter" | "space" if chosen.card.is_some() => self.turn_note(&chosen, cx),
                     "enter" | "space" => self.turn(&chosen, cx),
                     "escape" => {

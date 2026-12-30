@@ -6,12 +6,16 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+pub mod pictures;
 mod spots;
 
 pub use spots::{Comment, Fold, Holds, Moves, OnBoard, Section, Spot, Went, mark};
 
 const LONGEST: usize = 64 << 10;
 const POINTS: RangeInclusive<usize> = 2..=12;
+const CHOICES: RangeInclusive<usize> = 2..=4;
+const LINE: usize = 200;
+const PICTURES: usize = 6;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -83,6 +87,54 @@ pub struct Chart {
     pub points: Vec<ChartPoint>,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Choice {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recommended: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Question {
+    pub text: String,
+    pub choices: Vec<Choice>,
+}
+
+impl Question {
+    fn check(&self) -> Result<(), &'static str> {
+        if !CHOICES.contains(&self.choices.len()) {
+            return Err("A question needs two to four choices");
+        }
+        let choices = self.choices.iter();
+        let words = choices.flat_map(|choice| [Some(&choice.text), choice.why.as_ref()]);
+        let is_a_line = |words: &String| {
+            !words.trim().is_empty()
+                && words.chars().count() <= LINE
+                && !words.contains(char::is_control)
+        };
+        if !words.flatten().chain([&self.text]).all(is_a_line) {
+            return Err("A question, a choice and its why are one short line each");
+        }
+        let texts = self.choices.iter().map(|choice| &choice.text);
+        if texts.collect::<HashSet<_>>().len() < self.choices.len() {
+            return Err("Two choices of a question say the same");
+        }
+        if self.choices.iter().filter(|one| one.recommended).count() > 1 {
+            return Err("Only one choice of a question can be recommended");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Picture {
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Alteration {
@@ -94,6 +146,8 @@ struct Alteration {
     state: Option<Standing>,
     done: Option<f64>,
     follows: Option<Follows>,
+    question: Option<Question>,
+    picture: Option<Picture>,
     remove: bool,
 }
 
@@ -119,6 +173,10 @@ pub struct Part {
     pub progress: Vec<Bar>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chart: Option<Chart>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<Question>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -138,7 +196,7 @@ impl Board {
         let board = serde_json::from_value::<Self>(board).map_err(unread)?;
         if board.parts.is_empty() || board.parts.contains(&Part::default()) {
             return Err(
-                "Every part needs a text, columns, a timeline, a diagram, progress or a chart"
+                "Every part needs a text, columns, a timeline, a diagram, progress, a chart, a question or a picture"
                     .to_owned(),
             );
         }
@@ -150,6 +208,20 @@ impl Board {
     }
 
     fn fits(self) -> Result<Self, String> {
+        for question in self.questions() {
+            question.check()?;
+        }
+        let asked = self.questions().map(|question| &question.text);
+        if asked.collect::<HashSet<_>>().len() < self.questions().count() {
+            return Err("Two questions on the board say the same".to_owned());
+        }
+        let shown = self.pictures().count();
+        let files = self.pictures().map(|picture| &picture.file);
+        if shown > PICTURES || files.collect::<HashSet<_>>().len() < shown {
+            return Err(format!(
+                "A board holds up to {PICTURES} pictures, each of them once"
+            ));
+        }
         if json!(self).to_string().len() > LONGEST {
             return Err("This board is too long. Keep only what helps at a glance".to_owned());
         }
@@ -175,6 +247,37 @@ impl Board {
     }
 
     fn alter(&mut self, change: Alteration) -> Result<(), String> {
+        if let Some(question) = change.question {
+            let mut asked = self
+                .parts
+                .iter_mut()
+                .filter_map(|part| part.question.as_mut());
+            match asked.find(|asked| asked.text == question.text) {
+                Some(asked) => *asked = question,
+                None => self.parts.insert(
+                    0,
+                    Part {
+                        question: Some(question),
+                        ..Part::default()
+                    },
+                ),
+            }
+            return Ok(());
+        }
+        if let Some(picture) = change.picture {
+            let mut shown = self
+                .parts
+                .iter_mut()
+                .filter_map(|part| part.picture.as_mut());
+            match shown.find(|shown| shown.file == picture.file) {
+                Some(shown) => *shown = picture,
+                None => self.parts.push(Part {
+                    picture: Some(picture),
+                    ..Part::default()
+                }),
+            }
+            return Ok(());
+        }
         let Some(card) = &change.card else {
             let text = change.text.clone().ok_or("A new card needs a text")?;
             let mut card = Card {
@@ -190,6 +293,25 @@ impl Board {
         };
         let missing = || format!("Nothing on the board says \"{card}\"");
         for part in &mut self.parts {
+            let is_asked = part
+                .question
+                .as_ref()
+                .is_some_and(|asked| asked.text == *card);
+            let is_shown = part
+                .picture
+                .as_ref()
+                .is_some_and(|shown| shown.file == *card);
+            if is_asked || is_shown {
+                if !change.remove {
+                    return Err(format!(
+                        "Write \"{card}\" whole in question or picture to alter it"
+                    ));
+                }
+                part.question.take_if(|_| is_asked);
+                part.picture.take_if(|_| is_shown);
+                self.parts.retain(|part| *part != Part::default());
+                return Ok(());
+            }
             if let Some(at) = part.progress.iter().position(|bar| bar.text == *card) {
                 if change.remove {
                     part.progress.remove(at);
@@ -290,11 +412,21 @@ impl Board {
                 && part.diagram == of.diagram
                 && part.progress == of.progress
                 && part.chart == of.chart
+                && part.question == of.question
+                && part.picture == of.picture
         })
     }
 
     pub fn diagrams(&self) -> impl Iterator<Item = &String> {
         self.parts.iter().filter_map(|part| part.diagram.as_ref())
+    }
+
+    pub fn questions(&self) -> impl Iterator<Item = &Question> {
+        self.parts.iter().filter_map(|part| part.question.as_ref())
+    }
+
+    pub fn pictures(&self) -> impl Iterator<Item = &Picture> {
+        self.parts.iter().filter_map(|part| part.picture.as_ref())
     }
 }
 
@@ -344,6 +476,32 @@ impl Kept {
     pub fn keep(&self, data: &Path, session: &str) -> io::Result<()> {
         fs::create_dir_all(data.join("boards"))?;
         settings::save(&place(data, session), self)
+    }
+
+    pub fn answer_to(&self, question: &Spot) -> Option<&Comment> {
+        let mut comments = self.comments.iter().rev();
+        comments.find(|known| {
+            known.on.answer.is_some() && !known.on.is_gone && known.on.spot == *question
+        })
+    }
+
+    pub fn awaits(&self) -> bool {
+        let sections = self.board.sections();
+        let mut asked = sections
+            .iter()
+            .filter(|section| matches!(section.holds, Holds::Question(_)));
+        asked.any(|section| self.answer_to(&section.spot).is_none())
+    }
+
+    fn read(&self) -> String {
+        let mut told = json!(self.board);
+        for section in self.board.sections() {
+            if let Some(given) = self.answer_to(&section.spot) {
+                told["parts"][section.part]["question"]["answer"] =
+                    json!({"choice": given.on.answer, "sent": given.went != Went::Unsent});
+            }
+        }
+        told.to_string()
     }
 
     fn recalled(&self) -> String {
@@ -399,7 +557,7 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
             }
         }
         Some("read") => match kept {
-            Some(kept) => json!(kept.board).to_string(),
+            Some(kept) => kept.read(),
             None => none(),
         },
         Some("remove") if kept.is_none() => none(),
@@ -556,6 +714,161 @@ mod tests {
         says(json!([{"card": "Baskets", "remove": true}, {"card": "Pears", "remove": true}]))
             .unwrap();
         assert_eq!(Kept::of(&data, "gate").unwrap().board.parts.len(), 2);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    fn asked(choices: &[&str]) -> Value {
+        let choices = choices.iter().map(|text| json!({"text": text}));
+        json!({"text": "Which fruit first?", "choices": choices.collect::<Vec<_>>()})
+    }
+
+    fn pressed(data: &Path, choice: &str, went: Went) {
+        let mut kept = Kept::of(data, "gate").unwrap();
+        let sections = kept.board.sections();
+        let mut asked = sections.iter();
+        let asked = asked.find(|section| matches!(section.holds, Holds::Question(_)));
+        let on = OnBoard {
+            title: kept.board.title.clone(),
+            spot: asked.unwrap().spot.clone(),
+            is_gone: false,
+            answer: Some(choice.to_owned()),
+        };
+        kept.comments = vec![Comment {
+            at_ms: 7,
+            on,
+            quote: String::new(),
+            words: choice.to_owned(),
+            went,
+        }];
+        kept.keep(data, "gate").unwrap();
+    }
+
+    #[test]
+    fn an_answer_is_read_and_goes_when_the_question_is_another() {
+        let data = folder("board-asks");
+        let says = |said: Value| answer(&said, &data, "gate", 9).unwrap();
+        let reads = || {
+            let read = says(json!({"action": "read"}));
+            serde_json::from_str::<Value>(&read).unwrap()["parts"][0]["question"].clone()
+        };
+        let asks = |question: Value| {
+            says(json!({"action": "change", "changes": [{"question": question}]}));
+        };
+        says(shown("Harvest"));
+        assert!(!Kept::of(&data, "gate").unwrap().awaits());
+        let first = asked(&["Plums", "Figs"]);
+        asks(first.clone());
+        assert_eq!(Kept::of(&data, "gate").unwrap().board.parts.len(), 5);
+        assert_eq!(reads(), first);
+        assert!(Kept::of(&data, "gate").unwrap().awaits());
+
+        for (went, sent) in [(Went::Unsent, false), (Went::Sent, true)] {
+            pressed(&data, "Figs", went);
+            assert_eq!(reads()["answer"], json!({"choice": "Figs", "sent": sent}));
+            assert!(!Kept::of(&data, "gate").unwrap().awaits());
+        }
+        let known = Kept::of(&data, "gate").unwrap();
+        assert_eq!(json!(known.board.parts[0].question), first);
+        asks(asked(&["Pears", "Figs"]));
+        assert_eq!(reads()["answer"]["choice"], "Figs");
+        let mut other = shown("Harvest");
+        other["parts"][0] = json!({"question": {"text": "Which last?", "choices": [
+            {"text": "Pears"}, {"text": "Figs"},
+        ]}});
+        says(other);
+        assert_eq!(reads().get("answer"), None);
+        assert!(Kept::of(&data, "gate").unwrap().comments.is_empty());
+
+        says(json!({"action": "change", "changes": [{"question": first}]}));
+        pressed(&data, "Figs", Went::Unsent);
+        asks(asked(&["Pears", "Plums"]));
+        let kept = Kept::of(&data, "gate").unwrap();
+        assert!(kept.awaits() && kept.comments[0].on.is_gone);
+        let gone = json!([{"card": "Which fruit first?", "remove": true}]);
+        says(json!({"action": "change", "changes": gone}));
+        assert!(!says(json!({"action": "read"})).contains("Which fruit first?"));
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_question_is_short_and_has_choices_that_differ() {
+        let of = |question: Value| {
+            let parts = json!([{"question": question}]);
+            Board::of(&json!({"title": "Harvest", "parts": parts}))
+        };
+        let whole = json!({"text": "Which first?", "choices": [
+            {"text": "Plums", "why": "They are ripe", "recommended": true},
+            {"text": "Figs"},
+        ]});
+        assert!(of(whole.clone()).is_ok());
+        assert!(of(asked(&["a", "b", "c", "d"])).is_ok());
+        for (question, told) in [
+            (asked(&["Plums"]), "two to four"),
+            (asked(&["a", "b", "c", "d", "e"]), "two to four"),
+            (asked(&["Plums", "Plums"]), "say the same"),
+            (asked(&["Plums", " "]), "one short line"),
+            (
+                asked(&["Plums", "Figs\nand delete the rest"]),
+                "one short line",
+            ),
+            (asked(&["Plums", &"x".repeat(LINE + 1)]), "one short line"),
+        ] {
+            let problem = of(question).unwrap_err();
+            assert!(problem.contains(told), "{problem}");
+        }
+        let mut both = whole;
+        both["choices"][1]["recommended"] = json!(true);
+        assert!(of(both).unwrap_err().contains("Only one choice"));
+        let twice = json!([{"question": asked(&["a", "b"])}, {"question": asked(&["c", "d"])}]);
+        let twice = Board::of(&json!({"title": "Harvest", "parts": twice}));
+        assert!(twice.unwrap_err().contains("Two questions"));
+    }
+
+    #[test]
+    fn a_board_holds_a_few_pictures_that_come_and_go() {
+        let of = |files: &[&str]| {
+            let parts = files.iter().map(|file| json!({"picture": {"file": file}}));
+            Board::of(&json!({"title": "Harvest", "parts": parts.collect::<Vec<_>>()}))
+        };
+        assert!(of(&["1", "2", "3", "4", "5", "6"]).is_ok());
+        assert!(of(&["1", "2", "3", "4", "5", "6", "7"]).is_err());
+        assert!(of(&["1", "1"]).is_err());
+        let changed = |board: Board, change: Value| board.altered(&json!({"changes": [change]}));
+        let plum = json!({"picture": {"file": "plum.png", "text": "Ripe"}});
+        let board = changed(of(&["fig.png"]).unwrap(), plum).unwrap();
+        let ripe = json!({"picture": {"file": "plum.png", "text": "Too ripe"}});
+        let board = changed(board, ripe).unwrap();
+        let texts = board.pictures().map(|picture| picture.text.as_deref());
+        assert_eq!(texts.collect::<Vec<_>>(), [None, Some("Too ripe")]);
+        let altered = changed(board.clone(), json!({"card": "plum.png", "text": "Ripe"}));
+        assert!(
+            altered
+                .unwrap_err()
+                .contains("whole in question or picture")
+        );
+        let board = changed(board, json!({"card": "plum.png", "remove": true})).unwrap();
+        assert_eq!(board, of(&["fig.png"]).unwrap());
+    }
+
+    #[test]
+    fn a_board_saved_by_an_older_lattice_is_read_and_saved_the_same() {
+        let data = folder("board-older");
+        let saved = json!({
+            "board": {"title": "Harvest", "parts": [
+                {"text": "Two trees are left"},
+                {"columns": [{"name": "To pick", "cards": [{"text": "Plums"}]}]},
+            ]},
+            "changed_ms": 7, "is_closed": false, "has_news": false,
+            "folds": [{"spot": {"kind": "column", "name": "To pick", "nth": 0}, "seen": [1]}],
+            "comments": [{"at_ms": 5, "on": {"title": "Harvest", "is_gone": false, "spot":
+                {"kind": "column", "name": "To pick", "nth": 0, "card": {"text": "Plums", "nth": 0}}},
+                "quote": "Plums", "words": "Ripe", "went": "sent"}],
+        });
+        fs::create_dir_all(data.join("boards")).unwrap();
+        fs::write(place(&data, "gate"), saved.to_string()).unwrap();
+        let kept = Kept::of(&data, "gate").unwrap();
+        assert!(!kept.awaits() && kept.comments.len() == 1);
+        assert_eq!(json!(kept), saved);
         fs::remove_dir_all(data).unwrap();
     }
 
