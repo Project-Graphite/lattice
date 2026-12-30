@@ -2,7 +2,7 @@ use super::{BoardView, copying};
 use crate::agents::steps::Ending;
 use crate::agents::text::OnCard;
 use crate::agents::transcript::{Entry, STOPPED};
-use crate::board::{Comment, Kept, Moves, OnBoard, Spot, Went};
+use crate::board::{Comment, Kept, Moves, OnBoard, Spot, Went, table};
 use crate::files::hashed;
 use crate::live::Activity;
 use crate::terminal::Terminal;
@@ -13,7 +13,7 @@ use crate::ui::remarks::{At, Remark, RemarkBox, Remarking, Remarks, finish, writ
 use crate::ui::saying::{Message, type_comment};
 use crate::ui::session::entries::Row;
 use crate::ui::session::{SessionEvent, SessionTab};
-use crate::ui::{heading, icon, now_ms, tool};
+use crate::ui::{Open, heading, icon, now_ms, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -23,21 +23,21 @@ const BOX_HEIGHT: Pixels = px(130.);
 const BRIDGED_WITHIN_MS: u64 = 20_000;
 const ONCE_READY: &str = "Sent when the agent is ready";
 
-pub(super) struct Shown {
-    pub(super) comment: Comment,
-    pub(super) state: &'static str,
-    pub(super) why: Option<&'static str>,
+pub(in crate::ui) struct Shown {
+    pub(in crate::ui) comment: Comment,
+    pub(in crate::ui) state: &'static str,
+    pub(in crate::ui) why: Option<&'static str>,
     waits: Option<u64>,
     is_going: bool,
-    can_send: bool,
+    pub(in crate::ui) can_send: bool,
 }
 
 impl Shown {
-    pub(super) fn fails(&self) -> bool {
+    pub(in crate::ui) fn fails(&self) -> bool {
         self.comment.went == Went::Unsent && self.waits.is_none() && !self.is_going
     }
 
-    pub(super) fn can_change(&self) -> bool {
+    pub(in crate::ui) fn can_change(&self) -> bool {
         self.comment.went == Went::Unsent && !self.is_going
     }
 }
@@ -118,20 +118,24 @@ impl SessionTab {
         cx.notify();
     }
 
+    fn change_comments(&self, change: impl Fn(&mut Vec<Comment>), cx: &mut Context<Self>) {
+        self.change_board(|kept| change(&mut kept.comments), cx);
+        self.change_on_table(|kept| change(&mut kept.comments), cx);
+    }
+
+    fn change_on_table(&self, change: impl FnOnce(&mut Kept), cx: &mut Context<Self>) {
+        if let Some(id) = &self.id {
+            self.hub
+                .update(cx, |hub, cx| hub.change_on_table(id, change, cx));
+        }
+    }
+
     fn take_comment(&self, remark: Entity<Remark>, sends: bool, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         cx.defer(move |cx| {
             Self::in_its_window(&this, cx, |this, window, cx| {
-                let remark = remark.read(cx);
-                let At::Board(on, at_ms) = &remark.at else {
+                let Some(comment) = remark.read(cx).comment() else {
                     return;
-                };
-                let comment = Comment {
-                    at_ms: *at_ms,
-                    on: on.clone(),
-                    quote: remark.quote().to_owned(),
-                    words: remark.words.clone(),
-                    went: Went::Unsent,
                 };
                 if sends && this.board.is_some() {
                     this.say_comment(comment, window, cx);
@@ -152,15 +156,18 @@ impl SessionTab {
     }
 
     pub(super) fn keep_comments(&self, written: &[Comment], cx: &mut Context<Self>) {
-        self.change_board(
-            |kept| {
-                for written in written {
-                    kept.comments.retain(|known| known.at_ms != written.at_ms);
-                    kept.comments.push(written.clone());
-                }
-            },
-            cx,
-        );
+        let keep = |comments: &mut Vec<Comment>, is_at_table: bool| {
+            let mut written = written.iter();
+            for written in written
+                .by_ref()
+                .filter(|one| one.on.is_at_table == is_at_table)
+            {
+                comments.retain(|known| known.at_ms != written.at_ms);
+                comments.push(written.clone());
+            }
+        };
+        self.change_board(|kept| keep(&mut kept.comments, false), cx);
+        self.change_on_table(|kept| keep(&mut kept.comments, true), cx);
     }
 
     pub(in crate::ui::session) fn say_comments(
@@ -177,7 +184,7 @@ impl SessionTab {
         let is_closed = !self.is_running(cx) && !self.is_asleep(cx);
         if is_closed && self.needs_proof(cx) {
             return self.once_proven(window, cx, move |this, window, cx| {
-                let left = this.comments(cx).iter().filter(|known| {
+                let left = this.all_comments(cx).filter(|known| {
                     let mut said = comments.iter();
                     known.went == Went::Unsent && said.any(|said| said.at_ms == known.at_ms)
                 });
@@ -247,9 +254,9 @@ impl SessionTab {
         if !message.has_comments() {
             return;
         }
-        self.change_board(
-            |kept| {
-                for comment in &mut kept.comments {
+        self.change_comments(
+            |comments| {
+                for comment in comments {
                     if message.is_about(comment.at_ms) {
                         comment.went = Went::Sent;
                     }
@@ -268,17 +275,23 @@ impl SessionTab {
         let Some(about) = message.about else {
             return Some(message);
         };
-        if self.board.is_some() {
-            self.change_board(
-                |kept| {
-                    let mut known = kept.comments.iter_mut();
-                    match known.find(|known| known.at_ms == about.at_ms) {
-                        Some(known) => known.went = Went::Unsent,
-                        None => kept.comments.push(about),
-                    }
-                },
-                cx,
-            );
+        let is_on_table = about.on.is_at_table && {
+            let id = self.id.as_ref();
+            id.is_some_and(|id| self.hub.read(cx).on_table.contains_key(id))
+        };
+        let back = |kept: &mut Kept| {
+            let mut known = kept.comments.iter_mut();
+            match known.find(|known| known.at_ms == about.at_ms) {
+                Some(known) => known.went = Went::Unsent,
+                None => kept.comments.push(about.clone()),
+            }
+        };
+        if is_on_table {
+            self.change_on_table(back, cx);
+            return None;
+        }
+        if self.board.is_some() && !about.on.is_at_table {
+            self.change_board(back, cx);
             return None;
         }
         let mut remark = Remark::new(At::Board(about.on, about.at_ms), &about.quote);
@@ -308,18 +321,15 @@ impl SessionTab {
         }
     }
 
-    pub(super) fn remove_comment(&self, at_ms: u64, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn remove_comment(&self, at_ms: u64, cx: &mut Context<Self>) {
         if let Some(id) = &self.id {
             self.hub
                 .update(cx, |hub, cx| hub.unsay_comment(id, at_ms, cx));
         }
-        self.change_board(
-            |kept| kept.comments.retain(|known| known.at_ms != at_ms),
-            cx,
-        );
+        self.change_comments(|comments| comments.retain(|known| known.at_ms != at_ms), cx);
     }
 
-    fn can_comment(&self, cx: &App) -> bool {
+    pub(in crate::ui) fn can_comment(&self, cx: &App) -> bool {
         self.id.is_some() && self.agent.is_some() && (self.is_running(cx) || self.can_continue(cx))
     }
 
@@ -328,8 +338,15 @@ impl SessionTab {
         board.map_or(&[], |board| &board.read(cx).kept.comments)
     }
 
+    fn all_comments<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a Comment> + use<'a> {
+        let hub = self.hub.read(cx);
+        let work = self.id.as_ref().and_then(|id| hub.on_table.get(id));
+        let work = work.map_or(&[][..], |work| &work.comments);
+        self.comments(cx).iter().chain(work)
+    }
+
     pub(in crate::ui::session) fn awaits_an_answer(&self, cx: &App) -> bool {
-        let mut comments = self.comments(cx).iter();
+        let mut comments = self.all_comments(cx);
         comments.any(|comment| comment.went == Went::Sent)
     }
 
@@ -342,29 +359,26 @@ impl SessionTab {
             }),
             Went::Answered => true,
         };
-        let old = self.comments(cx).iter();
+        let old = self.all_comments(cx);
         let old = old.filter(|comment| comment.on.answer.is_none() && is_old(comment));
         let old = old.map(|comment| comment.at_ms).collect::<Vec<_>>();
         if !old.is_empty() {
-            self.change_board(
-                |kept| {
-                    kept.comments
-                        .retain(|comment| !old.contains(&comment.at_ms));
-                },
+            self.change_comments(
+                |comments| comments.retain(|comment| !old.contains(&comment.at_ms)),
                 cx,
             );
         }
     }
 
     pub(in crate::ui::session) fn find_answers(&self, cx: &mut Context<Self>) {
-        let sent = self.comments(cx).iter();
+        let sent = self.all_comments(cx);
         let sent = sent.filter(|comment| comment.went == Went::Sent);
         let answered = sent.filter(|comment| self.is_answered(comment));
         let answered = answered.map(|comment| comment.at_ms).collect::<Vec<_>>();
         if !answered.is_empty() {
-            self.change_board(
-                |kept| {
-                    for comment in &mut kept.comments {
+            self.change_comments(
+                |comments| {
+                    for comment in comments {
                         if answered.contains(&comment.at_ms) {
                             comment.went = Went::Answered;
                         }
@@ -390,6 +404,9 @@ impl SessionTab {
     }
 
     fn entry_of(&self, comment: &Comment) -> Option<usize> {
+        if comment.went == Went::Unsent {
+            return None;
+        }
         let entries = self.conversation.entries.iter().enumerate();
         let mut entries = entries.rev();
         let found = entries.find(|(at, entry)| match self.conversation.place(*at) {
@@ -409,13 +426,26 @@ impl SessionTab {
         let Some(Entry::User(text)) = unsaved else {
             return known.to_vec();
         };
-        let comments = self.comments(cx).iter();
-        let comments = comments.filter(|comment| says(text, &comment.words));
+        let comments = self.all_comments(cx);
+        let comments =
+            comments.filter(|comment| comment.went != Went::Unsent && says(text, &comment.words));
         let cards = comments.map(|comment| OnCard {
             name: comment.on.spot.name_in_a_tag(),
             at_ms: comment.at_ms,
         });
         cards.collect()
+    }
+
+    pub(in crate::ui) fn comments_on_table(&self, cx: &App) -> Vec<Shown> {
+        let hub = self.hub.read(cx);
+        let work = self.id.as_ref().and_then(|id| hub.on_table.get(id));
+        work.map_or_else(Vec::new, |work| self.commented(&work.comments, cx).shown)
+    }
+
+    pub(in crate::ui) fn say_from_table(tab: &Entity<Self>, comment: Comment, cx: &mut App) {
+        Self::in_its_window(&tab.downgrade(), cx, |this, window, cx| {
+            this.say_comment(comment, window, cx);
+        });
     }
 
     fn go_to_comment(&mut self, comment: &Comment, window: &mut Window, cx: &mut Context<Self>) {
@@ -432,12 +462,32 @@ impl SessionTab {
         cx.notify();
     }
 
+    pub(in crate::ui::session) fn place_on_table(&self, card: &OnCard, cx: &App) -> Option<String> {
+        let hub = self.hub.read(cx);
+        let work = hub.on_table.get(self.id.as_ref()?)?;
+        let mut comments = work.comments.iter();
+        let is_known = comments.any(|known| known.at_ms == card.at_ms && !known.on.is_gone);
+        let board = self.board.as_ref().map(|board| board.read(cx));
+        let is_named = || {
+            let sections = work.board.sections();
+            let mut spots = sections.iter().flat_map(|section| section.spots());
+            board.and_then(|board| board.place_of(card)).is_none()
+                && spots.any(|spot| spot.name_in_a_tag() == card.name)
+        };
+        (is_known || is_named()).then(|| format!("Round table, {}", card.name))
+    }
+
     pub(in crate::ui::session) fn show_card(
         tab: &WeakEntity<Self>,
         card: &OnCard,
         window: &mut Window,
         cx: &mut App,
     ) {
+        let is_at_table = tab.read_with(cx, |tab, cx| tab.place_on_table(card, cx).is_some());
+        if is_at_table.unwrap_or_default() {
+            tab.update(cx, |tab, cx| tab.hub.open(Open::Table, cx)).ok();
+            return;
+        }
         let board = tab.update(cx, |tab, cx| {
             tab.show_now(cx);
             tab.board.clone()
@@ -454,17 +504,7 @@ impl SessionTab {
         let moves = old
             .zip(board)
             .map(|(old, board)| Moves::between(&old.board, board));
-        for remark in self.remarks.known(cx) {
-            remark.update(cx, |remark, cx| {
-                if let At::Board(on, _) = &mut remark.at {
-                    let before = on.clone();
-                    on.follow(moves.as_ref(), board);
-                    if *on != before {
-                        cx.notify();
-                    }
-                }
-            });
-        }
+        self.remarks.follow(moves.as_ref(), board, cx);
         let known = kept.as_ref().or(old);
         let mut known = known.map(|kept| kept.comments.clone()).unwrap_or_default();
         if board.is_none() {
@@ -477,16 +517,33 @@ impl SessionTab {
         }
         if board.is_none() {
             self.finish_comment(cx);
-            known.retain(|comment| {
-                comment.went == Went::Unsent && !self.is_on_its_way(comment.at_ms, cx)
+            self.comments_back(known, cx);
+        }
+    }
+
+    pub(in crate::ui) fn comments_back(&self, mut comments: Vec<Comment>, cx: &mut Context<Self>) {
+        comments.retain(|comment| {
+            comment.went == Went::Unsent && !self.is_on_its_way(comment.at_ms, cx)
+        });
+        let left = comments
+            .into_iter()
+            .map(Message::comment)
+            .collect::<Vec<_>>();
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            Self::in_its_window(&this, cx, |this, window, cx| {
+                this.put_in_box(left, window, cx);
             });
-            let left = known.into_iter().map(Message::comment).collect::<Vec<_>>();
-            let this = cx.weak_entity();
-            cx.defer(move |cx| {
-                Self::in_its_window(&this, cx, |this, window, cx| {
-                    this.put_in_box(left, window, cx);
-                });
-            });
+        });
+    }
+
+    pub(super) fn clear_table(&self, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        let work = self.id.as_ref().and_then(|id| hub.on_table.get(id));
+        let work = work.filter(|work| table::cards(work).next().is_none());
+        if let Some(left) = work.map(|work| work.comments.clone()) {
+            self.change_on_table(|kept| kept.comments.clear(), cx);
+            self.comments_back(left, cx);
         }
     }
 
@@ -596,6 +653,7 @@ impl BoardView {
             }
         };
         let on = OnBoard {
+            is_at_table: false,
             title: board.title.clone(),
             spot: spot.clone(),
             is_gone: false,
@@ -1100,6 +1158,7 @@ mod tests {
                             spot: kept.board.sections()[1].spot.clone(),
                             is_gone: false,
                             answer: None,
+                            is_at_table: false,
                         },
                         quote: String::new(),
                         words: words.to_owned(),
@@ -1166,6 +1225,7 @@ mod tests {
             spot: kept.board.sections()[1].spots()[0].clone(),
             is_gone: false,
             answer: None,
+            is_at_table: false,
         };
         assert_eq!(on.spot.label(), "Plums");
         kept.comments.push(Comment {
@@ -1216,6 +1276,43 @@ mod tests {
             });
         }
         drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_comment_that_was_not_sent_is_no_message_of_yours(cx: &mut TestAppContext) {
+        let mut told = Told::new("comments-unsent", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        asks(&wire, &mut told, shown("waiting"));
+        wire.tab.update(told.cx, |tab, cx| {
+            let sections = tab.board.as_ref().unwrap().read(cx).kept.board.sections();
+            let mut comment = Comment {
+                at_ms: 7,
+                on: OnBoard {
+                    title: "Harvest".to_owned(),
+                    spot: sections[1].spots()[0].clone(),
+                    is_gone: false,
+                    answer: None,
+                    is_at_table: false,
+                },
+                quote: String::new(),
+                words: "yes".to_owned(),
+                went: Went::Unsent,
+            };
+            tab.show_sent("yes".to_owned());
+            let mut entries = tab.conversation.entries.iter();
+            let is_it = |entry: &Entry| matches!(entry, Entry::User(text) if text == "yes");
+            let at = entries.position(is_it).unwrap();
+            tab.keep_comments(std::slice::from_ref(&comment), cx);
+            assert_eq!(tab.cards_of(at, cx), []);
+            assert_eq!(tab.entry_of(&comment), None);
+            comment.went = Went::Sent;
+            tab.keep_comments(std::slice::from_ref(&comment), cx);
+            assert_eq!(tab.cards_of(at, cx).len(), 1);
+            assert_eq!(tab.entry_of(&comment), Some(at));
+        });
+        drop(wire);
         told.end();
     }
 }

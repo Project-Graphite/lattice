@@ -55,7 +55,7 @@ mod around;
 mod aside;
 mod at_rest;
 mod back;
-mod board;
+pub(super) mod board;
 mod call;
 mod cards;
 mod code;
@@ -70,7 +70,7 @@ mod gallery;
 mod glance;
 mod heading;
 mod kept;
-mod link;
+pub(super) mod link;
 mod names;
 mod offering;
 mod place;
@@ -202,6 +202,7 @@ pub struct SessionTab {
     board: Option<Entity<BoardView>>,
     earlier: Vec<Kept>,
     past: Option<Entity<BoardView>>,
+    follows_on_table: Option<Task<()>>,
     pulls_edge: bool,
     is_squat: Rc<Cell<bool>>,
     _reading: Option<Task<()>>,
@@ -258,6 +259,7 @@ impl SessionTab {
             board: None,
             earlier: Vec::new(),
             past: None,
+            follows_on_table: None,
             pulls_edge: false,
             is_squat: Rc::default(),
             _observation: App::observe(cx, &hub, move |_, cx| {
@@ -850,7 +852,7 @@ impl SessionTab {
             .update(cx, |hub, cx| hub.follow_link(link, folder, cx));
     }
 
-    fn open_place(&self, opens: Opens, cx: &mut Context<Self>) {
+    pub(super) fn open_place(&self, opens: Opens, cx: &mut Context<Self>) {
         let (folder, id) = (self.cwd.as_deref(), self.id.as_deref());
         self.hub.update(cx, |hub, cx| {
             hub.open_place(opens, folder, id.unwrap_or_default(), cx);

@@ -2,7 +2,7 @@ use super::composer::quoted;
 use super::parts::{quiet, small_button};
 use super::saying::Piece;
 use super::{icon, tool};
-use crate::board::OnBoard;
+use crate::board::{Board, Comment, Moves, OnBoard, Went};
 use crate::theme::{corner, ink};
 use crate::{files, wsl};
 use gpui_kit::assets::IconName;
@@ -102,6 +102,19 @@ impl Remark {
             text: self.told(folder),
             is_own: true,
         }
+    }
+
+    pub fn comment(&self) -> Option<Comment> {
+        let At::Board(on, at_ms) = &self.at else {
+            return None;
+        };
+        Some(Comment {
+            at_ms: *at_ms,
+            on: on.clone(),
+            quote: self.quote.clone(),
+            words: self.words.clone(),
+            went: Went::Unsent,
+        })
     }
 
     pub fn drop_it(&mut self, cx: &mut Context<Self>) {
@@ -277,6 +290,20 @@ impl Remarks {
         let open = self.writing().map(|made| made.read(cx).remark.clone());
         known.extend(open.filter(|open| !known.contains(open)));
         known
+    }
+
+    pub fn follow(&self, moves: Option<&Moves>, board: Option<&Board>, cx: &mut App) {
+        for remark in self.known(cx) {
+            remark.update(cx, |remark, cx| {
+                if let At::Board(on, _) = &mut remark.at {
+                    let before = on.clone();
+                    on.follow(moves, board);
+                    if *on != before {
+                        cx.notify();
+                    }
+                }
+            });
+        }
     }
 
     pub fn is_written_at<'a>(&self, cx: &'a App) -> Option<&'a At> {

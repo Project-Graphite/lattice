@@ -1099,6 +1099,7 @@ pub struct State {
     pub finds_in_steps: bool,
     pub board_width: Option<f32>,
     pub board_height: Option<f32>,
+    pub hides_table_board: bool,
     pub prompt_picks: BTreeMap<String, Picks>,
     pub drafts: BTreeMap<String, String>,
     pub draft_pictures: BTreeMap<String, Vec<PathBuf>>,

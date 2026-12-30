@@ -8,6 +8,7 @@ use crate::agents::steps::Ending;
 use crate::agents::terminal_state::{self, Told};
 use crate::agents::{Agent, accounts, codex, launch, options};
 use crate::alerts::{self, FINISHED, risky_script};
+use crate::board;
 use crate::direct::antigravity::Antigravity;
 use crate::direct::codex::Codex;
 use crate::direct::now::Now;
@@ -1697,14 +1698,23 @@ impl SessionTab {
             }
             _ => {
                 let servers = offer.iter().map(Offer::for_acp).collect();
+                let about = offer.map(|_| {
+                    let data = &self.hub.read(cx).paths.data;
+                    board::introduced(data, &id)
+                });
+                let about = about.unwrap_or_default();
                 let connected = match self.take_ahead(cx) {
                     Some(connection) => {
-                        connection.tell(Command::Join { servers, known });
+                        connection.tell(Command::Join {
+                            servers,
+                            about,
+                            known,
+                        });
                         Ok(connection)
                     }
                     None => {
                         let antigravity = Antigravity::new(id, wsl::shown(&place), known);
-                        rpc::connect(launch, antigravity.with(servers))
+                        rpc::connect(launch, antigravity.with(servers, about))
                     }
                 };
                 (Agent::Antigravity, connected)
@@ -2169,7 +2179,7 @@ impl SessionTab {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in crate::ui) mod tests {
     use super::*;
     use crate::agents::steps::Step;
     use crate::direct::{Answer, Awaited, Wait};

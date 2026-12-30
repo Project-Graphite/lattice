@@ -106,7 +106,7 @@ const $ = {
   prompt: {
     submit: async (said) => {
       submits.push(said)
-      if (said.text === 'Too late') throw new Error('It is closing')
+      if (said.text.endsWith('Too late')) throw new Error('It is closing')
       return enters(said.text, { text: said.text }, { origin: { kind: 'plugin' }, turnId: said.wait === false ? 't' : undefined })
     },
   },
@@ -241,9 +241,9 @@ assert.deepEqual(context, [file])
 assert.equal(await check(push), 'allow')
 await ends()
 for (const [said, submitted, about, k] of [
-  [{ id: 'said-1', text: 'ripe', about: 'On Plums' }, {}, ['On Plums'], 'took'],
+  [{ id: 'said-1', text: 'ripe', about: 'On Plums' }, { text: 'On Plums\n\nripe' }, undefined, 'took'],
   [{ id: 'said-2', text: 'On Pears: sweet', about: null }, { wait: false }, undefined, 'took'],
-  [{ id: 'said-3', text: 'Too late', about: 'On Plums' }, {}, undefined, 'returned'],
+  [{ id: 'said-3', text: 'Too late', about: 'On Plums' }, { text: 'On Plums\n\nToo late' }, undefined, 'returned'],
 ]) {
   context = undefined
   order({ comments: [said] })

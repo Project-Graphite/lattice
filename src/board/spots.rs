@@ -49,6 +49,8 @@ pub struct OnBoard {
     pub is_gone: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_at_table: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -90,12 +92,12 @@ pub fn mark(of: &impl Serialize) -> u64 {
     files::hashed(json!(of).to_string())
 }
 
-fn short(text: &str) -> String {
+pub(super) fn short(text: &str, most: usize) -> String {
     let line = first_line(text).unwrap_or_default();
-    if line.chars().count() <= LABEL {
+    if line.chars().count() <= most {
         return line;
     }
-    line.chars().take(LABEL - 1).chain(['…']).collect()
+    line.chars().take(most - 1).chain(['…']).collect()
 }
 
 impl Kind {
@@ -140,8 +142,8 @@ impl Spot {
 
     pub fn label(&self) -> String {
         match &self.card {
-            Some(card) => short(&card.text),
-            None => short(&self.title()),
+            Some(card) => short(&card.text, LABEL),
+            None => short(&self.title(), LABEL),
         }
     }
 
@@ -177,6 +179,19 @@ impl Spot {
 
 impl OnBoard {
     pub fn told(&self) -> String {
+        if self.is_at_table {
+            let card = self.spot.card.as_ref().map(|card| card.text.as_str());
+            let words = card.unwrap_or_default().split_whitespace();
+            let gone = if self.is_gone {
+                ", which is no longer"
+            } else {
+                ""
+            };
+            return format!(
+                "On your work \"{}\"{gone} on the round table's board:",
+                words.collect::<Vec<_>>().join(" ")
+            );
+        }
         let gone = if self.is_gone {
             ", which is no longer on"
         } else {
@@ -745,6 +760,7 @@ mod tests {
             spot: spot(Kind::Column, "To pick", Some("Plums")),
             is_gone: false,
             answer: None,
+            is_at_table: false,
         };
         assert_eq!(
             on.told(),
@@ -774,6 +790,7 @@ mod tests {
             spot: question.clone(),
             is_gone: false,
             answer: None,
+            is_at_table: false,
         };
         let told = "the question \"Which first?\" of your board \"Harvest\":";
         assert_eq!(on.told(), format!("On {told}"));

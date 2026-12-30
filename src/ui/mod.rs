@@ -108,6 +108,7 @@ use crate::agents::{Agent, FOLDERS_KEPT, Index, Indexer, Left, SessionRecord, la
 use crate::alerts::{Entry, Log};
 use crate::autostart::{self, Start};
 use crate::beacon::{self, Host};
+use crate::board;
 use crate::custom::Custom;
 use crate::direct::{Status, Until};
 use crate::discord::Discord;
@@ -378,6 +379,7 @@ pub struct Hub {
     pub kept: HashSet<String>,
     pub terminals: HashMap<String, WeakEntity<Terminal>>,
     pub tabs: HashMap<String, WeakEntity<session::SessionTab>>,
+    pub on_table: HashMap<String, board::Kept>,
     unnamed: HashMap<String, WeakEntity<session::SessionTab>>,
     pub talks: HashMap<String, WeakEntity<session::SessionTab>>,
     pub call: Option<WeakEntity<session::SessionTab>>,
@@ -473,6 +475,7 @@ impl Hub {
         let (hub, texts) = (cx.weak_entity(), state.mod_texts.clone());
         let (own, beacon) = (paths.home.clone(), paths.beacon.clone());
         let programs = launch::programs(&own);
+        let on_table = board::table::all(&paths.data);
         let mut this = Self {
             log: Log::load(&paths.data),
             runs: HashMap::new(),
@@ -553,6 +556,7 @@ impl Hub {
             terminals: HashMap::new(),
             unnamed: HashMap::new(),
             tabs: HashMap::new(),
+            on_table,
             talks: HashMap::new(),
             asleep: HashMap::new(),
             call: None,

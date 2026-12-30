@@ -276,6 +276,7 @@ mod tests {
                 spot: sections[at].spot.clone(),
                 is_gone: false,
                 answer: Some("Yes".to_owned()),
+                is_at_table: false,
             },
             quote: String::new(),
             words: "Yes".to_owned(),

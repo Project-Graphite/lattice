@@ -15,14 +15,14 @@ fn name(opens: &Opens) -> &str {
     file.rsplit(['/', '\\']).next().unwrap_or(file)
 }
 
-pub(super) fn glyph(opens: &Opens) -> IconName {
+pub(in crate::ui) fn glyph(opens: &Opens) -> IconName {
     match opens.changes {
         true => IconName::FilePen,
         false => IconName::File,
     }
 }
 
-pub(super) fn label(opens: &Opens) -> String {
+pub(in crate::ui) fn label(opens: &Opens) -> String {
     let name = name(opens);
     match opens.line {
         _ if opens.changes => format!("Show changes in {name}"),
@@ -31,7 +31,7 @@ pub(super) fn label(opens: &Opens) -> String {
     }
 }
 
-fn told(opens: &Opens) -> String {
+pub(in crate::ui) fn told(opens: &Opens) -> String {
     let name = name(opens);
     match opens.line {
         _ if opens.changes => format!("Changes in {name}"),

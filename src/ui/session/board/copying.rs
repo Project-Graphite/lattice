@@ -14,7 +14,7 @@ fn see(opens: Option<&Opens>) -> Option<String> {
     Some(format!(", see {}", opens?.place()))
 }
 
-pub(super) fn card(card: &Card) -> String {
+pub(in crate::ui) fn card(card: &Card) -> String {
     let when = card.when.as_ref().map(|when| format!("{when}: "));
     let state = card.state.map(|known| format!(" ({})", state(known)));
     let line = [
@@ -164,6 +164,7 @@ mod tests {
                 spot: harvest.sections()[0].spot.clone(),
                 is_gone: false,
                 answer: Some("Figs".to_owned()),
+                is_at_table: false,
             },
             quote: String::new(),
             words: "Figs".to_owned(),

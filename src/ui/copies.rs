@@ -4,6 +4,7 @@ use super::session::image_of;
 use super::{Hub, Open, now_ms};
 use crate::agents::back::{Copied, Cut, Point};
 use crate::agents::{Agent, Origin, SessionRecord, launch};
+use crate::board;
 use crate::direct::{aside, copy};
 use crate::wsl;
 use gpui_kit::assets::IconName;
@@ -88,6 +89,10 @@ impl Hub {
             let id = copy::made(begun?).await?;
             this.update(cx, |this, cx| {
                 this.claimed.insert(id.clone());
+                let board = board::copy(&this.paths.data, &copied.from, &id, copied.until_ms);
+                if let Err(problem) = board {
+                    this.fail(format!("Couldn't copy board: {problem}"), cx);
+                }
                 this.know_copy(id.clone(), copied);
                 this.save_state(cx);
                 if is_inside_wsl {

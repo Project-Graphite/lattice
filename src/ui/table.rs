@@ -1,20 +1,23 @@
 pub mod drawn;
 mod furniture;
 mod places;
+mod shared;
 mod work;
 
 use super::cast::{At, Pen, Persona, Tones, model_name};
 use super::desk::Desk;
 use super::motion::arriving;
-use super::parts::{HubExt, Pressed, after, one_line, small_button, tip};
+use super::parts::{HubExt, Pressed, after, follow_size, one_line, small_button, tip};
 use super::play::{FIGURE, Figure, Opens, Picked, Play, Spot, Stage};
 use super::preferences::SettingsExt;
+use super::remarks::{Remarks, finish};
 use super::toss::{Ledge, grabbed};
-use super::{Hub, Open, agent_icon, ago, heading, icon, now_ms, row, tokens};
+use super::{Hub, Open, agent_icon, ago, heading, icon, now_ms, row, tokens, tool};
 use crate::agents::Agent;
+use crate::board::Board;
 use crate::files;
 use crate::live::Activity;
-use crate::mods::{Failure, Gathering};
+use crate::mods::Failure;
 use crate::seats::{self, Helper, Mood, Party, Scene, Seat};
 use crate::settings::{Shared, TablePlace};
 use crate::theme::{DISPLAY_FONT, corner, ink, mono};
@@ -23,11 +26,11 @@ use drawn::{Above, BUBBLE, Paint, Painting, SURFACE, Stirs, asleep_on_the_table,
 use furniture::{CLOTH, FLOOR, FRONT, PLATE, Table, armchair};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Selectable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use places::Room;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -266,6 +269,9 @@ pub struct TableTab {
     told: BTreeSet<usize>,
     looking: Option<Task<()>>,
     ticking: Option<Task<()>>,
+    remarks: Remarks,
+    writes_to: Option<(String, Board)>,
+    has_room_beside: Rc<Cell<bool>>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -277,7 +283,10 @@ impl TableTab {
         play.update(cx, |play, _| play.above = Some(above.entity_id()));
         Self {
             _subscriptions: [
-                cx.observe(&hub, |_, _, cx| cx.notify()),
+                cx.observe(&hub, |this, _, cx| {
+                    this.follow_writing(cx);
+                    cx.notify();
+                }),
                 cx.subscribe(&play, |this, _, Picked(toy), cx| {
                     this.hub.change_settings(|now| now.table_toy = *toy, cx);
                 }),
@@ -306,6 +315,9 @@ impl TableTab {
             told: BTreeSet::new(),
             looking: None,
             ticking: None,
+            remarks: Remarks::default(),
+            writes_to: None,
+            has_room_beside: Rc::default(),
         }
     }
 
@@ -315,6 +327,8 @@ impl TableTab {
             self.begin_again(cx);
             if shown {
                 self.hub.update(cx, |hub, cx| hub.look_at_tables(cx));
+            } else {
+                finish(self, cx);
             }
             self.look(cx);
             self.pace(window, cx);
@@ -399,22 +413,9 @@ impl TableTab {
 
     fn scene(&self, cx: &App) -> Scene {
         let hub = self.hub.read(cx);
-        let sight = self.desk.read(cx).sight(hub).of(Shared::Table);
-        let live = hub.live.sessions.iter();
-        seats::scene(
-            &live
-                .filter(|session| sight.has(&session.id, session.cwd.as_deref()))
-                .cloned()
-                .collect::<Vec<_>>(),
-            &hub.index.sessions,
-            |record| {
-                record.archived
-                    || hub.state.archived.contains(&record.id)
-                    || !sight.has(&record.id, record.cwd.as_deref())
-            },
+        hub.scene_at(
+            self.desk.read(cx).sight(hub).of(Shared::Table),
             &self.helpers,
-            &hub.gatherings(sight).cloned().collect::<Vec<Gathering>>(),
-            now_ms(),
         )
     }
 
@@ -1223,13 +1224,6 @@ impl TableTab {
 }
 
 impl Scene {
-    fn awake(&self) -> impl Iterator<Item = &Seat> {
-        self.parties
-            .iter()
-            .flat_map(|party| party.head.iter().chain(&party.guests))
-            .chain(&self.lounge)
-    }
-
     fn leaves(&self, width: f32, high: f32) -> f32 {
         let corners = [&self.lounge, &self.bar].map(|seats| {
             let rows = seats.len().div_ceil(per_row(width)) as f32;
@@ -1292,8 +1286,17 @@ impl Render for TableTab {
         } else {
             (f32::from(window.viewport_size().width) - 410.).clamp(320., 1_060.)
         };
+        let rows = self.rows(&scene, cx);
+        let has_board = !rows.is_empty();
+        let shows_board = has_board && !self.hub.read(cx).state.hides_table_board;
+        let is_beside = self.has_room_beside.get();
+        let taken = if shows_board && !is_beside {
+            Self::takes(&rows, width)
+        } else {
+            0.
+        };
         let most = if self.hub.read(cx).is_tall(window) {
-            scene.leaves(width, high)
+            scene.leaves(width, high - taken)
         } else {
             0.
         };
@@ -1342,6 +1345,11 @@ impl Render for TableTab {
         if scene.parties.is_empty() && scene.lounge.is_empty() {
             content = content.child(self.vacant((width, most), cx));
         }
+        let board = shows_board.then(|| self.board(&rows, is_beside, cx));
+        let (beside, mut below) = match is_beside {
+            true => (board, None),
+            false => (None, board),
+        };
         for (kind, title, seats) in [
             ("lounge", "In the lounge", &scene.lounge),
             ("bar", "At the bar", &scene.bar),
@@ -1350,6 +1358,7 @@ impl Render for TableTab {
                 let corner = self.corner(kind, seats, width, window, cx);
                 content = content.child(section(title.to_owned(), corner, cx));
             }
+            content = content.children(below.take());
         }
         if !scene.over.is_empty() {
             content = content.child(self.earlier(&scene.over, cx));
@@ -1358,9 +1367,20 @@ impl Render for TableTab {
         let places = self
             .hub
             .choice(&TablePlace::CHOICES, |now| &mut now.table_place, cx);
-        div()
+        let turns = has_board.then(|| {
+            let words = match shows_board {
+                true => "Close the board",
+                false => "Show the board",
+            };
+            tool("turn-table-board", IconName::SquareKanban, words)
+                .selected(shows_board)
+                .on_click(cx.listener(|this, _, _, cx| this.turn_board(cx)))
+        });
+        let page = div()
             .id("round-table")
-            .size_full()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.looks_at(Some(event.position), window, cx);
             }))
@@ -1397,10 +1417,21 @@ impl Render for TableTab {
                                             .child(scene.summary()),
                                     ),
                             )
-                            .child(places),
+                            .child(h_flex().gap_2().children(turns).child(places)),
                     )
                     .child(content),
-            )
+            );
+        let whole = h_flex()
+            .size_full()
+            .items_stretch()
+            .child(page)
+            .children(beside);
+        follow_size(
+            whole,
+            |size| size.width >= px(shared::BESIDE),
+            &self.has_room_beside,
+            cx,
+        )
     }
 }
 

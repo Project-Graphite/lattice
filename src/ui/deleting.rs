@@ -107,6 +107,7 @@ impl Hub {
         self.live.hidden.retain(|known| known.id != id);
         self.jobs.retain(|job| job.session_id != id);
         self.first_words.remove(id);
+        self.on_table.remove(id);
         if let Err(problem) = board::forget(&self.paths.data, id) {
             self.fail(format!("Couldn't delete its board: {problem}"), cx);
         }
