@@ -147,7 +147,8 @@ impl Message {
 
     fn joined(messages: &VecDeque<Self>) -> Option<Self> {
         let front = messages.front()?;
-        let mut earlier = messages.iter().cloned().collect::<Vec<_>>();
+        let earlier = messages.iter().cloned().flat_map(Self::apart);
+        let mut earlier = earlier.collect::<Vec<_>>();
         let pictures = earlier
             .iter_mut()
             .flat_map(|message| std::mem::take(&mut message.pictures))
@@ -1278,6 +1279,32 @@ pub(super) mod tests {
         let texts = apart.iter().map(|message| message.text.as_str());
         assert_eq!(texts.collect::<Vec<_>>(), ["Mend it", "Oil it", "Paint it"]);
         assert_eq!(apart[1].pieces, messages[1].pieces);
+    }
+
+    #[test]
+    fn messages_joined_in_any_order_keep_every_word_and_picture() {
+        let one = |at: usize| {
+            let picture = PathBuf::from(format!("{at}.png"));
+            Message::new(format!("plum {at}"), vec![picture])
+        };
+        for count in 1..=6 {
+            for cuts in 0..1_u32 << (count - 1) {
+                let mut groups = vec![VecDeque::new()];
+                for at in 0..count {
+                    if at > 0 && cuts & (1 << (at - 1)) != 0 {
+                        groups.push(VecDeque::new());
+                    }
+                    groups.last_mut().unwrap().push_back(one(at));
+                }
+                let groups = groups.iter().map(|group| Message::joined(group).unwrap());
+                let once = Message::joined(&groups.collect()).unwrap();
+                let twice = Message::joined(&[once].into()).unwrap();
+                let words = (0..count).map(|at| format!("plum {at}"));
+                let words = words.collect::<Vec<_>>().join("\n\n");
+                assert_eq!(twice.shown(), words, "{count} {cuts:b}");
+                assert_eq!(twice.pictures.len(), count);
+            }
+        }
     }
 
     #[test]

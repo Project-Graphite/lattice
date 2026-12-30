@@ -1,7 +1,7 @@
 use crate::{files, settings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -442,7 +442,8 @@ impl Board {
             .collect()
     }
 
-    fn keep_tasks_of(&mut self, old: &Self) {
+    fn keep_tasks_of(&mut self, old: &Self) -> BTreeSet<String> {
+        let mut over = BTreeSet::new();
         for card in self.cards_mut().filter(|card| card.state.is_none()) {
             let task = card
                 .follows
@@ -451,7 +452,15 @@ impl Board {
             let mut known = old.cards().filter(|_| task.is_some());
             let same = known.find(|known| known.follows.as_ref() == task);
             card.state = same.and_then(|same| same.state);
+            if card.is_over() {
+                over.extend(
+                    card.follows
+                        .as_ref()
+                        .and_then(|follows| follows.task.clone()),
+                );
+            }
         }
+        over
     }
 
     pub fn follow(&mut self, stands: impl Fn(Follows) -> Option<Standing>) -> bool {
@@ -544,6 +553,8 @@ pub struct Kept {
     pub opened: Vec<Spot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<Comment>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub drawn_again: BTreeSet<String>,
 }
 
 fn place(data: &Path, session: &str) -> PathBuf {
@@ -553,6 +564,32 @@ fn place(data: &Path, session: &str) -> PathBuf {
 impl Kept {
     pub fn of(data: &Path, session: &str) -> Option<Self> {
         files::json(&place(data, session))
+    }
+
+    pub fn open_tasks(&self) -> HashSet<String> {
+        let mut open = self.board.open_tasks();
+        open.extend(self.drawn_again.iter().cloned());
+        open
+    }
+
+    pub fn follow(&mut self, stands: impl Fn(Follows) -> Option<Standing>) -> bool {
+        let mut has_changed = false;
+        let runs = |state| matches!(state, Some(Standing::Doing | Standing::Waiting));
+        let over = self.board.cards_mut().filter(|card| card.is_over());
+        for card in over {
+            let Some(follows) = &card.follows else {
+                continue;
+            };
+            let task = follows.task.as_ref();
+            let state = stands(follows.clone());
+            if runs(state) && task.is_some_and(|task| self.drawn_again.contains(task)) {
+                card.state = state;
+                has_changed = true;
+            }
+        }
+        let open = self.board.open_tasks();
+        self.drawn_again.retain(|task| !open.contains(task));
+        self.board.follow(stands) || has_changed
     }
 
     pub fn keep(&self, data: &Path, session: &str) -> io::Result<()> {
@@ -622,11 +659,15 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
     Ok(match said["action"].as_str() {
         Some("change") if kept.is_none() => none(),
         Some(what @ ("show" | "change")) => {
+            let mut drawn_again = kept
+                .as_ref()
+                .map(|kept| kept.drawn_again.clone())
+                .unwrap_or_default();
             let board = match &kept {
                 Some(kept) if what == "change" => kept.board.clone().altered(said)?,
                 Some(kept) => {
                     let mut board = Board::of(said)?;
-                    board.keep_tasks_of(&kept.board);
+                    drawn_again = board.keep_tasks_of(&kept.board);
                     board
                 }
                 None => Board::of(said)?,
@@ -634,18 +675,23 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
             let is_closed = kept.as_ref().is_some_and(|kept| kept.is_closed);
             let carried = kept.as_ref().map(|kept| kept.carried(&board));
             let (folds, opened, comments) = carried.unwrap_or_default();
-            kept.filter(|kept| kept.board == board)
-                .unwrap_or(Kept {
-                    board,
-                    changed_ms: now,
-                    is_closed,
-                    has_news: is_closed,
-                    folds,
-                    opened,
-                    comments,
-                })
-                .keep(data, session)
-                .map_err(|problem| format!("Lattice could not keep the board: {problem}"))?;
+            let same = kept.filter(|kept| kept.board == board);
+            let next = same.unwrap_or(Kept {
+                board,
+                changed_ms: now,
+                is_closed,
+                has_news: is_closed,
+                folds,
+                opened,
+                comments,
+                drawn_again: BTreeSet::new(),
+            });
+            Kept {
+                drawn_again,
+                ..next
+            }
+            .keep(data, session)
+            .map_err(|problem| format!("Lattice could not keep the board: {problem}"))?;
             if is_closed {
                 "The board is up to date. The person has closed it and sees only that it has news"
                     .to_owned()
@@ -1131,6 +1177,38 @@ mod tests {
         assert!(kept.board.open_tasks().contains("b2"));
         says(drawn("b3"));
         assert_eq!(state(&Kept::of(&data, "gate").unwrap().board), None);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_board_drawn_again_follows_the_next_task_of_the_same_name() {
+        let data = folder("board-same-name");
+        let draws = || {
+            let card = json!({"text": "Look", "follows": {"task": "Review"}});
+            let said = json!({"action": "show", "title": "Gate", "parts": [{"timeline": [card]}]});
+            answer(&said, &data, "gate", 9).unwrap();
+        };
+        let follow = |standing: Standing| {
+            let mut kept = Kept::of(&data, "gate").unwrap();
+            kept.follow(|_| Some(standing));
+            kept.keep(&data, "gate").unwrap();
+            kept.board.parts[0].timeline[0].state.unwrap()
+        };
+        let is_open = || !Kept::of(&data, "gate").unwrap().open_tasks().is_empty();
+        draws();
+        assert_eq!(follow(Standing::Done), Standing::Done);
+        assert_eq!(follow(Standing::Doing), Standing::Done);
+        assert!(!is_open());
+        for _ in 0..2 {
+            draws();
+            assert!(is_open());
+            assert_eq!(follow(Standing::Stuck), Standing::Done);
+            assert_eq!(follow(Standing::Done), Standing::Done);
+            assert_eq!(follow(Standing::Doing), Standing::Doing);
+            assert_eq!(follow(Standing::Done), Standing::Done);
+            assert_eq!(follow(Standing::Doing), Standing::Done);
+            assert!(!is_open());
+        }
         fs::remove_dir_all(data).unwrap();
     }
 

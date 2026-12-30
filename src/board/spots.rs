@@ -598,6 +598,7 @@ mod tests {
             folds: Vec::new(),
             opened: Vec::new(),
             comments: Vec::new(),
+            drawn_again: Default::default(),
         }
     }
 

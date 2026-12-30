@@ -144,11 +144,13 @@ impl SessionTab {
         self.say_comments(vec![comment], window, cx);
     }
 
-    pub(super) fn keep_comment(&self, written: Comment, cx: &mut Context<Self>) {
+    pub(super) fn keep_comments(&self, written: &[Comment], cx: &mut Context<Self>) {
         self.change_board(
             |kept| {
-                kept.comments.retain(|known| known.at_ms != written.at_ms);
-                kept.comments.push(written);
+                for written in written {
+                    kept.comments.retain(|known| known.at_ms != written.at_ms);
+                    kept.comments.push(written.clone());
+                }
             },
             cx,
         );
@@ -160,9 +162,7 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for comment in &comments {
-            self.keep_comment(comment.clone(), cx);
-        }
+        self.keep_comments(&comments, cx);
         if !self.can_comment(cx) {
             return;
         }

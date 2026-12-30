@@ -51,11 +51,18 @@ pub struct Parent {
 }
 
 impl Helper {
-    pub fn is_called(&self, name: &str) -> bool {
-        let last = |place: &str| place.rsplit('/').next().unwrap_or_default().to_owned();
-        self.id == name
-            || self.task == name
-            || !self.place.is_empty() && last(&self.place) == last(name)
+    pub fn called<'a>(helpers: &'a [Self], name: &str) -> Option<&'a Self> {
+        let is_it = |helper: &&Self| {
+            [&helper.id, &helper.place, &helper.task]
+                .map(String::as_str)
+                .contains(&name)
+        };
+        helpers.iter().rev().find(is_it).or_else(|| {
+            let ending = format!("/{name}");
+            let is_near = |helper: &&Self| helper.place.ends_with(&ending);
+            let mut near = helpers.iter().filter(is_near);
+            near.next().filter(|_| near.next().is_none())
+        })
     }
 }
 
@@ -301,6 +308,40 @@ mod tests {
             transcript,
             runs_since: Some(0),
             tells_steps: true,
+        }
+    }
+
+    #[test]
+    fn a_short_name_finds_a_helper_only_when_no_other_goes_by_it() {
+        let helper = |id: &str, place: &str| Helper {
+            id: id.to_owned(),
+            name: String::new(),
+            task: format!("Task {id}"),
+            place: place.to_owned(),
+            ended: None,
+            doing: None,
+            transcript: PathBuf::new(),
+            size: 0,
+            written_ms: 0,
+        };
+        let helpers = [
+            helper("1", "/root/first/review"),
+            helper("2", "/root/second/review"),
+            helper("3", "/root/paint"),
+            helper("4", ""),
+        ];
+        for (name, found) in [
+            ("/root/first/review", Some("1")),
+            ("second/review", Some("2")),
+            ("review", None),
+            ("eview", None),
+            ("paint", Some("3")),
+            ("Task 4", Some("4")),
+            ("2", Some("2")),
+            ("roof", None),
+        ] {
+            let called = Helper::called(&helpers, name);
+            assert_eq!(called.map(|helper| helper.id.as_str()), found, "{name}");
         }
     }
 

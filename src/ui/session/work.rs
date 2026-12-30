@@ -173,8 +173,7 @@ impl SessionTab {
     }
 
     pub(super) fn stands_of(&self, task: &str, cx: &App) -> Option<Standing> {
-        let mut helpers = self.work.helpers.iter().rev();
-        let helper = helpers.find(|helper| helper.is_called(task));
+        let helper = Helper::called(&self.work.helpers, task);
         let is_it = |step: &&Step| {
             let id = step.background().map(|known| known.id.as_str());
             let is_the_helper = |helper: &Helper| match id {

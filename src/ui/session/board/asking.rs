@@ -52,7 +52,7 @@ impl SessionTab {
                 return;
             }
             if self.is_on_its_way(known.at_ms, cx) {
-                self.keep_comment(answer.clone(), cx);
+                self.keep_comments(std::slice::from_ref(&answer), cx);
                 if let Some(id) = &self.id {
                     self.hub.update(cx, |hub, cx| {
                         hub.know_comments(id, &[answer]);
@@ -63,8 +63,22 @@ impl SessionTab {
             }
         }
         let together = self.answers_in(&board.read(cx).kept, cx).are_together();
+        let is_left_over = |known: &&Comment| {
+            known.went == Went::Unsent
+                && known.at_ms != answer.at_ms
+                && known.on.answer.is_some()
+                && known.on.spot == answer.on.spot
+                && !self.is_on_its_way(known.at_ms, cx)
+        };
+        let comments = board.read(cx).kept.comments.iter();
+        let left_over = comments.filter(is_left_over).map(|known| known.at_ms);
+        let left_over = left_over.collect::<Vec<_>>();
+        if !left_over.is_empty() {
+            let is_kept = |known: &Comment| !left_over.contains(&known.at_ms);
+            self.change_board(|kept| kept.comments.retain(is_kept), cx);
+        }
         match together {
-            true => self.keep_comment(answer, cx),
+            true => self.keep_comments(&[answer], cx),
             false => self.say_comment(answer, window, cx),
         }
     }
@@ -651,6 +665,35 @@ mod tests {
         press(&wire.tab, "Store, yes", &mut told);
         told.until(|_| wire.sent().len() == 1);
         assert!(wire.sent()[0].ends_with("Store, yes"));
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn an_answer_that_was_replaced_never_comes_back(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-replaced", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        let with = |choices: [&str; 2]| {
+            let choices = choices.map(|text| json!({"text": text}));
+            let mut said = several(&["Pick", "Sort"]);
+            said["parts"][0]["question"]["choices"] = json!(choices);
+            said
+        };
+        asks(&wire, &mut told, with(["Plums", "Figs"]));
+        press(&wire.tab, "Plums", &mut told);
+        asks(&wire, &mut told, with(["Figs", "Pears"]));
+        press(&wire.tab, "Figs", &mut told);
+        asks(&wire, &mut told, with(["Plums", "Figs"]));
+        assert_eq!(chosen(&wire.tab, &mut told), (vec!["Figs".to_owned()], 1));
+        let at_ms = wire.tab.read_with(told.cx, |tab, cx| {
+            let kept = &tab.board.as_ref().unwrap().read(cx).kept;
+            kept.comments.last().unwrap().at_ms
+        });
+        wire.tab
+            .update(told.cx, |tab, cx| tab.remove_comment(at_ms, cx));
+        told.cx.run_until_parked();
+        assert_eq!(chosen(&wire.tab, &mut told), (Vec::new(), 2));
         drop(wire);
         told.end();
     }

@@ -85,7 +85,7 @@ fn terminals_of(session: &Entity<SessionTab>, cx: &App) -> HashMap<u64, Standing
 
 fn open_tasks_on(tab: &SessionTab, cx: &App) -> HashSet<String> {
     let board = tab.board.as_ref();
-    board.map_or_else(HashSet::new, |board| board.read(cx).kept.board.open_tasks())
+    board.map_or_else(HashSet::new, |board| board.read(cx).kept.open_tasks())
 }
 
 impl SessionTab {
@@ -106,7 +106,7 @@ impl SessionTab {
         let data = self.hub.read(cx).paths.data.clone();
         let kept = board.update(cx, |board, cx| {
             let mut kept = board.kept.clone();
-            let has_changed = kept.board.follow(|follows| {
+            let has_changed = kept.follow(|follows| {
                 let terminal = follows.terminal.and_then(|id| terminals.get(&id));
                 let pull = follows.pull.and_then(|number| pulls.get(&number));
                 let task = follows.task.and_then(|task| tasks.get(&task));
