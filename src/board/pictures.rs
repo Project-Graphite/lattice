@@ -94,7 +94,7 @@ fn is_claude_codes(rest: &Path, is_numbered: bool) -> bool {
     is_own && parts.next().is_some()
 }
 
-fn is_local(path: &Path) -> bool {
+pub fn is_local(path: &Path) -> bool {
     wsl::is_on_this_pc(path) && (wsl::split(path).is_some() || !system::is_remote(path))
 }
 
@@ -108,7 +108,7 @@ fn is_a_volume(path: &Path) -> bool {
     )
 }
 
-fn stays_on_this_pc(path: &Path) -> bool {
+pub fn stays_on_this_pc(path: &Path) -> bool {
     let mut path = path.to_owned();
     for _ in 0..MOST_LINKS {
         if !is_local(&path) {

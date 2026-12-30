@@ -1,4 +1,5 @@
 use super::Shown;
+use super::html::Html;
 use super::media::{Picture, linked};
 use crate::office::ending;
 use crate::ui::Hub;
@@ -19,6 +20,7 @@ pub enum Rich {
     Drawing,
     Table(char),
     Notebook,
+    Page,
 }
 
 impl Rich {
@@ -29,6 +31,7 @@ impl Rich {
             "csv" => Self::Table(','),
             "tsv" => Self::Table('\t'),
             "ipynb" => Self::Notebook,
+            "htm" | "html" => Self::Page,
             _ => return None,
         })
     }
@@ -36,12 +39,10 @@ impl Rich {
     pub fn views(self) -> &'static [(Shown, &'static str, IconName)] {
         const SOURCE: (Shown, &str, IconName) = (Shown::Source, "Source", IconName::Code);
         const PREVIEW: (Shown, &str, IconName) = (Shown::Preview, "Preview", IconName::Eye);
+        const BOTH: (Shown, &str, IconName) = (Shown::Both, "Side by side", IconName::Columns2);
         match self {
-            Self::Markdown => &[
-                SOURCE,
-                PREVIEW,
-                (Shown::Both, "Side by side", IconName::Columns2),
-            ],
+            Self::Markdown => &[SOURCE, PREVIEW, BOTH],
+            Self::Page => &[SOURCE, (Shown::Preview, "Page", IconName::Eye), BOTH],
             Self::Drawing => &[SOURCE, (Shown::Preview, "Picture", IconName::Eye)],
             Self::Table(_) => &[SOURCE, (Shown::Preview, "Table", IconName::Table)],
             Self::Notebook => &[SOURCE, PREVIEW],
@@ -67,6 +68,7 @@ pub enum Preview {
     },
     Drawing(Entity<Picture>),
     Table(Entity<TableState<Sheet>>, char),
+    Page(Entity<Html>),
 }
 
 impl Preview {
@@ -84,13 +86,17 @@ impl Preview {
         let text = |notebook: bool, cx: &mut App| Self::Text {
             state: cx.new(|cx| TextViewState::markdown(&shown(&value, notebook), cx)),
             hub: hub.clone(),
-            root: root.unwrap_or_else(|| folder.clone()),
+            root: root.clone().unwrap_or_else(|| folder.clone()),
             folder,
             notebook,
         };
         match rich {
             Rich::Markdown => text(false, cx),
             Rich::Notebook => text(true, cx),
+            Rich::Page => {
+                let path = path.to_owned();
+                Self::Page(cx.new(|cx| Html::new(hub, path, root, value, window, cx)))
+            }
             Rich::Drawing => Self::Drawing(cx.new(|_| Picture::drawing(&value))),
             Rich::Table(separator) => {
                 let sheet = Sheet::read(&value, separator);
@@ -99,7 +105,7 @@ impl Preview {
         }
     }
 
-    pub fn update(&self, value: &str, cx: &mut App) {
+    pub fn update(&self, value: &SharedString, cx: &mut App) {
         match self {
             Self::Text {
                 state, notebook, ..
@@ -109,6 +115,7 @@ impl Preview {
             Self::Drawing(picture) => {
                 picture.update(cx, |picture, cx| picture.redraw(value, cx));
             }
+            Self::Page(page) => page.update(cx, |page, cx| page.write(value, cx)),
             Self::Table(table, separator) => {
                 let sheet = Sheet::read(value, *separator);
                 table.update(cx, |table, cx| {
@@ -157,6 +164,7 @@ impl Preview {
                     .into_any_element()
             }
             Self::Drawing(picture) => picture.clone().into_any_element(),
+            Self::Page(page) => page.clone().into_any_element(),
             Self::Table(table, _) => DataTable::new(table).into_any_element(),
         }
     }

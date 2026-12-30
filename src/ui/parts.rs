@@ -31,6 +31,23 @@ pub fn on_mail<T: 'static, V: 'static>(
     })
 }
 
+pub fn on_mail_in<T: 'static, V: 'static>(
+    mailbox: Mailbox<T>,
+    window: &Window,
+    cx: &mut Context<V>,
+    hear: impl Fn(&mut V, VecDeque<T>, &mut Window, &mut Context<V>) + 'static,
+) -> Task<()> {
+    cx.spawn_in(window, async move |this, cx| {
+        loop {
+            let mail = mailbox.receive().await;
+            let heard = this.update_in(cx, |this, window, cx| hear(this, mail, window, cx));
+            if heard.is_err() {
+                break;
+            }
+        }
+    })
+}
+
 pub fn after<T: 'static, V: 'static>(
     work: impl Future<Output = T> + 'static,
     cx: &Context<V>,

@@ -76,6 +76,14 @@ pub fn open_link(link: &str, folder: Option<&Path>) -> Open {
     }
 }
 
+pub fn open_from_page(link: &str) -> Open {
+    let name = link.split('#').next().unwrap_or_default();
+    match text::path(name).filter(|path| has_kind(path, &["htm", "html"])) {
+        Some(path) => Open::File(files::as_on_disk(path)),
+        None => open_link(link, None),
+    }
+}
+
 pub fn changed(path: &Path) -> Result<Open, String> {
     let folder = path.parent().unwrap_or(path);
     let root = git::root(folder).ok_or("This file is in no Git repository")?;
@@ -335,6 +343,27 @@ mod tests {
         }
         assert!(runs(Path::new(r"C:\work\Build.CMD")));
         assert!(!runs(Path::new(r"C:\work\notes.md")));
+    }
+
+    #[test]
+    fn a_page_that_a_page_links_to_opens_as_a_file_and_never_in_the_browser() {
+        let folder = std::env::temp_dir().join(format!("lattice-paged-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["Next page.html", "old.HTM", "notes.md"] {
+            fs::write(folder.join(name), "").unwrap();
+            for part in ["", "#part"] {
+                let link = text::uri(&folder.join(name)) + part;
+                let opened = super::open_from_page(&link);
+                assert!(
+                    matches!(&opened, Open::File(path) if files::name(path) == name),
+                    "{link}"
+                );
+            }
+        }
+        for web in ["https://a.test/page.html", "mailto:fern@a.test"] {
+            assert!(matches!(super::open_from_page(web), Open::Web(url) if url == web));
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

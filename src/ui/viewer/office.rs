@@ -209,24 +209,17 @@ impl Page {
         let Some(view) = &self.view else {
             return;
         };
-        let view = view.read(cx);
-        if view.visible() != shown {
-            if let Err(error) = view
-                .set_visible(shown)
-                .and_then(|()| engine::rest(view.raw(), !shown))
-            {
-                self.problem = Some(error.to_string());
-            }
-            cx.notify();
+        match web::set_shown(view, shown, cx) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(error) => self.problem = Some(error.to_string()),
         }
+        cx.notify();
     }
 
     pub fn release(&self, cx: &App) {
         if let Some(view) = &self.view {
-            let view = view.read(cx);
-            if view.visible() {
-                let _ = view.raw().focus_parent();
-            }
+            let _ = web::release(view, cx);
         }
     }
 

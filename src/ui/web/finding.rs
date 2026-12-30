@@ -1,9 +1,11 @@
-use super::{Said, WebTab};
+use super::{page, release};
 use crate::engine::{self, FINDS_WORDS, Finding, Tally};
 use crate::frame::Frame;
+use crate::mailbox::Mailbox;
 use crate::theme::{corner, ink};
+use crate::ui::Hub;
 use crate::ui::find_box::{CLEAR, FindBox, Placed, TOP, does, tally};
-use crate::ui::parts::HubExt;
+use crate::ui::parts::{HubExt, on_mail_in};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::v_flex;
@@ -25,10 +27,22 @@ const SELECTED: &str = r"(() => {
 
 type Cut = (Option<[i32; 4]>, Option<([i32; 4], i32)>, [i32; 2]);
 
-#[derive(Default)]
-pub(super) struct Hole(Rc<Cell<Option<Cut>>>);
+enum Said {
+    Tally(Tally),
+    Selected(String),
+    Covered(String),
+}
 
-pub(super) struct Search {
+pub struct Finder {
+    hub: Entity<Hub>,
+    view: Entity<WebView>,
+    search: Option<Search>,
+    hole: Rc<Cell<Option<Cut>>>,
+    said: Mailbox<Said>,
+    _listening: Task<()>,
+}
+
+struct Search {
     query: Entity<InputState>,
     case: bool,
     word: bool,
@@ -87,15 +101,43 @@ fn covered(search: &Search, text: &str) -> Option<String> {
     )
 }
 
-impl WebTab {
-    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = self.view.clone() else {
-            return;
-        };
+impl Finder {
+    pub fn new(
+        hub: Entity<Hub>,
+        view: Entity<WebView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let said = Mailbox::new();
+        Self {
+            _listening: on_mail_in(said.clone(), window, cx, |this, mail, window, cx| {
+                for message in mail {
+                    match message {
+                        Said::Tally(told) => this.counted(told, cx),
+                        Said::Selected(text) => this.selected(&text, window, cx),
+                        Said::Covered(until) => this.uncover(&until, cx),
+                    }
+                }
+            }),
+            hub,
+            view,
+            search: None,
+            hole: Rc::default(),
+            said,
+        }
+    }
+
+    fn told<E: ToString>(&self, done: Result<(), E>, cx: &mut Context<Self>) {
+        if let Err(error) = done {
+            self.hub.fail(error.to_string(), cx);
+        }
+    }
+
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.is_none() {
             let said = self.said.clone();
             let told = Arc::new(move |told| said.send(Said::Tally(told)));
-            let finding = match Finding::begin(view.read(cx).raw(), told) {
+            let finding = match Finding::begin(self.view.read(cx).raw(), told) {
                 Ok(finding) => finding,
                 Err(error) => {
                     return self.hub.fail(format!("Find unavailable: {error}"), cx);
@@ -119,7 +161,7 @@ impl WebTab {
                 finding,
             });
         }
-        self.release(cx);
+        self.told(release(&self.view, cx), cx);
         if let Some(search) = &mut self.search {
             search.asked = search.query.read(cx).value().to_string();
             search.query.update(cx, |query, cx| {
@@ -128,22 +170,21 @@ impl WebTab {
             });
         }
         let said = self.said.clone();
-        self.with_view(cx, |view| {
-            view.raw()
-                .evaluate_script_with_callback(SELECTED, move |text| {
-                    said.send(Said::Selected(text));
-                })
+        let page = self.view.read(cx).raw();
+        let asked = page.evaluate_script_with_callback(SELECTED, move |text| {
+            said.send(Said::Selected(text));
         });
+        self.told(asked, cx);
         cx.notify();
     }
 
-    pub(super) fn close_find(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn close(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.search = None;
-        self.with_view(cx, |view| view.focus());
+        self.told(self.view.read(cx).focus(), cx);
         cx.notify();
     }
 
-    pub(super) fn selected(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn selected(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(search) = &self.search else {
             return;
         };
@@ -161,32 +202,32 @@ impl WebTab {
         self.look(cx);
     }
 
-    pub(super) fn look(&mut self, cx: &mut Context<Self>) {
+    pub fn look(&mut self, cx: &mut Context<Self>) {
         let Some(search) = &mut self.search else {
             return;
         };
         search.told = None;
         let text = search.query.read(cx).value();
-        if let Some(view) = &self.view
-            && let Err(error) =
-                search
-                    .finding
-                    .look(view.read(cx).raw(), &text, search.case, search.word)
-        {
-            self.hub.fail(error, cx);
-        }
+        let page = self.view.read(cx).raw();
+        let looked = search.finding.look(page, &text, search.case, search.word);
+        self.told(looked, cx);
         cx.notify();
     }
 
     fn find(&mut self, back: bool, cx: &mut Context<Self>) {
-        if let (Some(search), Some(view)) = (&self.search, &self.view)
-            && let Err(error) = search.finding.step(view.read(cx).raw(), back)
-        {
-            self.hub.fail(error, cx);
+        if let Some(search) = &self.search {
+            self.told(search.finding.step(self.view.read(cx).raw(), back), cx);
         }
     }
 
-    pub(super) fn counted(&mut self, told: Tally, cx: &mut Context<Self>) {
+    pub fn step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.search {
+            Some(_) => self.find(back, cx),
+            None => self.open(window, cx),
+        }
+    }
+
+    fn counted(&mut self, told: Tally, cx: &mut Context<Self>) {
         let Some(search) = &mut self.search else {
             return;
         };
@@ -209,18 +250,17 @@ impl WebTab {
         let text = search.query.read(cx).value();
         if let Some(script) = covered(search, &text) {
             let said = self.said.clone();
-            self.with_view(cx, |view| {
-                view.raw()
-                    .evaluate_script_with_callback(&script, move |until| {
-                        said.send(Said::Covered(until));
-                    })
+            let page = self.view.read(cx).raw();
+            let asked = page.evaluate_script_with_callback(&script, move |until| {
+                said.send(Said::Covered(until));
             });
+            self.told(asked, cx);
         }
     }
 
-    pub(super) fn uncover(&mut self, until: &str, cx: &mut Context<Self>) {
+    fn uncover(&mut self, until: &str, cx: &mut Context<Self>) {
         if let Some(search) = &mut self.search {
-            let until = until.parse::<f32>().unwrap_or_default();
+            let until = until.parse::<f32>().unwrap_or_default().min(1.);
             search.below = if until > 0. {
                 search.page.get().size.height * until + CLEAR - TOP
             } else {
@@ -237,7 +277,7 @@ impl WebTab {
             _ => String::new(),
         };
         let (this, placed) = (cx.weak_entity(), search.placed.clone());
-        let shown = FindBox::new(&search.query, does(cx, Self::close_find))
+        let shown = FindBox::new(&search.query, does(cx, Self::close))
             .below(search.below)
             .switch(
                 IconName::CaseSensitive,
@@ -277,13 +317,10 @@ impl WebTab {
             self.look(cx);
         }
     }
+}
 
-    pub(super) fn with_find(
-        &self,
-        page: Div,
-        view: &Entity<WebView>,
-        cx: &mut Context<Self>,
-    ) -> Div {
+impl Render for Finder {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.find_box(cx).map(|shown| {
             if cfg!(unix) {
                 deferred(shown).into_any_element()
@@ -291,13 +328,12 @@ impl WebTab {
                 shown.into_any_element()
             }
         });
-        let (view, hole) = (view.clone(), self.hole.0.clone());
+        let (view, hole) = (self.view.clone(), self.hole.clone());
         let search = self.search.as_ref();
         let search = search.map(|search| (search.placed.clone(), search.page.clone()));
         v_flex()
             .relative()
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .when(shown.is_some() && cfg!(windows), |this| {
                 this.bg(ink(cx).background)
             })
@@ -305,11 +341,11 @@ impl WebTab {
                 this.capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     let search = this.search.as_ref();
                     if search.is_some_and(|it| it.placed.get().contains(&event.position)) {
-                        this.release(cx);
+                        this.told(release(&this.view, cx), cx);
                     }
                 }))
             })
-            .child(page)
+            .child(page(&self.view, cx))
             .children(shown)
             .child(
                 canvas(

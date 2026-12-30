@@ -1,16 +1,19 @@
 use crate::extensions::Kept;
 use crate::mailbox::Mailbox;
 use crate::menus::Listed;
-use gtk::prelude::ObjectExt;
+use crate::pages::Heard;
+use gtk::gdk::{Event, EventKey, EventType, ModifierType};
+use gtk::prelude::{ObjectExt, ToValue};
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
-use wry::{Theme, WebView, WebViewBuilder, WebViewExtUnix};
+use std::time::{Duration, Instant};
+use wry::{NewWindowResponse, Theme, WebView, WebViewBuilder, WebViewExtUnix};
 
 pub const OFFICE: &str = "office://localhost/";
+pub const PAGES: &str = "lattice-page://localhost/";
 pub const TAKES_PICTURES: bool = false;
 pub const DOCKS_TOOLS: bool = false;
 pub const TAKES_EXTENSIONS: bool = false;
@@ -60,6 +63,94 @@ impl Finding {
 
 pub fn cut(_: &WebView, _: Option<[i32; 4]>, _: Option<([i32; 4], i32)>) -> Result<(), String> {
     Ok(())
+}
+
+fn is_taken(event: &EventKey, heard: &Rc<dyn Fn(Heard) -> bool>) -> bool {
+    let (held, key) = (event.state(), event.keyval().to_lower());
+    let name = key.name().unwrap_or_default().to_lowercase();
+    if event.event_type() == EventType::KeyRelease {
+        if name.starts_with("control_") {
+            heard(Heard::Release);
+        }
+        return false;
+    }
+    let key = match name.as_str() {
+        "iso_left_tab" | "tab" => "tab".to_owned(),
+        "prior" | "page_up" => "pageup".to_owned(),
+        "next" | "page_down" => "pagedown".to_owned(),
+        "left" | "right" | "up" | "down" => format!("arrow{name}"),
+        _ => key.to_unicode().map(String::from).unwrap_or_default(),
+    };
+    held.contains(ModifierType::CONTROL_MASK)
+        && heard(Heard::Press {
+            key,
+            shift: held.contains(ModifierType::SHIFT_MASK),
+            alt: held.contains(ModifierType::MOD1_MASK),
+        })
+}
+
+pub struct Seal {
+    own: String,
+    heard: Rc<dyn Fn(Heard) -> bool>,
+    touched: Rc<Cell<Option<Instant>>>,
+}
+
+pub fn forget(_: &WebView) -> Result<(), String> {
+    Ok(())
+}
+
+impl Seal {
+    pub fn new(own: String, heard: impl Fn(Heard) -> bool + 'static) -> Self {
+        Self {
+            own,
+            heard: Rc::new(heard),
+            touched: Rc::default(),
+        }
+    }
+
+    pub fn prepare<'a>(&self, builder: WebViewBuilder<'a>, _: String) -> WebViewBuilder<'a> {
+        let [link, window] = std::array::from_fn(|_| {
+            let (heard, touched) = (self.heard.clone(), self.touched.clone());
+            move |url: String| {
+                let touched = touched.take();
+                if touched.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+                    heard(Heard::Link(url));
+                }
+            }
+        });
+        let own = self.own.clone();
+        builder
+            .with_navigation_handler(move |url| {
+                let stays = url.split('#').next() == Some(&own);
+                if !stays {
+                    link(url);
+                }
+                stays
+            })
+            .with_new_window_req_handler(move |url, _| {
+                window(url);
+                NewWindowResponse::Deny
+            })
+    }
+
+    pub fn shut(self, view: &WebView) -> Result<(), String> {
+        let page = view.webview();
+        let (heard, touched) = (self.heard.clone(), self.touched);
+        page.connect_local("button-press-event", false, move |_| {
+            touched.set(Some(Instant::now()));
+            heard(Heard::Focus);
+            Some(false.to_value())
+        });
+        for signal in ["key-press-event", "key-release-event"] {
+            let heard = self.heard.clone();
+            page.connect_local(signal, false, move |values| {
+                let event = values[1].get::<Event>().ok();
+                let pressed = event.as_ref().and_then(|event| event.downcast_ref());
+                Some(pressed.is_some_and(|key| is_taken(key, &heard)).to_value())
+            });
+        }
+        Ok(())
+    }
 }
 
 pub struct Tools;

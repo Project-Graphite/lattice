@@ -1,10 +1,12 @@
 mod extensions;
 mod finding;
+mod sealed;
 mod tools;
 mod watch;
 
 pub use extensions::extend;
 pub use finding::{FINDS_WORDS, Finding, Tally, cut};
+pub use sealed::{Seal, forget};
 pub use tools::{Tools, on_menu, on_tools_key, perform, run, shoot, target};
 pub use watch::Watch;
 
@@ -18,6 +20,7 @@ use wry::{
 };
 
 pub const OFFICE: &str = "http://office.localhost/";
+pub const PAGES: &str = "http://lattice-page.localhost/";
 pub const TAKES_PICTURES: bool = true;
 pub const DOCKS_TOOLS: bool = true;
 pub const TAKES_EXTENSIONS: bool = true;

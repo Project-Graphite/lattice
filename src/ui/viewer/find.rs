@@ -1,8 +1,9 @@
 use super::edit;
-use super::{Body, FileTab};
+use super::{Body, FileTab, Shown};
 use crate::search;
 use crate::theme::ink;
 use crate::ui::find_box::{CLEAR, FindBox, Placed, TOP, does, tally};
+use crate::ui::web::finding::Finder as PageFinder;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{
     EditorState, InputEvent, InputState, OverviewRulerDecoration,
@@ -147,6 +148,12 @@ impl FileTab {
         let Some(editor) = self.editor() else {
             return;
         };
+        if let Some(page) = self.only_html() {
+            if !replacing {
+                return page.update(cx, |page, cx| page.find(PageFinder::open, window, cx));
+            }
+            self.show_as(Shown::Source, window, cx);
+        }
         let selected = editor.read(cx).selected_text().to_string();
         let seed = (!selected.is_empty() && !selected.contains('\n')).then_some(selected);
         if !self.finding() {
@@ -461,6 +468,9 @@ impl FileTab {
     pub(super) fn open_go_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.code().is_none() && !matches!(self.body, Body::Paged(_)) {
             return;
+        }
+        if self.only_html().is_some() {
+            self.show_as(Shown::Source, window, cx);
         }
         self.close_bar(window, cx);
         let place_input =

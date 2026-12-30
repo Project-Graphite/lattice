@@ -1,6 +1,6 @@
 use super::format::Encoding;
 use super::saving::Saving;
-use super::{By, Drafts, FileEvent, FileTab, commands, text};
+use super::{By, Drafts, FileEvent, FileTab, HtmlEvent, Shown, commands, text};
 use crate::direct::Until;
 use crate::features::FEATURES;
 use crate::git::{self, tests::repository_with};
@@ -10,6 +10,7 @@ use crate::settings::{self, Autosave, Settings};
 use crate::ui::desk::Desk;
 use crate::ui::remarks::{Remark, write};
 use crate::ui::saying::tests::live;
+use crate::ui::web_state::Shared;
 use crate::ui::{Hub, HubEvent, Open, Paths};
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{Position, Undo};
@@ -1920,5 +1921,73 @@ fn autosave_is_chosen_from_the_bar_and_takes_the_place_of_the_button(cx: &mut Te
     file.read_with(opened.cx, |file, _| {
         assert_eq!(file.saving(), Saving::Saved)
     });
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn an_html_file_opens_as_its_page_and_the_source_works_without_one(cx: &mut TestAppContext) {
+    let mut opened = open(cx, "page.html", "<h1>Gate</h1>\n");
+    let file = opened.file.clone();
+    let shows = |opened: &mut Opened| {
+        opened.cx.run_until_parked();
+        let page = file.read_with(opened.cx, |file, _| file.html().unwrap().clone());
+        let is_shown = page.read_with(opened.cx, |page, _| page.is_shown());
+        let (shown, is_page) = file.read_with(opened.cx, |file, _| (file.shown, file.is_page()));
+        assert_eq!(is_shown, is_page);
+        (shown, is_page)
+    };
+    assert!(shows(&mut opened) == (Shown::Preview, true));
+    let press = |opened: &mut Opened| {
+        opened.cx.update(|window, cx| {
+            let page = file.read(cx).html().unwrap().clone();
+            page.update(cx, |_, cx| {
+                cx.emit(HtmlEvent::Key("preview".to_owned()));
+            });
+            window.refresh();
+        });
+    };
+    press(&mut opened);
+    assert!(shows(&mut opened) == (Shown::Source, false));
+    let editor = file.read_with(opened.cx, |file, _| file.editor().unwrap());
+    opened.cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_selected_range(4..8, cx);
+            editor.replace("Fence", window, cx);
+        });
+    });
+    assert_eq!(opened.text(), "<h1>Fence</h1>\n");
+    press(&mut opened);
+    assert!(shows(&mut opened) == (Shown::Preview, true));
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.show(false, window, cx));
+        let page = file.read(cx).html().unwrap().clone();
+        assert!(!page.read(cx).is_shown() && file.read(cx).is_page());
+        file.update(cx, |file, cx| file.show(true, window, cx));
+        file.update(cx, |file, cx| file.open_find(true, window, cx));
+    });
+    assert!(shows(&mut opened) == (Shown::Source, false));
+    let page = file.read_with(opened.cx, |file, _| file.html().unwrap().clone());
+    page.update(opened.cx, |_, cx| {
+        cx.emit(HtmlEvent::Key("save".to_owned()));
+    });
+    let started = Instant::now();
+    while fs::read_to_string(opened.folder.join("page.html")).unwrap() != "<h1>Fence</h1>\n" {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        opened.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let address = page.read_with(opened.cx, |page, _| page.address());
+    let moved = opened.folder.join("inner").join("page.html");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(opened.folder.join("page.html"), &moved).unwrap();
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| file.moved_to(moved, window, cx));
+    });
+    let is_there = page.read_with(opened.cx, |page, _| page.address());
+    assert_eq!(
+        is_there.matches("/_").count(),
+        address.matches("/_").count() + 1
+    );
+    opened.cx.update(|_, cx| cx.remove_global::<Shared>());
     opened.done();
 }
