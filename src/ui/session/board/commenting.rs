@@ -63,6 +63,13 @@ impl Commented {
         })
     }
 
+    pub(super) fn only_read(self) -> Self {
+        Self {
+            shown: self.shown,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn within(&self, section: &Spot) -> usize {
         let on = self.shown.iter().map(|shown| &shown.comment.on);
         on.filter(|on| !on.is_gone && on.spot.card.is_some() && on.spot.section() == *section)
@@ -288,10 +295,7 @@ impl SessionTab {
         cx: &mut Context<Self>,
     ) {
         self.remove_comment(comment.at_ms, cx);
-        let board = self.board.as_ref();
-        if board.is_some_and(|board| board.read(cx).kept.is_closed) {
-            self.turn_board(cx);
-        }
+        self.show_now(cx);
         if comment.on.answer.is_some() && self.board.is_some() {
             return;
         }
@@ -434,10 +438,7 @@ impl SessionTab {
         cx: &mut App,
     ) {
         let board = tab.update(cx, |tab, cx| {
-            let board = tab.board.as_ref();
-            if board.is_some_and(|board| board.read(cx).kept.is_closed) {
-                tab.turn_board(cx);
-            }
+            tab.show_now(cx);
             tab.board.clone()
         });
         if let Ok(Some(board)) = board {
@@ -577,6 +578,9 @@ fn says(text: &str, words: &str) -> bool {
 
 impl BoardView {
     pub(super) fn comment_on(&mut self, spot: &Spot, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_earlier {
+            return;
+        }
         let board = &self.kept.board;
         let spot = &spot.takes_comments();
         let quote = match board.card(spot) {

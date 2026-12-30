@@ -84,7 +84,7 @@ If you resume a session with another agent, that agent reads the conversation so
 
 | Where | What |
 |---|---|
-| `%LOCALAPPDATA%\Lattice` | Settings, workspaces and their sessions, windows, open tabs, groups, mods and unsaved text. Session boards stay until the agent removes them or you delete the session. Lattice indexes sessions and their text and keeps the last 50 alerts with session titles and the start of each request. It also keeps the release notes it loaded, so you can read them offline. |
+| `%LOCALAPPDATA%\Lattice` | Settings, workspaces and their sessions, windows, open tabs, groups, mods and unsaved text. Session boards stay until the agent removes them or you delete the session. Up to 20 earlier versions of each stay until you delete the session. Lattice indexes sessions and their text and keeps the last 50 alerts with session titles and the start of each request. It also keeps the release notes it loaded, so you can read them offline. |
 | `%LOCALAPPDATA%\Lattice` | For 7 days each, Lattice keeps images pasted into messages, copies of conversations resumed with another agent, messages saved to files because they exceed command length limits and instructions for agents you ask to change Lattice. |
 | `%LOCALAPPDATA%\Lattice` | The model and mode of open Antigravity terminals, plus a copy of any settings file used to start them (7 days). Copies of Codex and Antigravity session databases in WSL. |
 | `%LOCALAPPDATA%\Lattice` | Cookies and history for web tabs and pages opened by Playwright, plus copies of enabled browser extensions and the data they save. |

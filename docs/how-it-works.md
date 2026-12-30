@@ -53,7 +53,9 @@ terminal and in conversation view, Antigravity only in conversation view. With t
   pull request, or a helper or background command of the session, and Lattice then keeps its mark current. A card, step
   or bar can open a file or what changed in it, by the same rules as a link in the conversation. A question on it sends
   your choice to the agent as a message and runs nothing. A picture on it comes from the session's folders on this PC,
-  never from the web or a network path, and a link that leads out of those folders is refused
+  never from the web or a network path, and a link that leads out of those folders is refused. Two pictures can be shown
+  as before and after. Lattice keeps earlier versions of the board beside it, for you to look back at. The agent can't
+  read or change them
 - close the web tabs and terminals it opened itself, until you click or type in one, pin it or use its address bar. Your
   own tabs stay open
 

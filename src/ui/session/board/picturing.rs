@@ -1,11 +1,13 @@
+use super::comparing::{MIDDLE, Pair, nudged, paint};
 use super::{BoardView, SessionTab};
 use crate::agents::Agent;
-use crate::board::Picture;
 use crate::board::pictures::{Found, MISSING, NO_PICTURE, Reach, TOO_LARGE, find, size_of_drawing};
+use crate::board::{Holds, Picture, Section, Spot};
+use crate::files::hashed;
 use crate::theme::{corner, ink};
-use crate::ui::icon;
 use crate::ui::parts::{Pressed, quiet, spawn_then};
 use crate::ui::viewer::media;
+use crate::ui::{icon, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt;
 use gpui_kit::component::{h_flex, v_flex};
@@ -162,13 +164,15 @@ impl BoardView {
         }
     }
 
-    fn see(&mut self, file: &str, is_in_sight: bool, cx: &mut Context<Self>) {
-        if is_in_sight {
-            let hung = self.hung.entry(file.to_owned()).or_default();
-            hung.is_in_sight = true;
-        } else if let Some(hung) = self.hung.get_mut(file) {
-            hung.is_in_sight = false;
-            hung.let_go(cx);
+    fn see(&mut self, files: &[String], is_in_sight: bool, cx: &mut Context<Self>) {
+        for file in files {
+            if is_in_sight {
+                let hung = self.hung.entry(file.clone()).or_default();
+                hung.is_in_sight = true;
+            } else if let Some(hung) = self.hung.get_mut(file) {
+                hung.is_in_sight = false;
+                hung.let_go(cx);
+            }
         }
         cx.notify();
     }
@@ -201,97 +205,86 @@ impl BoardView {
         }));
     }
 
-    pub(super) fn picture(&self, key: u64, picture: &Picture, cx: &Context<Self>) -> Div {
+    pub(super) fn picture(
+        &self,
+        section: &Section,
+        picture: &Picture,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let ink = ink(cx);
-        let hung = self.hung.get(&picture.file);
-        let size = hung.and_then(|hung| hung.size);
-        let problem = hung.and_then(|hung| hung.problem);
-        let shown = hung.and_then(|hung| hung.drawn.as_ref());
-        let framed = |inner: AnyElement| {
+        let key = hashed(&section.spot);
+        let framed = || {
             div()
                 .overflow_hidden()
                 .border_1()
                 .border_color(ink.outline)
                 .rounded(corner(6.))
                 .bg(ink.background)
-                .child(inner)
         };
-        let body = match problem {
-            Some(problem) => framed(
-                h_flex()
-                    .p_2()
-                    .gap_2()
-                    .text_color(ink.muted)
-                    .child(icon(IconName::TriangleAlert, 14.))
-                    .child(div().flex_1().min_w_0().child(problem))
-                    .into_any_element(),
-            ),
-            None => {
-                let painted = shown.map(|drawn| {
-                    let sizes = drawn.sizes.clone();
-                    let paint =
-                        move |place: Bounds<Pixels>, (): (), window: &mut Window, _: &mut App| {
-                            let wanted = f32::from(place.size.width) * window.scale_factor();
-                            let mut smaller = sizes.iter().rev();
-                            let is_sharp = |image: &&Arc<RenderImage>| {
-                                i32::from(image.size(0).width) as f32 >= wanted
-                            };
-                            let image = smaller.find(is_sharp).unwrap_or(&sizes[0]).clone();
-                            window
-                                .paint_image(place, place, Corners::default(), image, 0, false)
-                                .ok();
-                        };
-                    canvas(|_, _, _| (), paint).size_full()
-                });
-                let large = shown.map(|drawn| drawn.large.clone());
-                let tab = self.tab.clone();
-                let name = match &picture.text {
-                    Some(text) => format!("Open picture: {text}"),
-                    None => "Open picture".to_owned(),
-                };
-                let place = div()
-                    .id(("picture", key))
-                    .max_w_full()
-                    .map(|this| match size {
-                        Some(size) => this
-                            .w(size.width.min(px(TALLEST) * (size.width / size.height)))
-                            .aspect_ratio(size.width / size.height),
-                        None => this.w_full().h(UNREAD),
-                    })
-                    .children(painted);
-                let place = match large {
-                    Some(large) => place.pressable(name, ink).cursor_pointer().on_click(
-                        move |_, window, cx| {
-                            tab.update(cx, |tab, cx| {
-                                let picture = Arc::new(large.bytes().to_vec());
-                                tab.open_large(vec![picture], 0, large.clone(), window, cx);
-                            })
-                            .ok();
-                        },
-                    ),
-                    None => place,
-                };
-                framed(
-                    div()
-                        .flex()
-                        .justify_center()
-                        .child(place)
-                        .into_any_element(),
-                )
+        let problem_of = |file: &String| self.hung.get(file)?.problem;
+        let problems =
+            [picture.before.as_ref(), Some(&picture.file)].map(|file| file.and_then(problem_of));
+        let spot = section.spots().into_iter().next();
+        let body = match (&picture.before, spot, problems) {
+            (Some(_), Some(spot), [None, None]) => {
+                let compared = self.comparison(key, picture, cx);
+                div().child(self.placed(&spot, framed().p_0p5().child(compared), window, cx))
             }
+            (Some(before), _, _) => {
+                let sides = [("Before", before), ("After", &picture.file)].into_iter();
+                let sides = sides.zip(problems).map(|((name, file), problem)| {
+                    let words = problem.map(|problem| format!("{name}: {problem}"));
+                    match words {
+                        Some(words) => unshown(words, cx).into_any_element(),
+                        None => self.whole(key, file, picture, cx).into_any_element(),
+                    }
+                });
+                framed().child(v_flex().children(sides))
+            }
+            (None, _, [_, Some(problem)]) => framed().child(unshown(problem.to_owned(), cx)),
+            (None, _, _) => framed().child(self.whole(key, &picture.file, picture, cx)),
         };
+        let files = picture.before.iter().chain([&picture.file]);
+        let files = files.cloned().collect::<Vec<_>>();
+        let has_changed = self.is_earlier
+            && files.iter().any(|file| {
+                let found = self.hung.get(file).and_then(|hung| hung.found.as_ref());
+                found.is_some_and(|found| found.changed_after(self.kept.changed_ms))
+            });
         let text = picture.text.as_ref().map(|text| {
             let words = self.written(format!("{key:x}-below"), text);
             quiet(11.5, words.text_color(ink.muted), cx)
         });
-        let (scroll, view, file) = (self.scroll.clone(), cx.weak_entity(), picture.file.clone());
-        let was_in_sight = hung.is_some_and(|hung| hung.is_in_sight);
-        let gone = file.clone();
+        let pair = self.pair_of(picture).filter(|pair| pair.is_drawn());
+        let enlarge = pair.map(|pair| {
+            let (tab, line) = (self.tab.clone(), self.line_on(&picture.file));
+            tool(("enlarge", key), IconName::Maximize, "Open large").on_click(
+                move |_, window, cx| {
+                    let pair = pair.clone();
+                    tab.update(cx, |tab, cx| tab.open_compared(pair, line, window, cx))
+                        .ok();
+                },
+            )
+        });
+        let below = (text.is_some() || enlarge.is_some()).then(|| {
+            h_flex()
+                .items_start()
+                .gap_1p5()
+                .child(div().flex_1().min_w_0().children(text))
+                .children(enlarge)
+        });
+        let scroll = self.scroll.clone();
+        let (view, seen) = (cx.weak_entity(), files.clone());
+        let was_in_sight = files.iter().all(|file| {
+            let hung = self.hung.get(file);
+            hung.is_some_and(|hung| hung.is_in_sight)
+        });
         let watched = body.on_prepaint(move |place, window, cx| {
             let is_in_sight = place.intersects(&scroll.bounds().dilate(SOON));
             if is_in_sight != was_in_sight {
                 window.defer(cx, move |_, cx| {
-                    view.update(cx, |this, cx| this.see(&file, is_in_sight, cx))
+                    view.update(cx, |this, cx| this.see(&seen, is_in_sight, cx))
                         .ok();
                 });
             }
@@ -300,12 +293,139 @@ impl BoardView {
             .gap_1()
             .child(Hanging {
                 key,
-                file: gone,
+                files,
                 view: cx.weak_entity(),
                 shown: watched.into_any_element(),
             })
-            .children(text)
+            .children(below)
+            .children(has_changed.then(|| quiet(11.5, "Changed since then", cx)))
     }
+
+    fn whole(&self, key: u64, file: &str, picture: &Picture, cx: &Context<Self>) -> Div {
+        let hung = self.hung.get(file);
+        let size = hung.and_then(|hung| hung.size);
+        let shown = hung.and_then(|hung| hung.drawn.as_ref());
+        let painted = shown.map(|drawn| {
+            let sizes = drawn.sizes.clone();
+            canvas(
+                |_, _, _| (),
+                move |place, (), window, _| paint(&sizes, place, place, window),
+            )
+            .size_full()
+        });
+        let large = shown.map(|drawn| drawn.large.clone());
+        let tab = self.tab.clone();
+        let name = match &picture.text {
+            Some(text) => format!("Open picture: {text}"),
+            None => "Open picture".to_owned(),
+        };
+        let place = div()
+            .id(("picture", key))
+            .map(|this| within(this, size))
+            .children(painted);
+        let place =
+            match large {
+                Some(large) => place.pressable(name, ink(cx)).cursor_pointer().on_click(
+                    move |_, window, cx| {
+                        tab.update(cx, |tab, cx| {
+                            let picture = Arc::new(large.bytes().to_vec());
+                            tab.open_large(vec![picture], 0, large.clone(), window, cx);
+                        })
+                        .ok();
+                    },
+                ),
+                None => place,
+            };
+        div().flex().justify_center().child(place)
+    }
+
+    fn pair_of(&self, picture: &Picture) -> Option<Pair> {
+        let hung = [picture.before.as_ref()?, &picture.file].map(|file| self.hung.get(file));
+        let [Some(before), Some(after)] = hung.map(|hung| hung?.size) else {
+            return None;
+        };
+        let sizes = |hung: Option<&Hung>| Some(hung?.drawn.as_ref()?.sizes.clone());
+        Some(Pair {
+            pictures: hung.map(|hung| sizes(hung).unwrap_or_default()),
+            sizes: [before, after],
+        })
+    }
+
+    fn line_on(&self, file: &str) -> f32 {
+        self.lines.get(file).copied().unwrap_or(MIDDLE)
+    }
+
+    fn comparison(&self, key: u64, picture: &Picture, cx: &Context<Self>) -> Div {
+        let pair = self.pair_of(picture);
+        let frame = pair.as_ref().map(Pair::frame);
+        let (view, file) = (cx.weak_entity(), picture.file.clone());
+        let shown = pair.map(|pair| {
+            let line = self.line_on(&picture.file);
+            pair.view(("compared", key), line, cx, move |line, _, cx| {
+                view.update(cx, |this, cx| this.draw_line(&file, line, cx))
+                    .ok();
+            })
+        });
+        div()
+            .flex()
+            .justify_center()
+            .child(within(div(), frame).children(shown))
+    }
+
+    fn draw_line(&mut self, file: &str, line: f32, cx: &mut Context<Self>) {
+        self.lines.insert(file.to_owned(), line);
+        cx.notify();
+    }
+
+    fn compared_at(&self, spot: &Spot) -> Option<&Picture> {
+        let sections = self.kept.board.sections();
+        let mut sections = sections.iter();
+        let section = sections.find(|section| section.spot == spot.section())?;
+        match section.holds {
+            Holds::Picture(picture) => Some(picture),
+            _ => None,
+        }
+    }
+
+    pub(super) fn nudge(&mut self, spot: &Spot, is_right: bool, cx: &mut Context<Self>) {
+        if let Some(file) = self.compared_at(spot).map(|picture| picture.file.clone()) {
+            let line = nudged(self.line_on(&file), is_right);
+            self.draw_line(&file, line, cx);
+        }
+    }
+
+    pub(super) fn enlarge(&self, spot: &Spot, window: &Window, cx: &mut App) {
+        let Some(picture) = self.compared_at(spot) else {
+            return;
+        };
+        let Some(pair) = self.pair_of(picture).filter(Pair::is_drawn) else {
+            return;
+        };
+        let (tab, line) = (self.tab.clone(), self.line_on(&picture.file));
+        window.defer(cx, move |window, cx| {
+            tab.update(cx, |tab, cx| tab.open_compared(pair, line, window, cx))
+                .ok();
+        });
+    }
+}
+
+fn within<T: Styled>(element: T, size: Option<Size<Pixels>>) -> T {
+    let element = element.max_w_full();
+    match size {
+        Some(size) => element
+            .w(size.width.min(px(TALLEST) * (size.width / size.height)))
+            .aspect_ratio(size.width / size.height),
+        None => element.w_full().h(UNREAD),
+    }
+}
+
+fn unshown(words: String, cx: &App) -> Div {
+    h_flex()
+        .p_2()
+        .gap_2()
+        .text_color(ink(cx).muted)
+        .child(icon(IconName::TriangleAlert, 14.))
+        .child(div().flex_1().min_w_0().child(words))
 }
 
 impl Hung {
@@ -335,17 +455,17 @@ impl Hung {
 #[derive(IntoElement)]
 struct Hanging {
     key: u64,
-    file: String,
+    files: Vec<String>,
     view: WeakEntity<BoardView>,
     shown: AnyElement,
 }
 
 impl RenderOnce for Hanging {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (view, file) = (self.view, self.file);
+        let (view, files) = (self.view, self.files);
         window.use_keyed_state(("hangs", self.key), cx, |_, cx| {
             cx.on_release(move |_: &mut Subscription, cx| {
-                view.update(cx, |this, cx| this.see(&file, false, cx)).ok();
+                view.update(cx, |this, cx| this.see(&files, false, cx)).ok();
             })
         });
         self.shown
@@ -358,7 +478,7 @@ mod tests {
     use crate::board::pictures::OUTSIDE;
     use crate::direct::{Command, Event};
     use crate::mailbox::locked;
-    use crate::ui::session::board::tests::{asks, board_of};
+    use crate::ui::session::board::tests::{asks, board_of, place_of};
     use crate::ui::session::link::tests::Wire;
     use crate::ui::session::tests::Told;
     use gpui_kit::{TestAppContext, VisualTestContext};
@@ -544,6 +664,88 @@ mod tests {
             told.until(|cx| state(&board, file, cx) == problem);
         }
         drop(wire);
+        told.end();
+    }
+
+    fn line(board: &Entity<BoardView>, told: &mut Told) -> f32 {
+        told.cx.run_until_parked();
+        board.read_with(told.cx, |board, _| {
+            (board.line_on("ripe.svg") * 100.).round()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_line_is_drawn_across_two_pictures_by_mouse_and_keyboard(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-compared", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        let shed = folder(&wire, &mut told);
+        fs::write(shed.join("green.svg"), drawing(100)).unwrap();
+        fs::write(shed.join("ripe.svg"), drawing(200)).unwrap();
+        let parts = json!([
+            {"picture": {"file": "ripe.svg", "before": "green.svg"}},
+            {"text": "Two trees are left"},
+        ]);
+        asks(&wire, &mut told, with(parts.clone()));
+        let board = board_of(&wire.tab, &mut told);
+        told.until(|cx| {
+            let states = ["green.svg", "ripe.svg"].map(|file| state(&board, file, cx));
+            states == ["100 wide", "200 wide"]
+        });
+        told.cx.run_until_parked();
+        let frame = board.read_with(told.cx, |board, _| {
+            let sections = board.kept.board.sections();
+            let picture = board.compared_at(&sections[0].spot).unwrap();
+            board.pair_of(picture).unwrap().frame()
+        });
+        assert_eq!(frame, size(px(200.), px(80.)));
+
+        let place = place_of(&board, "Before and after", &mut told);
+        assert!(place.size.width > px(200.) && place.size.height > px(80.));
+        let at = |share: f32| {
+            point(
+                place.center().x + px(200. * (share - 0.5)),
+                place.center().y,
+            )
+        };
+        told.cx.simulate_click(at(0.25), Modifiers::none());
+        assert_eq!(line(&board, &mut told), 25.);
+        told.cx
+            .simulate_mouse_down(at(0.25), MouseButton::Left, Modifiers::none());
+        told.cx
+            .simulate_mouse_move(at(0.3), MouseButton::Left, Modifiers::none());
+        for (to, shown) in [(0.4, 40.), (0.75, 75.), (3., 100.), (0.6, 60.)] {
+            told.cx
+                .simulate_mouse_move(at(to), MouseButton::Left, Modifiers::none());
+            assert_eq!(line(&board, &mut told), shown);
+        }
+        told.cx
+            .simulate_mouse_up(at(0.6), MouseButton::Left, Modifiers::none());
+        told.cx
+            .simulate_mouse_move(at(0.1), None, Modifiers::none());
+        assert_eq!(line(&board, &mut told), 60.);
+
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| tab.go_to_board(window, cx));
+        });
+        told.cx.simulate_keystrokes("home down left left right");
+        assert_eq!(line(&board, &mut told), 55.);
+        asks(&wire, &mut told, with(parts));
+        assert_eq!(line(&board, &mut told), 55.);
+        told.cx.simulate_keystrokes("enter");
+        told.cx.run_until_parked();
+        assert!(wire.tab.read_with(told.cx, |tab, _| tab.shows_a_picture()));
+        told.cx.simulate_keystrokes("right home escape");
+        assert!(!wire.tab.read_with(told.cx, |tab, _| tab.shows_a_picture()));
+        assert_eq!(line(&board, &mut told), 55.);
+
+        fs::remove_file(shed.join("green.svg")).unwrap();
+        let alone =
+            json!([{"picture": {"file": "ripe.svg", "before": "green.svg", "text": "Now"}}]);
+        asks(&wire, &mut told, with(alone));
+        told.until(|cx| state(&board, "green.svg", cx) == MISSING);
+        assert_eq!(state(&board, "ripe.svg", told.cx), "200 wide");
+        drop((board, wire));
         told.end();
     }
 

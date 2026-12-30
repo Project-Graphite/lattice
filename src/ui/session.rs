@@ -22,7 +22,7 @@ use crate::agents::conversation::Conversation;
 use crate::agents::options::Picks;
 use crate::agents::transcript::{self, Transcript};
 use crate::agents::{Agent, Origin, SessionRecord, antigravity, launch};
-use crate::board::Opens;
+use crate::board::{Kept, Opens};
 use crate::files;
 use crate::live::{self, Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
@@ -198,6 +198,8 @@ pub struct SessionTab {
     remarks: Remarks,
     details: Option<Entity<SessionDetails>>,
     board: Option<Entity<BoardView>>,
+    earlier: Vec<Kept>,
+    past: Option<Entity<BoardView>>,
     pulls_edge: bool,
     is_squat: Rc<Cell<bool>>,
     _reading: Option<Task<()>>,
@@ -252,6 +254,8 @@ impl SessionTab {
             remarks: Remarks::default(),
             details: None,
             board: None,
+            earlier: Vec::new(),
+            past: None,
             pulls_edge: false,
             is_squat: Rc::default(),
             _observation: App::observe(cx, &hub, move |_, cx| {

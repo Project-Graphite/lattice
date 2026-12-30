@@ -25,9 +25,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub(super) use comparing::{Pair, nudged};
+
 mod asking;
 mod commenting;
+mod comparing;
 mod copying;
+mod looking;
 mod picturing;
 mod placing;
 mod reaching;
@@ -56,6 +60,8 @@ impl Render for Edge {
 pub struct BoardView {
     pub(super) tab: WeakEntity<SessionTab>,
     pub(super) kept: Kept,
+    is_earlier: bool,
+    has_newer: bool,
     pub(super) follows: Option<Task<()>>,
     before: Option<(Board, Instant)>,
     unfolded: Option<(Vec<Fold>, Instant)>,
@@ -70,6 +76,7 @@ pub struct BoardView {
     drawing: Option<Task<()>>,
     hung: HashMap<String, picturing::Hung>,
     hanging: Option<Task<()>>,
+    lines: HashMap<String, f32>,
     scroll: ScrollHandle,
     _closing: Subscription,
 }
@@ -93,6 +100,8 @@ impl BoardView {
             }),
             tab,
             kept,
+            is_earlier: false,
+            has_newer: false,
             follows: None,
             before: None,
             unfolded: None,
@@ -107,6 +116,7 @@ impl BoardView {
             drawing: None,
             hung: HashMap::new(),
             hanging: None,
+            lines: HashMap::new(),
             scroll: ScrollHandle::new(),
         };
         view.read_notes(cx);
@@ -134,10 +144,12 @@ impl BoardView {
         let_go(gone.map(|(_, picture)| picture).collect::<Vec<_>>(), cx);
         let gone = self
             .hung
-            .extract_if(|file, _| !board.pictures().any(|known| known.file == *file));
+            .extract_if(|file, _| !board.files().any(|known| known == file));
         for (_, mut hung) in gone.collect::<Vec<_>>() {
             hung.let_go(cx);
         }
+        self.lines
+            .retain(|file, _| board.files().any(|known| known == file));
         cx.notify();
     }
 
@@ -161,7 +173,7 @@ impl BoardView {
 
     fn keep(&self, cx: &mut Context<Self>) {
         cx.notify();
-        let Some(tab) = self.tab.upgrade() else {
+        let Some(tab) = self.tab.upgrade().filter(|_| !self.is_earlier) else {
             return;
         };
         let tab = tab.read(cx);
@@ -434,7 +446,7 @@ impl BoardView {
                     this.offer(Some(&asked), event.position, window, cx);
                 }),
             )
-            .child(self.comment_button(spot, cx))
+            .children((!self.is_earlier).then(|| self.comment_button(spot, cx)))
     }
 
     fn cards(&self, section: &Section, window: &Window, cx: &Context<Self>) -> Div {
@@ -672,7 +684,10 @@ impl BoardView {
                 let question = self.question(section, question, window, cx);
                 Some(question.into_any_element())
             }
-            Holds::Picture(picture) => Some(self.picture(key, picture, cx).into_any_element()),
+            Holds::Picture(picture) => {
+                let picture = self.picture(section, picture, window, cx);
+                Some(picture.into_any_element())
+            }
             Holds::Column(_) => Some(self.cards(section, window, cx).into_any_element()),
             Holds::Timeline(_) => Some(self.timeline(section, window, cx).into_any_element()),
         };
@@ -732,12 +747,16 @@ impl Render for BoardView {
         let told = tab.map(|tab| {
             let tab = tab.read(cx);
             let commented = tab.commented(&self.kept.comments, cx);
-            (commented, tab.answers_in(&self.kept, cx))
+            match self.is_earlier {
+                true => (commented.only_read(), asking::Answers::default()),
+                false => (commented, tab.answers_in(&self.kept, cx)),
+            }
         });
         (self.commented, self.answers) = told.unwrap_or_default();
         let Kept {
             board, changed_ms, ..
         } = &self.kept;
+        let ink = ink(cx);
         let tab = self.tab.clone();
         let sections = board.sections();
         let parts = sections.chunk_by(|one, next| one.part == next.part);
@@ -773,19 +792,21 @@ impl Render for BoardView {
                     .gap_2()
                     .child(
                         headline(14., board.title.clone())
+                            .when(self.is_earlier, |this| this.text_color(ink.muted))
                             .flex_1()
                             .min_w_0()
                             .truncate(),
                     )
                     .child(quiet(11.5, ago(*changed_ms), cx).flex_shrink_0())
-                    .child(h_flex().children(turn).child(
+                    .child(h_flex().children(self.looks_back(cx)).children(turn).child(
                         tool("close-board", IconName::Close, "Close the board").on_click(
-                            move |_, _, cx| {
-                                tab.update(cx, |tab, cx| tab.turn_board(cx)).ok();
+                            move |_, window, cx| {
+                                tab.update(cx, |tab, cx| tab.press_board(window, cx)).ok();
                             },
                         ),
                     )),
             )
+            .children(self.earlier_bar(cx))
             .child(
                 div()
                     .relative()
@@ -824,11 +845,22 @@ impl SessionTab {
             }
         }
         self.follow_comments(old.as_ref(), cx);
+        if let Some(past) = &self.past {
+            let now = self.board.as_ref().map(|board| &board.read(cx).kept.board);
+            let has_changed = now != old.as_ref().map(|old| &old.board);
+            let stands = now.is_some();
+            past.update(cx, |past, cx| {
+                past.has_newer = stands && (past.has_newer || has_changed);
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 
     pub(super) fn fetch_board(&mut self, cx: &mut Context<Self>) {
         self.board = None;
+        self.past = None;
+        self.read_earlier(cx);
         let data = &self.hub.read(cx).paths.data;
         let kept = self.id.as_ref().and_then(|id| Kept::of(data, id));
         self.show_board(kept, cx);
@@ -841,13 +873,13 @@ impl SessionTab {
         let kept = Kept::of(&data, session);
         let is_new = (said["action"] == "show" || said["action"] == "change") && answer.is_ok();
         let pictures = kept.iter().filter(|_| is_new);
-        let pictures = pictures.flat_map(|kept| kept.board.pictures());
-        let pictures = pictures.map(|picture| picture.file.clone());
+        let pictures = pictures.flat_map(|kept| kept.board.files().cloned());
         let pictures = pictures.collect::<Vec<_>>();
         let diagrams = kept.iter().filter(|_| is_new);
         let diagrams = diagrams.flat_map(|kept| kept.board.diagrams().cloned());
         let diagrams = diagrams.collect::<Vec<_>>();
         if self.id.as_deref() == Some(session) && (is_new || kept.is_none()) {
+            self.read_earlier(cx);
             self.show_board(kept, cx);
         }
         let reach = self.reach_of_pictures(cx);
@@ -881,6 +913,13 @@ impl SessionTab {
     }
 
     pub(super) fn turn_board(&mut self, cx: &mut Context<Self>) {
+        let was_past = self.past.take().is_some();
+        if self.board.is_none() {
+            if let Some(last) = self.earlier.last().filter(|_| !was_past).cloned() {
+                self.show_earlier(last, cx);
+            }
+            return cx.notify();
+        }
         self.change_board(
             |kept| {
                 kept.is_closed = !kept.is_closed;
@@ -892,7 +931,17 @@ impl SessionTab {
     }
 
     pub(super) fn board_button(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let kept = &self.board.as_ref()?.read(cx).kept;
+        let Some(board) = &self.board else {
+            let tip = match self.past.is_some() {
+                true => "Close the board",
+                false => "Show earlier boards",
+            };
+            let button = tool("board", IconName::SquareKanban, tip)
+                .selected(self.past.is_some())
+                .on_click(cx.listener(|this, _, window, cx| this.press_board(window, cx)));
+            return (!self.earlier.is_empty()).then(|| div().child(button));
+        };
+        let kept = &board.read(cx).kept;
         let is_closed = kept.is_closed;
         let is_open = is_closed && kept.awaits();
         let has_unsent = is_closed && !self.answers_in(kept, cx).chosen.is_empty();
@@ -911,7 +960,7 @@ impl SessionTab {
                 .child(
                     tool("board", IconName::SquareKanban, tip)
                         .selected(!is_closed)
-                        .on_click(cx.listener(|this, _, _, cx| this.turn_board(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.press_board(window, cx))),
                 )
                 .when(has_news, |this| {
                     this.child(
@@ -965,6 +1014,7 @@ impl SessionTab {
         let ink = ink(cx);
         let board = self.board.clone();
         let board = board.filter(|board| !board.read(cx).kept.is_closed);
+        let board = self.past.clone().or(board);
         let details = self.details.clone();
         if board.is_none() && details.is_none() {
             return None;

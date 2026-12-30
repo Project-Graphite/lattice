@@ -34,7 +34,7 @@ impl BoardView {
             sections.any(|section| section.spot == **spot && section.can_fold())
         };
         let mut items = Vec::new();
-        if let Some(commented) = spot.cloned() {
+        if let Some(commented) = spot.filter(|_| !self.is_earlier).cloned() {
             let write = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.comment_on(&commented, window, cx);
             };
@@ -49,7 +49,10 @@ impl BoardView {
                 let answer = self.kept.answer_to(&section.spot);
                 Some(copies("Copy question", copying::section(section, answer)))
             }
-            Holds::Picture(picture) => Some(copies("Copy picture path", picture.file.clone())),
+            Holds::Picture(picture) => Some(match &picture.before {
+                Some(before) => copies("Copy picture paths", format!("{before}\n{}", picture.file)),
+                None => copies("Copy picture path", picture.file.clone()),
+            }),
             _ => None,
         }));
         if let Some(opens) = spot.and_then(|spot| board.opens(spot)).cloned() {
@@ -180,11 +183,21 @@ impl BoardView {
         let Keystroke { key, modifiers, .. } = &event.keystroke;
         let asks = key == "menu" || key == "f10" && modifiers.shift;
         if key == "enter" && modifiers.secondary(cx) && modifiers.number_of_modifiers() == 1 {
-            self.send_answers(window, cx);
+            if !self.is_earlier {
+                self.send_answers(window, cx);
+            }
             return cx.stop_propagation();
         }
         if modifiers.modified() && !asks {
             return;
+        }
+        if matches!(key.as_str(), "[" | "]") {
+            self.step(key == "]", window, cx);
+            return cx.stop_propagation();
+        }
+        if key == "escape" && self.is_earlier {
+            self.leave_past(window, cx);
+            return cx.stop_propagation();
         }
         let spots = self.spots();
         let chosen = self.chosen.clone();
@@ -200,12 +213,20 @@ impl BoardView {
                 let Some(chosen) = chosen else { return };
                 let opens = self.kept.board.opens(&chosen).cloned();
                 match key.as_str() {
+                    "left" | "right" if chosen.kind == Kind::Picture && chosen.card.is_some() => {
+                        self.nudge(&chosen, key == "right", cx);
+                    }
+                    "enter" | "space" if chosen.kind == Kind::Picture && chosen.card.is_some() => {
+                        self.enlarge(&chosen, window, cx);
+                    }
                     "left" if chosen.card.is_some() => self.choose(chosen.section(), cx),
                     "left" if self.kept.fold_of(&chosen).is_none() => self.turn(&chosen, cx),
                     "right" if self.kept.fold_of(&chosen).is_some() => self.turn(&chosen, cx),
                     "left" | "right" => {}
                     "enter" | "space" if chosen.kind == Kind::Question && chosen.card.is_some() => {
-                        self.answer_with(chosen, window, cx);
+                        if !self.is_earlier {
+                            self.answer_with(chosen, window, cx);
+                        }
                     }
                     "enter" | "space"
                         if opens.is_some() && (key == "enter" || chosen.kind == Kind::Progress) =>
@@ -238,11 +259,14 @@ impl BoardView {
 
 impl SessionTab {
     pub fn has_board(&self) -> bool {
-        self.board.is_some()
+        self.board.is_some() || !self.earlier.is_empty()
     }
 
     pub fn go_to_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(board) = self.board.clone() else {
+        if self.board.is_none() && self.past.is_none() {
+            self.turn_board(cx);
+        }
+        let Some(board) = self.past.clone().or_else(|| self.board.clone()) else {
             return self.hub.say("This session has no board", cx);
         };
         let shown = board.read(cx);
