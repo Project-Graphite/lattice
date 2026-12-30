@@ -493,6 +493,60 @@
                   "kind",
                   "points"
                 ]
+              },
+              "question": {
+                "type": "object",
+                "description": "A decision for the person: one short question with two to four choices. The choice they press reaches you as a message, and read shows it, so go on or end your turn. It is no permission to run anything.",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "description": "One line"
+                  },
+                  "choices": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "description": "A few words"
+                        },
+                        "why": {
+                          "type": "string",
+                          "description": "What speaks for it, in a few words"
+                        },
+                        "recommended": {
+                          "type": "boolean",
+                          "description": "On one choice at most"
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "text",
+                  "choices"
+                ]
+              },
+              "picture": {
+                "type": "object",
+                "description": "A picture file from this PC. Six on a board at most.",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "description": "Path of a png, jpg, gif, webp, bmp, ico or svg up to 16 MB in this session's folders, or in Claude Code's scratchpad"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "One line below it"
+                  }
+                },
+                "required": [
+                  "file"
+                ]
               }
             }
           }
@@ -505,7 +559,7 @@
             "properties": {
               "card": {
                 "type": "string",
-                "description": "The words of the card, step or bar to alter, exactly as they stand on the board. A new card when left out."
+                "description": "The words of the card, step or bar to alter, exactly as they stand on the board. A new card when left out. A question by its text or a picture by its file, only to remove it."
               },
               "to": {
                 "type": "string",
@@ -547,6 +601,14 @@
                   }
                 }
               },
+              "question": {
+                "type": "object",
+                "description": "A question to add on top, or to put in place of the one with the same text, written as in parts"
+              },
+              "picture": {
+                "type": "object",
+                "description": "A picture to add at the end, or to put in place of the one with the same file, written as in parts"
+              },
               "remove": {
                 "type": "boolean",
                 "description": "Takes it off the board"
@@ -560,6 +622,6 @@
       ]
     },
     "whenToUse": "When work has several parts to follow, options to compare, or steps, dates or a structure to keep in view, without being asked, and again whenever something on the board changes. Not for a short answer.",
-    "searchHint": "board tasks kanban table timeline comparison diagram side panel Lattice"
+    "searchHint": "board tasks kanban table timeline comparison diagram question decision picture side panel Lattice"
   }
 ]

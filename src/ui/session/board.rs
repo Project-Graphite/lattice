@@ -25,8 +25,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod asking;
 mod commenting;
 mod copying;
+mod picturing;
 mod reaching;
 
 const WIDTH: f32 = 340.;
@@ -64,6 +66,8 @@ pub struct BoardView {
     focus: FocusHandle,
     pictures: HashMap<String, (Look, Option<Arc<Drawn>>)>,
     drawing: Option<Task<()>>,
+    hung: HashMap<String, picturing::Hung>,
+    hanging: Option<Task<()>>,
     scroll: ScrollHandle,
     _closing: Subscription,
 }
@@ -81,6 +85,9 @@ impl BoardView {
         let mut view = Self {
             _closing: cx.on_release(|this, cx| {
                 let_go(this.pictures.drain().map(|(_, picture)| picture), cx);
+                for hung in this.hung.values_mut() {
+                    hung.let_go(cx);
+                }
             }),
             tab,
             kept,
@@ -95,6 +102,8 @@ impl BoardView {
             focus: cx.focus_handle(),
             pictures: HashMap::new(),
             drawing: None,
+            hung: HashMap::new(),
+            hanging: None,
             scroll: ScrollHandle::new(),
         };
         view.read_notes(cx);
@@ -104,6 +113,7 @@ impl BoardView {
 
     fn take(&mut self, kept: Kept, cx: &mut Context<Self>) {
         self.change(kept, cx);
+        self.look_again();
         self.follow(cx);
     }
 
@@ -119,6 +129,12 @@ impl BoardView {
             .pictures
             .extract_if(|source, _| !board.diagrams().any(|known| known == source));
         let_go(gone.map(|(_, picture)| picture).collect::<Vec<_>>(), cx);
+        let gone = self
+            .hung
+            .extract_if(|file, _| !board.pictures().any(|known| known.file == *file));
+        for (_, mut hung) in gone.collect::<Vec<_>>() {
+            hung.let_go(cx);
+        }
         cx.notify();
     }
 
@@ -351,7 +367,7 @@ impl BoardView {
         icon(glyph, 12.).text_color(color)
     }
 
-    fn reached(
+    fn placed(
         &self,
         spot: &Spot,
         element: Div,
@@ -364,15 +380,34 @@ impl BoardView {
         let line = BoxShadow::new(px(0.), px(0.), ink.text)
             .spread_radius(px(1.5))
             .inset();
-        let (commented, asked) = (spot.clone(), spot.clone());
         let is_anchor = self.anchor().as_ref() == Some(spot);
         let (places, scroll, view) = (self.places.clone(), self.scroll.clone(), cx.weak_entity());
         let placed = spot.clone();
         element
             .id(("spot", hashed(spot)))
             .relative()
-            .group("spot")
             .when(is_chosen || is_written, |this| this.shadow(vec![line]))
+            .on_prepaint(move |place, window, cx| {
+                let place = Bounds::new(place.origin - scroll.offset(), place.size);
+                let before = places.borrow_mut().insert(placed, place);
+                if is_anchor && before != Some(place) {
+                    window.defer(cx, move |_, cx| {
+                        view.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            })
+    }
+
+    fn reached(
+        &self,
+        spot: &Spot,
+        element: Div,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let (commented, asked) = (spot.clone(), spot.clone());
+        self.placed(spot, element, window, cx)
+            .group("spot")
             .on_action(cx.listener(move |this, _: &WriteNote, window, cx| {
                 this.comment_on(&commented, window, cx);
             }))
@@ -383,15 +418,6 @@ impl BoardView {
                     this.offer(Some(&asked), event.position, window, cx);
                 }),
             )
-            .on_prepaint(move |place, window, cx| {
-                let place = Bounds::new(place.origin - scroll.offset(), place.size);
-                let before = places.borrow_mut().insert(placed, place);
-                if is_anchor && before != Some(place) {
-                    window.defer(cx, move |_, cx| {
-                        view.update(cx, |_, cx| cx.notify()).ok();
-                    });
-                }
-            })
             .child(self.comment_button(spot, cx))
     }
 
@@ -624,6 +650,11 @@ impl BoardView {
             Holds::Diagram(source) => self.diagram(key, source, cx),
             Holds::Progress(bars) => Some(progress(bars, cx).into_any_element()),
             Holds::Chart(drawn) => Some(chart(drawn, cx).into_any_element()),
+            Holds::Question(question) => {
+                let question = self.question(section, question, window, cx);
+                Some(question.into_any_element())
+            }
+            Holds::Picture(picture) => Some(self.picture(key, picture, cx).into_any_element()),
             Holds::Column(_) => Some(self.cards(section, window, cx).into_any_element()),
             Holds::Timeline(_) => Some(self.timeline(section, window, cx).into_any_element()),
         };
@@ -638,7 +669,7 @@ impl BoardView {
         let part = &self.kept.board.parts[section.part];
         let is_known = |before: &Board| is_folded || before.has_words(part);
         let glows = has_words.then(|| self.glows(spot, &section.marks(), is_known, window, cx));
-        let head = is_folded || !matches!(section.holds, Holds::Text(_));
+        let head = is_folded || !matches!(section.holds, Holds::Text(_) | Holds::Question(_));
         let asked = spot.clone();
         v_flex()
             .id(("section", key))
@@ -678,6 +709,7 @@ impl BoardView {
 impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.draw_next(cx);
+        self.hang_next(cx);
         let tab = self.tab.upgrade();
         self.commented = tab
             .map(|tab| tab.read(cx).commented(&self.kept.comments, cx))
@@ -786,12 +818,17 @@ impl SessionTab {
         let answer = board::answer(said, &data, session, now_ms());
         let kept = Kept::of(&data, session);
         let is_new = (said["action"] == "show" || said["action"] == "change") && answer.is_ok();
+        let pictures = kept.iter().filter(|_| is_new);
+        let pictures = pictures.flat_map(|kept| kept.board.pictures());
+        let pictures = pictures.map(|picture| picture.file.clone());
+        let pictures = pictures.collect::<Vec<_>>();
         let diagrams = kept.iter().filter(|_| is_new);
         let diagrams = diagrams.flat_map(|kept| kept.board.diagrams().cloned());
         let diagrams = diagrams.collect::<Vec<_>>();
         if self.id.as_deref() == Some(session) && (is_new || kept.is_none()) {
             self.show_board(kept, cx);
         }
+        let reach = self.reach_of_pictures(cx);
         let look = Look {
             ink: ink(cx),
             text: TEXT,
@@ -799,13 +836,19 @@ impl SessionTab {
         let renderer = cx.svg_renderer();
         let trying = async move {
             let mut sources = diagrams.into_iter();
-            sources.any(|source| drawn(source, look, renderer.clone()).is_none())
+            let has_failed = sources.any(|source| drawn(source, look, renderer.clone()).is_none());
+            let missing = pictures.into_iter().filter_map(|file| {
+                let problem = picturing::problem_with(&file, &reach, renderer.clone())?;
+                Some(format!(". The picture {file} is not shown: {problem}"))
+            });
+            (has_failed, missing.collect::<String>())
         };
-        spawn_then(cx, trying, move |this, has_failed, _| {
+        spawn_then(cx, trying, move |this, (has_failed, missing), _| {
             let mut seen = answer.unwrap_or_else(|problem| problem);
             if has_failed {
                 seen += ". A diagram on it could not be drawn, so its source shows instead. Lattice draws Mermaid flowcharts and sequence diagrams";
             }
+            seen += &missing;
             this.tell_agent(Command::Seen {
                 key,
                 seen,
@@ -828,10 +871,13 @@ impl SessionTab {
 
     pub(super) fn board_button(&self, cx: &mut Context<Self>) -> Option<Div> {
         let kept = &self.board.as_ref()?.read(cx).kept;
-        let (is_closed, has_news) = (kept.is_closed, kept.has_news);
+        let is_closed = kept.is_closed;
+        let awaits = is_closed && kept.awaits();
+        let has_news = kept.has_news || awaits;
         let tip = match (is_closed, has_news) {
             (false, _) => "Close the board",
             (true, false) => "Show the board",
+            (true, true) if awaits => "Answer the question on the board",
             (true, true) => "Show updated board",
         };
         Some(
@@ -1247,11 +1293,11 @@ mod tests {
         told.end();
     }
 
-    fn board_of(tab: &Entity<SessionTab>, told: &mut Told) -> Entity<BoardView> {
+    pub fn board_of(tab: &Entity<SessionTab>, told: &mut Told) -> Entity<BoardView> {
         tab.read_with(told.cx, |tab, _| tab.board.clone().unwrap())
     }
 
-    fn place_of(board: &Entity<BoardView>, text: &str, told: &mut Told) -> Bounds<Pixels> {
+    pub fn place_of(board: &Entity<BoardView>, text: &str, told: &mut Told) -> Bounds<Pixels> {
         board.read_with(told.cx, |board, _| {
             let places = board.places.borrow();
             let mut places = places.iter();

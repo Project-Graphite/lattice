@@ -50,7 +50,9 @@ terminal and in conversation view, Antigravity only in conversation view. With t
 - read the errors, warnings and failed requests of a web tab since the agent first used it, on Windows
 - run JavaScript in a page of this computer, such as `http://localhost:3000`. Other addresses are refused
 - draw and update a visual board for that session. A card on it can follow a terminal the agent opened or the checks of a
-  pull request, and Lattice then keeps its mark current
+  pull request, and Lattice then keeps its mark current. A question on it sends your choice to the agent as a message and
+  runs nothing. A picture on it comes from the session's folders on this PC, never from the web or a network path, and a
+  link that leads out of those folders is refused
 - close the web tabs and terminals it opened itself, until you click or type in one, pin it or use its address bar. Your
   own tabs stay open
 

@@ -14,6 +14,7 @@ use crate::ui::session::entries::Row;
 use crate::ui::session::{SessionEvent, SessionTab};
 use crate::ui::{heading, icon, now_ms, tool};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -22,13 +23,23 @@ const BOX_HEIGHT: Pixels = px(130.);
 const BRIDGED_WITHIN_MS: u64 = 20_000;
 const ONCE_READY: &str = "Sent when the agent is ready";
 
-struct Shown {
-    comment: Comment,
-    state: &'static str,
-    why: Option<&'static str>,
+pub(super) struct Shown {
+    pub(super) comment: Comment,
+    pub(super) state: &'static str,
+    pub(super) why: Option<&'static str>,
     waits: Option<u64>,
     is_going: bool,
     can_send: bool,
+}
+
+impl Shown {
+    fn fails(&self) -> bool {
+        self.comment.went == Went::Unsent && self.waits.is_none() && !self.is_going
+    }
+
+    pub(super) fn can_change(&self) -> bool {
+        self.comment.went == Went::Unsent && !self.is_going
+    }
 }
 
 #[derive(Default)]
@@ -42,6 +53,14 @@ impl Commented {
     pub(super) fn writes_on(&self, spot: &Spot) -> bool {
         let writing = self.writing.as_ref();
         writing.is_some_and(|(on, _)| !on.is_gone && on.spot == *spot)
+    }
+
+    pub(super) fn answer_to(&self, question: &Spot) -> Option<&Shown> {
+        let mut shown = self.shown.iter().rev();
+        shown.find(|shown| {
+            let on = &shown.comment.on;
+            on.answer.is_some() && !on.is_gone && on.spot == *question
+        })
     }
 
     pub(super) fn within(&self, section: &Spot) -> usize {
@@ -135,9 +154,13 @@ impl SessionTab {
         }
         let is_closed = !self.is_open_here();
         if is_closed && self.needs_proof(cx) {
-            return self.once_asked(window, cx, |this, is_free, window, cx| match is_free {
-                true => this.say_comment(comment, window, cx),
-                false => this.put_in_box(vec![Message::comment(comment)], window, cx),
+            let at_ms = comment.at_ms;
+            return self.once_proven(window, cx, move |this, window, cx| {
+                let mut known = this.comments(cx).iter();
+                let is_it = |known: &&Comment| known.at_ms == at_ms && known.went == Went::Unsent;
+                if let Some(comment) = known.find(is_it).cloned() {
+                    this.say_comment(comment, window, cx);
+                }
             });
         }
         let message = Message::comment(comment);
@@ -253,6 +276,9 @@ impl SessionTab {
         if board.is_some_and(|board| board.read(cx).kept.is_closed) {
             self.turn_board(cx);
         }
+        if comment.on.answer.is_some() && self.board.is_some() {
+            return;
+        }
         let mut remark = Remark::new(At::Board(comment.on, comment.at_ms), &comment.quote);
         remark.words = comment.words;
         write(self, cx.new(|_| remark), window, cx);
@@ -261,7 +287,7 @@ impl SessionTab {
         }
     }
 
-    fn remove_comment(&self, at_ms: u64, cx: &mut Context<Self>) {
+    pub(super) fn remove_comment(&self, at_ms: u64, cx: &mut Context<Self>) {
         if let Some(id) = &self.id {
             self.hub.update(cx, |hub, cx| {
                 let held = hub.held_for(id).find(|message| message.is_about(at_ms));
@@ -300,7 +326,8 @@ impl SessionTab {
             }),
             Went::Answered => true,
         };
-        let old = self.comments(cx).iter().filter(is_old);
+        let old = self.comments(cx).iter();
+        let old = old.filter(|comment| comment.on.answer.is_none() && is_old(comment));
         let old = old.map(|comment| comment.at_ms).collect::<Vec<_>>();
         if !old.is_empty() {
             self.change_board(
@@ -450,7 +477,7 @@ impl SessionTab {
         }
     }
 
-    fn is_on_its_way(&self, at_ms: u64, cx: &App) -> bool {
+    pub(super) fn is_on_its_way(&self, at_ms: u64, cx: &App) -> bool {
         let held = self.id.iter().flat_map(|id| self.hub.read(cx).held_for(id));
         let mut going = held.chain(self.on_their_way());
         going.any(|message| message.is_about(at_ms))
@@ -502,8 +529,8 @@ impl SessionTab {
             let waits = held.find(is_it).map(|message| message.number);
             let is_going = self.on_their_way().any(|message| is_it(&message));
             let (state, why) = match comment.went {
-                Went::Answered => ("Answered", None),
-                Went::Sent => ("Sent", None),
+                Went::Answered if comment.on.answer.is_none() => ("Answered", None),
+                Went::Sent | Went::Answered => ("Sent", None),
                 Went::Unsent if waits.is_some() => ("Queued", Some(self.sent_when(cx))),
                 Went::Unsent if is_going => ("Queued", Some(ONCE_READY)),
                 Went::Unsent => ("Not sent", no_agent),
@@ -540,19 +567,23 @@ fn says(text: &str, words: &str) -> bool {
 impl BoardView {
     pub(super) fn comment_on(&mut self, spot: &Spot, window: &mut Window, cx: &mut Context<Self>) {
         let board = &self.kept.board;
+        let spot = &spot.takes_comments();
         let quote = match board.card(spot) {
             Some(card) => copying::card(card),
             None => {
                 let sections = board.sections();
                 let mut sections = sections.iter();
                 let section = sections.find(|section| section.spot == *spot);
-                section.map(copying::section).unwrap_or_default()
+                section
+                    .map(|section| copying::section(section, None))
+                    .unwrap_or_default()
             }
         };
         let on = OnBoard {
             title: board.title.clone(),
             spot: spot.clone(),
             is_gone: false,
+            answer: None,
         };
         let remark = cx.new(|_| Remark::new(At::Board(on, now_ms()), &quote));
         self.tab
@@ -603,11 +634,12 @@ impl BoardView {
             why,
             waits,
             is_going,
-            can_send,
+            ..
         } = shown;
         let (at_ms, waits, is_going) = (comment.at_ms, *waits, *is_going);
         let is_unsent = comment.went == Went::Unsent;
-        let fails = is_unsent && waits.is_none() && !is_going;
+        let is_answer = comment.on.answer.is_some();
+        let fails = shown.fails();
         let mark = match comment.went {
             Went::Answered => IconName::Check,
             Went::Sent => IconName::ArrowUp,
@@ -615,8 +647,8 @@ impl BoardView {
             Went::Unsent => IconName::Clock,
         };
         let words = comment.words.replace('\n', " ");
-        let [opened, tried, sent, removed] = [(); 4].map(|()| self.tab.clone());
-        let [pressed, again, taken] = [(); 3].map(|()| comment.clone());
+        let [opened, removed] = [(); 2].map(|()| self.tab.clone());
+        let [pressed, taken] = [(); 2].map(|()| comment.clone());
         let line = h_flex()
             .id(("comment", at_ms))
             .pressable(format!("Your comment: {words}. {state}"), ink)
@@ -633,33 +665,12 @@ impl BoardView {
             .on_click(move |_, window, cx| {
                 opened
                     .update(cx, |tab, cx| match is_unsent && !is_going {
+                        true if is_answer => {}
                         true => tab.change_comment(pressed.clone(), window, cx),
                         false => tab.go_to_comment(&pressed, window, cx),
                     })
                     .ok();
             });
-        let try_again = (fails && *can_send).then(|| {
-            div()
-                .id(("try-comment", at_ms))
-                .pressable("Try again", ink)
-                .flex_none()
-                .cursor_pointer()
-                .hover(|style| style.underline())
-                .child("Try again")
-                .on_click(move |_, window, cx| {
-                    tried
-                        .update(cx, |tab, cx| tab.say_comment(again.clone(), window, cx))
-                        .ok();
-                })
-        });
-        let send_now = waits.filter(|_| *can_send).map(|number| {
-            tool(("send-comment", at_ms), IconName::ArrowUp, "Send now").on_click(
-                move |_, _, cx| {
-                    sent.update(cx, |tab, cx| tab.send_waiting(Some(number), cx))
-                        .ok();
-                },
-            )
-        });
         let cross = tool(
             ("remove-comment", at_ms),
             IconName::Close,
@@ -668,14 +679,14 @@ impl BoardView {
         let cross = cross.on_click(move |_, window, cx| {
             removed
                 .update(cx, |tab, cx| match waits {
-                    Some(_) => tab.change_comment(taken.clone(), window, cx),
-                    None => tab.remove_comment(at_ms, cx),
+                    Some(_) if !is_answer => tab.change_comment(taken.clone(), window, cx),
+                    _ => tab.remove_comment(at_ms, cx),
                 })
                 .ok();
         });
         let tools = h_flex()
             .flex_none()
-            .children(send_now)
+            .children(self.send_now(shown))
             .children((!is_going).then_some(cross))
             .when(!fails, |tools| {
                 tools
@@ -698,14 +709,46 @@ impl BoardView {
             .text_size(px(11.5))
             .font_normal()
             .child(line)
-            .children(try_again)
+            .children(self.try_again(shown, cx))
             .child(tools)
+    }
+
+    pub(super) fn try_again(&self, shown: &Shown, cx: &App) -> Option<Stateful<Div>> {
+        let (tried, again) = (self.tab.clone(), shown.comment.clone());
+        (shown.fails() && shown.can_send).then(|| {
+            div()
+                .id(("try-comment", again.at_ms))
+                .pressable("Try again", ink(cx))
+                .flex_none()
+                .cursor_pointer()
+                .hover(|style| style.underline())
+                .child("Try again")
+                .on_click(move |_, window, cx| {
+                    tried
+                        .update(cx, |tab, cx| tab.say_comment(again.clone(), window, cx))
+                        .ok();
+                })
+        })
+    }
+
+    pub(super) fn send_now(&self, shown: &Shown) -> Option<Button> {
+        let (sent, at_ms) = (self.tab.clone(), shown.comment.at_ms);
+        shown.waits.filter(|_| shown.can_send).map(|number| {
+            tool(("send-comment", at_ms), IconName::ArrowUp, "Send now").on_click(
+                move |_, _, cx| {
+                    sent.update(cx, |tab, cx| tab.send_waiting(Some(number), cx))
+                        .ok();
+                },
+            )
+        })
     }
 
     pub(super) fn comments_on(&self, spot: &Spot, cx: &App) -> Vec<Div> {
         let shown = self.commented.shown.iter();
-        let here =
-            shown.filter(|shown| !shown.comment.on.is_gone && shown.comment.on.spot == *spot);
+        let here = shown.filter(|shown| {
+            let on = &shown.comment.on;
+            on.answer.is_none() && !on.is_gone && on.spot == *spot
+        });
         let (mut lines, went) =
             here.partition::<Vec<_>, _>(|shown| shown.comment.went == Went::Unsent);
         lines.splice(..0, went.last().copied());
@@ -1042,6 +1085,7 @@ mod tests {
                             title: kept.board.title.clone(),
                             spot: kept.board.sections()[1].spot.clone(),
                             is_gone: false,
+                            answer: None,
                         },
                         quote: String::new(),
                         words: words.to_owned(),
@@ -1107,6 +1151,7 @@ mod tests {
             title: kept.board.title.clone(),
             spot: kept.board.sections()[1].spots()[0].clone(),
             is_gone: false,
+            answer: None,
         };
         assert_eq!(on.spot.label(), "Plums");
         kept.comments.push(Comment {
