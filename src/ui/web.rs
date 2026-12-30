@@ -530,6 +530,10 @@ impl WebTab {
     }
 
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            self.problem = Some("Tests open no pages".to_owned());
+            return cx.notify();
+        }
         let (theme, background) = (theme(cx), unpainted(cx));
         let [titles, loads, windows, starts, downloads, keys] =
             std::array::from_fn(|_| self.said.clone());
