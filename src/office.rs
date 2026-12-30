@@ -178,23 +178,27 @@ impl Office {
     fn media(&self, part: &str) -> Option<Answer> {
         let body = self.package.part(part)?;
         let ending = part.rsplit('.').next().unwrap_or_default().to_lowercase();
-        let kind = match ending.as_str() {
-            "png" => "image/png",
-            "jpg" | "jpeg" | "jfif" => "image/jpeg",
-            "gif" => "image/gif",
-            "bmp" | "dib" => "image/bmp",
-            "webp" => "image/webp",
-            "svg" => "image/svg+xml",
-            "emf" | "wmf" => {
-                return Some(Answer {
-                    kind: "image/bmp",
-                    body: metafile::picture(&body)?,
-                });
-            }
-            _ => return None,
-        };
+        if matches!(ending.as_str(), "emf" | "wmf") {
+            return Some(Answer {
+                kind: "image/bmp",
+                body: metafile::picture(&body)?,
+            });
+        }
+        let kind = picture_type(&ending)?;
         Some(Answer { kind, body })
     }
+}
+
+pub fn picture_type(ending: &str) -> Option<&'static str> {
+    Some(match ending {
+        "png" => "image/png",
+        "jpg" | "jpeg" | "jfif" => "image/jpeg",
+        "gif" => "image/gif",
+        "bmp" | "dib" => "image/bmp",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    })
 }
 
 pub fn decoded(text: &str) -> String {

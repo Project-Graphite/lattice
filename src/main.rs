@@ -52,6 +52,7 @@ mod menus;
 mod mixer;
 mod mods;
 mod office;
+mod pages;
 mod panes;
 #[cfg_attr(target_os = "linux", path = "linux/pictures.rs")]
 mod pictures;

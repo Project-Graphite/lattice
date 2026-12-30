@@ -69,6 +69,7 @@ pub struct Code {
     followed: usize,
     pub area: Rc<Cell<Bounds<Pixels>>>,
     _changes: [Subscription; 3],
+    _page: Option<Subscription>,
 }
 
 impl Code {
@@ -374,7 +375,11 @@ impl FileTab {
             cx.observe_global::<Theme>(Self::draw_minimap),
         ];
         let preview = Rich::of(&self.path).map(|rich| {
-            let root = language::folder_of(self.desk.read(cx), &self.path, cx);
+            let known = match rich {
+                Rich::Page => language::project_of,
+                _ => language::folder_of,
+            };
+            let root = known(self.desk.read(cx), &self.path, cx);
             Preview::new(
                 rich,
                 self.hub.clone(),
@@ -385,6 +390,10 @@ impl FileTab {
                 cx,
             )
         });
+        let page = match &preview {
+            Some(Preview::Page(page)) => Some(cx.subscribe_in(page, window, Self::hear_html)),
+            _ => None,
+        };
         self.body = Body::Text(Box::new(Code {
             editor,
             saved,
@@ -421,6 +430,7 @@ impl FileTab {
             followed: 0,
             area: Rc::default(),
             _changes: changes,
+            _page: page,
         }));
         self.load_history(cx);
         self.look_for_changes(cx);

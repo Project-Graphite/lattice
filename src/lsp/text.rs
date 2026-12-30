@@ -120,17 +120,22 @@ pub fn apply(text: &str, edits: &[TextEdit]) -> String {
     made
 }
 
-pub fn uri(path: &Path) -> String {
-    let mut uri = if cfg!(windows) { "file:///" } else { "file://" }.to_owned();
-    for byte in path.to_string_lossy().replace(MAIN_SEPARATOR, "/").bytes() {
+pub fn escaped(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for byte in text.bytes() {
         match byte {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
-                uri.push(char::from(byte));
+                escaped.push(char::from(byte));
             }
-            byte => uri.push_str(&format!("%{byte:02X}")),
+            byte => escaped.push_str(&format!("%{byte:02X}")),
         }
     }
-    uri
+    escaped
+}
+
+pub fn uri(path: &Path) -> String {
+    let start = if cfg!(windows) { "file:///" } else { "file://" };
+    start.to_owned() + &escaped(&path.to_string_lossy().replace(MAIN_SEPARATOR, "/"))
 }
 
 pub fn decoded(text: &str) -> Option<String> {

@@ -6,6 +6,7 @@ mod find;
 mod format;
 mod grow;
 mod history;
+mod html;
 pub mod language;
 pub mod lines;
 pub mod media;
@@ -32,12 +33,16 @@ use super::{Hub, HubEvent, Open, empty, icon, tool};
 use crate::direct::Until;
 use crate::files;
 use crate::local_history::{self, Why};
+use crate::lsp;
 use crate::mailbox::locked;
+use crate::menus::Listed;
 use crate::office::{Office, ending, is_office};
 use crate::settings::{Autosave, EditorSettings};
 use crate::system::{REVEAL, folded};
 use crate::theme::ink;
 use crate::ui::floating::DropdownMenu;
+use crate::ui::web::finding::Finder;
+use crate::ui::workspace::linking::{Destination, Linking};
 use crate::wsl;
 pub use commands::{GoToLine, WriteNote, palette_commands};
 use find::Bar;
@@ -51,9 +56,10 @@ use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use html::{Html, HtmlEvent};
 use media::Picture;
 use paged::Paged;
-use preview::Rich;
+use preview::{Preview, Rich};
 use safety::{Draft, Drafts, Stamp};
 use status::item;
 use std::cell::Cell;
@@ -142,6 +148,7 @@ pub struct FileTab {
     bar: Option<Bar>,
     going_to: Option<(u32, u32)>,
     hidden: bool,
+    pub covered: bool,
     is_wide: Rc<Cell<bool>>,
     autosave: Autosave,
     pub saves: usize,
@@ -157,6 +164,8 @@ pub enum FileEvent {
     Changed,
     Moved,
     Key(String),
+    Link(Open, Destination),
+    Shown,
 }
 
 impl EventEmitter<FileEvent> for FileTab {}
@@ -284,6 +293,7 @@ impl FileTab {
             bar: None,
             going_to: None,
             hidden: false,
+            covered: false,
             is_wide: Rc::new(Cell::new(true)),
             path,
             _working: None,
@@ -349,13 +359,62 @@ impl FileTab {
         }
     }
 
+    fn html(&self) -> Option<&Entity<Html>> {
+        match self.code()?.preview.as_ref()? {
+            Preview::Page(page) => Some(page),
+            _ => None,
+        }
+    }
+
+    fn shows_html(&self) -> bool {
+        self.shown != Shown::Source
+            && self.conflict.is_none()
+            && self.html().is_some()
+            && self.code().is_some_and(|code| code.comparing.is_none())
+    }
+
+    fn only_html(&self) -> Option<Entity<Html>> {
+        let is_alone = self.shown == Shown::Preview && self.shows_html();
+        self.html().filter(|_| is_alone).cloned()
+    }
+
     pub fn is_page(&self) -> bool {
-        self.page().is_some()
+        self.page().is_some() || self.shows_html()
     }
 
     pub fn release(&self, cx: &App) {
         if let Some(page) = self.page() {
             page.read(cx).release(cx);
+        } else if let Some(page) = self.html() {
+            page.read(cx).release(cx);
+        }
+    }
+
+    pub fn offer(&self, places: Vec<Listed<Linking>>, cx: &App) {
+        if let Some(page) = self.html() {
+            page.read(cx).offer(places, cx);
+        }
+    }
+
+    fn hear_html(
+        &mut self,
+        _: &Entity<Html>,
+        event: &HtmlEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            HtmlEvent::Link(open, to) => cx.emit(FileEvent::Link(open.clone(), *to)),
+            HtmlEvent::Key(key) => match key.as_str() {
+                "find" => {
+                    if let Some(page) = self.html().cloned() {
+                        page.update(cx, |page, cx| page.find(Finder::open, window, cx));
+                    }
+                }
+                "save" => self.save(cx),
+                "preview" => self.toggle_preview(window, cx),
+                _ => cx.emit(FileEvent::Key(key.clone())),
+            },
         }
     }
 
@@ -539,7 +598,8 @@ impl FileTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Body {
-        let (hub, path, shown) = (self.hub.clone(), self.path.clone(), !self.hidden);
+        let (hub, path) = (self.hub.clone(), self.path.clone());
+        let shown = !self.hidden && !self.covered;
         let page = cx.new(|cx| {
             let mut page = office::Page::new(hub, path, office, stamp, window, cx);
             page.show(shown, window, cx);
@@ -554,6 +614,7 @@ impl FileTab {
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.body {
             Body::Text(code) if self.shown != Shown::Preview && self.conflict.is_none() => {
+                self.release(cx);
                 code.editor
                     .update(cx, |editor, cx| editor.focus(window, cx));
             }
@@ -613,9 +674,6 @@ impl FileTab {
     pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         if shown == self.hidden {
             self.hidden = !shown;
-            if let Some(page) = self.page().cloned() {
-                page.update(cx, |page, cx| page.show(shown, window, cx));
-            }
             if shown {
                 self.watch(window, cx);
                 self.load_history(cx);
@@ -624,6 +682,21 @@ impl FileTab {
                 self._watching = None;
                 self.leave(cx);
             }
+        }
+        self.show_page(window, cx);
+    }
+
+    fn shows_html_now(&self) -> bool {
+        self.shows_html() && !self.hidden && !self.covered
+    }
+
+    fn show_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_open = !self.hidden && !self.covered;
+        if let Some(page) = self.page().cloned() {
+            page.update(cx, |page, cx| page.show(is_open, window, cx));
+        } else if let Some(page) = self.html().cloned() {
+            let is_shown = self.shows_html_now();
+            page.update(cx, |page, cx| page.show(is_shown, window, cx));
         }
     }
 
@@ -1225,6 +1298,15 @@ impl FileTab {
         cx.notify();
     }
 
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = if self.shown == Shown::Source {
+            Shown::Preview
+        } else {
+            Shown::Source
+        };
+        self.show_as(next, window, cx);
+    }
+
     fn options(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
         let settings = self.settings(cx).clone();
@@ -1278,6 +1360,19 @@ impl FileTab {
                         }))
                 }))
             })
+            .when(
+                self.html().is_some() && self.hub.read(cx).on("web"),
+                |this| {
+                    this.child(
+                        tool("in-browser", IconName::Globe, "Open in browser").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                let (url, private) = (lsp::text::uri(&this.path), false);
+                                this.hub.open(Open::Tab { url, private }, cx);
+                            }),
+                        ),
+                    )
+                },
+            )
             .when(self.code().is_some_and(Code::in_git), |this| {
                 this.child(
                     tool(
@@ -1414,6 +1509,13 @@ impl Render for FileTab {
                 Body::Text(_) => window.request_animation_frame(),
                 _ => {}
             }
+        }
+        let is_shown = self.html().map(|page| page.read(cx).is_shown());
+        if is_shown.is_some_and(|is_shown| is_shown != self.shows_html_now()) {
+            cx.defer_in(window, |this, window, cx| {
+                this.show_page(window, cx);
+                cx.emit(FileEvent::Shown);
+            });
         }
         let header = self.header(cx);
         if let Some(tidied) = self.code_mut().and_then(|code| code.tidied.take()) {

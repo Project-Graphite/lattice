@@ -445,10 +445,16 @@ impl Workspace {
 
     pub(super) fn offer_places(&self, window: &Window, cx: &App) {
         for id in self.shown_tabs(cx) {
-            if let Some(View::Web(view) | View::Strata(view)) = self.view(id)
-                && let Some(pane) = self.holder(id)
-            {
-                view.read(cx).offer(self.page_places(pane, window, cx), cx);
+            let Some(pane) = self.holder(id) else {
+                continue;
+            };
+            let places = || self.page_places(pane, window, cx);
+            match self.view(id) {
+                Some(View::Web(view) | View::Strata(view)) => view.read(cx).offer(places(), cx),
+                Some(View::File(view)) if view.read(cx).is_page() => {
+                    view.read(cx).offer(places(), cx);
+                }
+                _ => {}
             }
         }
     }

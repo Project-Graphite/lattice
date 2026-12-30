@@ -256,22 +256,22 @@ impl Offered {
     }
 }
 
+fn deepest<'a>(folders: impl Iterator<Item = &'a PathBuf>, path: &Path) -> Option<PathBuf> {
+    folders
+        .filter(|folder| path.starts_with(folder))
+        .max_by_key(|folder| folder.components().count())
+        .cloned()
+}
+
+pub fn project_of(desk: &Desk, path: &Path, cx: &App) -> Option<PathBuf> {
+    deepest(desk.roots(cx).iter(), path)
+}
+
 pub fn folder_of(desk: &Desk, path: &Path, cx: &App) -> Option<PathBuf> {
     let hub = desk.hub.read(cx);
-    let deepest = |folders: &mut dyn Iterator<Item = &PathBuf>| {
-        folders
-            .filter(|folder| path.starts_with(folder))
-            .max_by_key(|folder| folder.components().count())
-            .cloned()
-    };
-    deepest(&mut desk.roots(cx).iter()).or_else(|| {
-        deepest(
-            &mut desk
-                .folder
-                .iter()
-                .chain(&hub.state.folders_used)
-                .chain(&hub.settings.folders),
-        )
+    project_of(desk, path, cx).or_else(|| {
+        let known = desk.folder.iter().chain(&hub.state.folders_used);
+        deepest(known.chain(&hub.settings.folders), path)
     })
 }
 

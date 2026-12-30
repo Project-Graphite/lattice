@@ -1,7 +1,8 @@
 use super::edit::{self, Change, Selections};
 use super::language;
 use super::preview::format_json;
-use super::{FileTab, Shown, grow, text};
+use super::{FileTab, grow, text};
+use crate::ui::web::finding::Finder;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{EditorState, RopeExt};
 use gpui_kit::*;
@@ -397,6 +398,12 @@ impl FileTab {
     }
 
     fn find_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.only_html() {
+            let step = |finder: &mut Finder, window: &mut Window, cx: &mut Context<Finder>| {
+                finder.step(!forward, window, cx);
+            };
+            return page.update(cx, |page, cx| page.find(step, window, cx));
+        }
         if !self.finding() {
             self.open_find(false, window, cx);
         }
@@ -447,14 +454,7 @@ impl FileTab {
         .on::<ToggleWordWrap>(|this, _, cx| {
             this.change_editor(|settings| settings.word_wrap = !settings.word_wrap, cx)
         })
-        .on::<TogglePreview>(|this, window, cx| {
-            let next = if this.shown == Shown::Source {
-                Shown::Preview
-            } else {
-                Shown::Source
-            };
-            this.show_as(next, window, cx)
-        })
+        .on::<TogglePreview>(Self::toggle_preview)
         .on::<NextChange>(|this, _, cx| this.jump_to_change(true, cx))
         .on::<PreviousChange>(|this, _, cx| this.jump_to_change(false, cx))
         .on::<NextAgentChange>(|this, window, cx| this.step_to_change(true, window, cx))

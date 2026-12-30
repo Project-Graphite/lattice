@@ -34,7 +34,8 @@ On Windows, `lattice.exe --keepers` returns the number of sessions that are stil
 | `src/keeper/`, `src/terminal/kept.rs`, `src/ui/session/kept.rs`, `src/ui/workspace/returning.rs` | The process that keeps terminals running while Lattice restarts, its messages, and how sessions return to their tabs (Windows) |
 | `src/screen/` | A terminal's screen as text that another terminal can read back (Windows) |
 | `src/ui/`, `src/ui/parts.rs` | Main window, panels, tabs and shared UI components |
-| `src/ui/viewer/` | Code and file viewer: text, history, conflicts, formats, tables, images and hex |
+| `src/ui/viewer/` | Code and file viewer: text, history, conflicts, formats, HTML pages, tables, images and hex |
+| `src/pages.rs`, `src/ui/viewer/html.rs`, `src/engine/sealed.rs` | An HTML file shown as a page: which files it may read, its web view, and what shuts it in |
 | `src/office/`, `assets/office/` | Reads and renders Word, PowerPoint and Excel files as pages |
 | `src/lsp/` | Discovers, starts and communicates with language servers and project Prettier installations |
 | `src/files/`, `src/finder.rs`, `src/search.rs` | File operations, safe saving, filename search and full-text search |

@@ -2,21 +2,21 @@ mod agent;
 mod bars;
 mod bookmark_bar;
 mod extensions;
-mod finding;
+pub mod finding;
 mod input;
 mod loading;
 mod pages;
 mod tools;
 
 use super::browser_links::targets;
-use super::parts::HubExt;
+use super::parts::{HubExt, on_mail_in};
 use super::session::SessionTab;
-use super::web_state::{Browsing, browsing};
+use super::web_state::{Browser, Browsing, browsing};
 use super::workspace::linking::{Destination, ELSEWHERE, Linking, PRIVATELY};
 use super::{Hub, Open, agent_icon, empty, icon, tool};
 use crate::agents::Agent;
 use crate::browsers::{Saved, encoded, host, is_local, is_web};
-use crate::engine::{self, Tally};
+use crate::engine;
 use crate::frame::Frame;
 use crate::mailbox::Mailbox;
 use crate::menus::Listed;
@@ -24,6 +24,7 @@ use crate::terminal::Find;
 use crate::theme::ink;
 use agent::Guests;
 pub use agent::{Guest, Told, address};
+use finding::Finder;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -37,13 +38,14 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tools::Beside;
 use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebViewBuilder};
 
 const BETWEEN_WINDOWS: Duration = Duration::from_millis(400);
 const KEYS: &str = include_str!("web_keys.js");
+const SHORTCUTS: &str = include_str!("web_keys.json");
 const MOVES: &str = "window.navigation?.addEventListener('currententrychange', () => window.ipc.postMessage('lattice:moved'))";
 const ICON: &str = "(document.querySelector('link[rel~=\"icon\"]') || {}).href || new URL('/favicon.ico', location.href).href";
 pub const START: &str = "about:blank";
@@ -51,15 +53,29 @@ const LONGEST_SEARCH: usize = 300;
 const ENDINGS: [&str; 12] = [
     "ai", "com", "de", "dev", "edu", "eu", "fr", "gov", "io", "net", "org", "uk",
 ];
-const PAPER: wry::RGBA = (255, 255, 255, 255);
+pub const PAPER: wry::RGBA = (255, 255, 255, 255);
 
 pub fn keys(kept: &Value) -> (String, String) {
     let token = format!("{:016x}:", RandomState::new().hash_one(0));
     (
-        KEYS.replace("TOKEN", &token)
+        KEYS.replace("SHORTCUTS", SHORTCUTS.trim())
+            .replace("TOKEN", &token)
             .replace("PAGE_KEEPS", &kept.to_string()),
         token,
     )
+}
+
+pub fn shortcut(key: &str, shift: bool, alt: bool) -> Option<String> {
+    static NAMES: LazyLock<HashMap<String, String>> =
+        LazyLock::new(|| serde_json::from_str(SHORTCUTS).expect("the shortcuts are valid"));
+    let alt = if alt { "alt+" } else { "" };
+    let name = NAMES.get(&format!("{alt}{}{key}", if shift { "shift+" } else { "" }));
+    name.or_else(|| {
+        NAMES
+            .get(&format!("{alt}{key}"))
+            .filter(|_| !alt.is_empty())
+    })
+    .cloned()
 }
 
 #[derive(Default)]
@@ -112,9 +128,6 @@ enum Said {
     Icon(String),
     Key(String),
     Moved,
-    Tally(Tally),
-    Selected(String),
-    Covered(String),
     Tools,
     Inspect((i32, i32)),
     Linked(String, Linking),
@@ -145,8 +158,7 @@ pub struct WebTab {
     tools_share: f32,
     extension_share: f32,
     address: Entity<InputState>,
-    search: Option<finding::Search>,
-    hole: finding::Hole,
+    finder: Option<Entity<Finder>>,
     pub url: String,
     pub browsed: bool,
     loaded: bool,
@@ -175,7 +187,45 @@ pub struct WebTab {
 
 impl EventEmitter<WebEvent> for WebTab {}
 
-fn theme(cx: &App) -> wry::Theme {
+pub fn set_shown(view: &Entity<WebView>, shown: bool, cx: &App) -> wry::Result<bool> {
+    let view = view.read(cx);
+    if view.visible() == shown {
+        return Ok(false);
+    }
+    view.set_visible(shown)?;
+    engine::rest(view.raw(), !shown)?;
+    Ok(true)
+}
+
+pub fn release(view: &Entity<WebView>, cx: &App) -> wry::Result<()> {
+    let view = view.read(cx);
+    match view.visible() {
+        true => view.raw().focus_parent(),
+        false => Ok(()),
+    }
+}
+
+pub fn offers(
+    mut places: Vec<Listed<Linking>>,
+    elsewhere: Option<&[Browser]>,
+) -> Vec<Listed<Linking>> {
+    if elsewhere.is_some() {
+        let privately = Listed::Item(PRIVATELY.to_owned(), Linking::Privately);
+        places.extend([Listed::Line, privately]);
+    }
+    let here = Listed::Under("Open in Lattice".to_owned(), places);
+    let found = elsewhere.map(|browsers| {
+        let found = targets(browsers).into_iter();
+        let found = found.map(|target| Listed::Item(target.label, Linking::In(target.links)));
+        Listed::Under(ELSEWHERE.to_owned(), found.collect())
+    });
+    [Destination::Tab.listed(), here]
+        .into_iter()
+        .chain(found)
+        .collect()
+}
+
+pub fn theme(cx: &App) -> wry::Theme {
     if cx.theme().is_dark() {
         wry::Theme::Dark
     } else {
@@ -210,7 +260,6 @@ impl WebTab {
         });
         let browsing = browsing(&hub, cx);
         let said = Mailbox::new();
-        let inbox: Mailbox<Said> = said.clone();
         Self {
             _subscriptions: [
                 cx.subscribe_in(&address, window, |this, _, event, window, cx| match event {
@@ -228,17 +277,9 @@ impl WebTab {
                     cx.notify();
                 }),
             ],
-            _listening: cx.spawn_in(window, async move |this, cx| {
-                loop {
-                    let messages = inbox.receive().await;
-                    let heard = this.update_in(cx, |this, window, cx| {
-                        for message in messages {
-                            this.hear(message, window, cx);
-                        }
-                    });
-                    if heard.is_err() {
-                        break;
-                    }
+            _listening: on_mail_in(said.clone(), window, cx, |this, mail, window, cx| {
+                for message in mail {
+                    this.hear(message, window, cx);
                 }
             }),
             hub,
@@ -248,8 +289,7 @@ impl WebTab {
             tools_share: tools::SHARE,
             extension_share: extensions::SHARE,
             address,
-            search: None,
-            hole: finding::Hole::default(),
+            finder: None,
             url,
             browsed: false,
             loaded: false,
@@ -289,21 +329,20 @@ impl WebTab {
         self.browsing.read(cx).icon(&self.url)
     }
 
-    pub fn offer(&self, mut places: Vec<Listed<Linking>>, cx: &App) {
-        let mut offers = vec![Destination::Tab.listed()];
-        if self.driven.is_none() {
-            if !self.private {
-                let privately = Listed::Item(PRIVATELY.to_owned(), Linking::Privately);
-                places.extend([Listed::Line, privately]);
+    pub fn offer(&self, places: Vec<Listed<Linking>>, cx: &App) {
+        self.offers.replace(match self.driven {
+            Some(_) => vec![Destination::Tab.listed()],
+            None => {
+                let browsers = &self.browsing.read(cx).browsers;
+                offers(places, (!self.private).then_some(browsers))
             }
-            offers.push(Listed::Under("Open in Lattice".to_owned(), places));
+        });
+    }
+
+    pub fn open_find(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(finder) = &self.finder {
+            finder.update(cx, |finder, cx| finder.open(window, cx));
         }
-        if self.driven.is_none() && !self.private {
-            let found = targets(&self.browsing.read(cx).browsers).into_iter();
-            let found = found.map(|target| Listed::Item(target.label, Linking::In(target.links)));
-            offers.push(Listed::Under(ELSEWHERE.to_owned(), found.collect()));
-        }
-        self.offers.replace(offers);
     }
 
     fn follow(&mut self, url: String, linking: Linking, cx: &mut Context<Self>) {
@@ -341,7 +380,9 @@ impl WebTab {
                     self.with_view(cx, |view| view.raw().set_background_color(PAPER));
                 }
                 self.arrive(url, window, cx);
-                self.look(cx);
+                if let Some(finder) = &self.finder {
+                    finder.update(cx, Finder::look);
+                }
                 if !self.private {
                     let (url, title) = (self.url.clone(), self.title());
                     self.browsing
@@ -383,9 +424,6 @@ impl WebTab {
                         .update(cx, |browsing, cx| browsing.want_icon(&page, address, cx));
                 }
             }
-            Said::Tally(told) => return self.counted(told, cx),
-            Said::Selected(text) => return self.selected(&text, window, cx),
-            Said::Covered(until) => return self.uncover(&until, cx),
             Said::Tools => self.toggle_tools(window, cx),
             Said::Inspect(at) => self.inspect(at, window, cx),
             Said::Linked(url, linking) => self.follow(url, linking, cx),
@@ -493,29 +531,23 @@ impl WebTab {
         let shown = self.shown && self.suggestions.is_none();
         let beside = self.beside.as_ref().map(|beside| &beside.view);
         for view in self.view.iter().chain(beside) {
-            let view = view.read(cx);
-            if view.visible() != shown {
-                if let Err(error) = view
-                    .set_visible(shown)
-                    .and_then(|()| engine::rest(view.raw(), !shown))
-                {
-                    self.problem = Some(error.to_string());
-                }
-                if self.driven.is_some() && !shown {
-                    engine::wake(view.raw(), true).ok();
-                }
-                cx.notify();
+            match set_shown(view, shown, cx) {
+                Ok(false) => continue,
+                Ok(true) => {}
+                Err(error) => self.problem = Some(error.to_string()),
             }
+            if self.driven.is_some() && !shown {
+                engine::wake(view.read(cx).raw(), true).ok();
+            }
+            cx.notify();
         }
     }
 
     pub fn release(&mut self, cx: &mut Context<Self>) {
-        if self
-            .view
-            .as_ref()
-            .is_some_and(|view| view.read(cx).visible())
+        if let Some(view) = &self.view
+            && let Err(error) = release(view, cx)
         {
-            self.with_view(cx, |view| view.raw().focus_parent());
+            self.hub.fail(error.to_string(), cx);
         }
     }
 
@@ -612,7 +644,10 @@ impl WebTab {
                     Ok(()) => self.begin_load(cx),
                     Err(error) => eprintln!("Loading does not show: {error}"),
                 }
-                self.view = Some(cx.new(|_| view));
+                let view = cx.new(|_| view);
+                let hub = self.hub.clone();
+                self.finder = Some(cx.new(|cx| Finder::new(hub, view.clone(), window, cx)));
+                self.view = Some(view);
                 self.extend(cx);
                 if cfg!(unix) {
                     self.restyle(cx);
@@ -812,8 +847,8 @@ impl Render for WebTab {
                     this.child(v_flex().flex_1().p_2().gap_0p5().children(rows.map(
                         |(at, saved)| self.row("suggestion", at, saved, *picked == Some(at), cx),
                     )))
-                } else if let Some(view) = &self.view {
-                    let found = self.with_find(page(view, cx), view, cx);
+                } else if let Some(finder) = &self.finder {
+                    let found = v_flex().flex_1().min_h_0().child(finder.clone());
                     this.child(self.with_beside(found, window, cx))
                 } else if self.url == START {
                     this.child(self.start_page(cx))
@@ -1001,6 +1036,27 @@ mod tests {
         assert!(script.contains(&format!("post(\"{token}\" + key)")));
         assert!(script.contains("location.origin === \"https://strata.test\""));
         assert_ne!(token, keys(&Value::Null).1);
+    }
+
+    #[test]
+    fn a_page_without_a_script_presses_the_same_shortcuts() {
+        assert!(keys(&Value::Null).0.contains(SHORTCUTS.trim()));
+        for (key, shift, alt, name) in [
+            ("k", false, false, Some("palette")),
+            ("1", false, false, Some("tab1")),
+            ("1", true, false, None),
+            ("p", true, false, Some("commands")),
+            ("`", true, false, Some("newbottom")),
+            ("k", true, false, None),
+            ("n", false, true, Some("newspace")),
+            ("n", true, true, Some("newwindow")),
+            ("arrowleft", true, true, Some("focusleft")),
+            ("k", false, true, None),
+            ("c", false, false, None),
+        ] {
+            let found = shortcut(key, shift, alt);
+            assert_eq!(found.as_deref(), name, "{key} {shift} {alt}");
+        }
     }
 
     #[test]

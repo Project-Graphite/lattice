@@ -35,7 +35,7 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+Alt+M` | Move the workspace to its own window |
 | `Ctrl+Alt+Shift+M` | Move the tab to its own window |
 | `Ctrl+Shift+U` | Groups |
-| `Ctrl+F` | Find text in a terminal, conversation or web page. The wrench beside the arrows searches tool calls too |
+| `Ctrl+F` | Find text in a terminal, conversation, web page or HTML file shown as a page. The wrench beside the arrows searches tool calls too |
 | `F5`, `Ctrl+R` | In a web tab, reload the page |
 | `Ctrl+D` | In a web tab, bookmark the page or edit its bookmark |
 | `Ctrl+Alt+D` | In a web tab, show or hide the bookmark bar |

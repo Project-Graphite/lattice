@@ -1820,6 +1820,14 @@ impl Workspace {
                     let shows = |tab: &Tab| matches!(&tab.view, View::File(known) if known == view);
                     this.press_in(shows, key, window, cx);
                 }
+                FileEvent::Link(open, to) => {
+                    let shows = |tab: &Tab| matches!(&tab.view, View::File(known) if known == view);
+                    this.send_from(shows, open, *to, window, cx);
+                }
+                FileEvent::Shown => {
+                    this.settle(window, cx);
+                    cx.notify();
+                }
             });
         (View::File(view), Some(subscription))
     }
@@ -1860,11 +1868,7 @@ impl Workspace {
                     let shows = |tab: &Tab| {
                         matches!(&tab.view, View::Web(known) | View::Strata(known) if known == view)
                     };
-                    let tab = this.tabs_where(shows).next();
-                    if let Some(tab) = tab {
-                        this.come_to(tab, cx);
-                    }
-                    this.send_to(open.clone(), *to, window, cx);
+                    this.send_from(shows, open, *to, window, cx);
                 }
                 WebEvent::Offer(id, at) => {
                     let menu = match id {
@@ -1895,6 +1899,21 @@ impl Workspace {
 
     fn strata_url(&self, page: &str, cx: &App) -> String {
         format!("{}{page}", self.hub.read(cx).settings.strata_url)
+    }
+
+    fn send_from(
+        &mut self,
+        shows: impl Fn(&Tab) -> bool,
+        open: &Open,
+        to: Destination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self.tabs_where(shows).next();
+        if let Some(tab) = tab {
+            self.come_to(tab, cx);
+        }
+        self.send_to(open.clone(), to, window, cx);
     }
 
     fn press_in(
@@ -2600,7 +2619,14 @@ impl Workspace {
         self.covered = self.covers(window, cx);
         let shown = self.shown_tabs(cx);
         for tab in &self.tabs {
-            let shown = shown.contains(&tab.id) && !(self.covered && tab.view.is_page(cx));
+            let is_covered = match &tab.view {
+                View::File(view) => {
+                    view.update(cx, |view, _| view.covered = self.covered);
+                    false
+                }
+                view => self.covered && view.is_page(cx),
+            };
+            let shown = shown.contains(&tab.id) && !is_covered;
             tab.view.show(shown, window, cx);
         }
         let mut shown = self.tabs.iter().filter(|tab| shown.contains(&tab.id));
@@ -2660,8 +2686,12 @@ impl Workspace {
 
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = self.active_view();
-        if view.as_ref().is_some_and(|view| view.is_page(cx)) {
-            return window.focus(&self.focus, cx);
+        match &view {
+            Some(View::File(view)) if view.read(cx).is_page() => {
+                return view.update(cx, |view, cx| view.focus(window, cx));
+            }
+            Some(view) if view.is_page(cx) => return window.focus(&self.focus, cx),
+            _ => {}
         }
         self.release_pages(cx);
         let focus = match view {
