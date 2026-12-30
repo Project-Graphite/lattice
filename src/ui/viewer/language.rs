@@ -10,6 +10,7 @@ use crate::files;
 use crate::lsp::{Config, prettier, servers, text};
 use crate::theme::{corner, ink, mono};
 use crate::ui::asker::About;
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::ui::desk::{Desk, DeskEvent};
 use crate::ui::parts::{HubExt, Pressed, after, after_in, small_button};
 use crate::ui::viewer::commands::{Command, Handles, command};
@@ -18,7 +19,6 @@ use crate::ui::viewer::text::replace_text;
 use crate::ui::{Hub, HubEvent, Open, icon};
 use answers::{Spot, Stop, Texts};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity, SyntaxHighlighter};
 use gpui_kit::component::input::{
     self, CodeActionProvider, EditorState, GoToDefinition, Input, InputEvent, InputState,
@@ -1325,7 +1325,6 @@ impl Language {
                 .px_1()
                 .gap_1()
                 .rounded(corner(4.))
-                .cursor_pointer()
                 .hover(|style| style.bg(ink.soft))
                 .children(crumbs.into_iter().enumerate().flat_map(|(at, crumb)| {
                     let text = div()

@@ -74,7 +74,32 @@ pub fn going(menu: &Entity<PopupMenu>, to: f32) -> impl IntoElement + use<> {
 }
 
 pub fn coming(menu: &Entity<PopupMenu>, from: f32) -> impl IntoElement + use<> {
-    comes(("comes", menu.entity_id()), from, div().child(menu.clone()))
+    let rows = Rc::new(Cell::new(None));
+    let known = rows.clone();
+    let everywhere = |window: &mut Window| {
+        window.insert_hitbox(window.content_mask().bounds, HitboxBehavior::Normal)
+    };
+    let below = canvas(
+        move |_, window, _| everywhere(window),
+        move |_, outside, window, _| {
+            if let Some(rows) = known.take() {
+                window.set_cursor_style(CursorStyle::PointingHand, &rows);
+            }
+            window.set_cursor_style(CursorStyle::Arrow, &outside);
+        },
+    );
+    let above = canvas(
+        move |_, window, _| rows.set(Some(everywhere(window))),
+        |_, (), _, _| {},
+    );
+    comes(
+        ("comes", menu.entity_id()),
+        from,
+        div()
+            .child(below.absolute())
+            .child(menu.clone())
+            .child(deferred(above).with_priority(usize::MAX)),
+    )
 }
 
 #[derive(Default)]
@@ -117,7 +142,7 @@ pub trait DropdownMenu: Selectable + InteractiveElement + IntoElement + 'static 
     }
 }
 
-impl DropdownMenu for gpui_kit::component::button::Button {}
+impl DropdownMenu for super::buttons::Button {}
 
 impl Dropping {
     fn open(
@@ -193,10 +218,10 @@ mod tests {
     use super::*;
     use crate::settings::{Motion, WorkingMark};
     use crate::theme;
+    use crate::ui::buttons::Button;
     use crate::ui::motion;
     use gpui_kit::TestAppContext;
     use gpui_kit::component::Root;
-    use gpui_kit::component::button::Button;
     use gpui_kit::component::menu::PopupMenuItem;
     use std::prelude::v1::test;
 

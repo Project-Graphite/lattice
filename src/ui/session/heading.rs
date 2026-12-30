@@ -38,7 +38,6 @@ impl SessionTab {
                 .min_w(px(60.))
                 .max_w(relative(0.5))
                 .truncate()
-                .cursor_pointer()
                 .font_medium()
                 .tooltip(tip("Rename"))
                 .child(title)

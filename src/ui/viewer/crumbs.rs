@@ -1,12 +1,12 @@
 use super::FileTab;
 use crate::snippets;
 use crate::theme::ink;
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::ui::floating::DropdownMenu;
 use crate::ui::kinds::{file_icon, folder_icon};
 use crate::ui::parts::{HubExt, grows};
 use crate::ui::{Open, icon};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Sizable, h_flex};
 use gpui_kit::*;
 use std::fs;

@@ -15,11 +15,11 @@ use crate::live::{Question, answers, questions};
 use crate::risk;
 use crate::theme::{corner, ink, mono};
 use crate::tools;
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::ui::scroll::Scrolls;
 use crate::wsl;
 use beacon_core::{Decision, PendingDecision, PermissionKind, Request, redact};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollbarAxis;
 use gpui_kit::component::text::TextView;
@@ -750,7 +750,6 @@ impl RequestCard {
                             .border_color(if on { ink.text } else { ink.outline_strong })
                             .text_size(self.small())
                             .text_color(if on { ink.text } else { ink.muted })
-                            .cursor_pointer()
                             .hover(|style| style.bg(ink.raised))
                             .child(*label)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -881,7 +880,6 @@ impl RequestCard {
                                 .rounded(corner(6.))
                                 .border_1()
                                 .border_color(if chosen { ink.text } else { ink.outline_strong })
-                                .cursor_pointer()
                                 .hover(|style| style.bg(ink.raised))
                                 .child(
                                     v_flex()

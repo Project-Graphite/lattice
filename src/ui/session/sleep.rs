@@ -239,7 +239,6 @@ impl SessionTab {
         foot(cx)
             .id("asleep")
             .pressable("Wake session", ink)
-            .cursor_pointer()
             .text_color(ink.muted)
             .child(match self._waking {
                 Some(_) => motion::working(ink.muted).into_any_element(),

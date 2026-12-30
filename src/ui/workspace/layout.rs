@@ -524,6 +524,32 @@ impl Workspace {
         )
     }
 
+    pub(super) fn clear_of_dividers(
+        &self,
+        pane: u64,
+        area: Rect,
+        window: &Window,
+        cx: &App,
+    ) -> Edges<Pixels> {
+        let mut facing = self.pane(pane).facing().into_iter();
+        if !facing.any(|id| self.view(id).is_some_and(|view| view.is_page(cx))) {
+            return Edges::default();
+        }
+        let is_tall = self.is_tall(cx);
+        let is_below = pane == BOTTOM;
+        let [left, right, bottom] = self.sizes(window, cx).map(|size| size.is_some());
+        let all = self.area;
+        let meets = |one: f32, other: f32| (one - other).abs() < 1.;
+        let gap = |is_beside: bool| px(if is_beside { 3. } else { 0. });
+        Edges {
+            left: gap(!is_tall && left && meets(area.x, all.x)),
+            right: gap(!is_tall && right && meets(area.x + area.w, all.x + all.w)),
+            bottom: gap((is_tall && (left || right) || bottom && !is_below)
+                && (is_below || meets(area.y + area.h, all.y + all.h))),
+            ..Edges::default()
+        }
+    }
+
     pub(super) fn body(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let area = if pane == BOTTOM {
             self.tabs_below(window, cx).unwrap_or_default()
@@ -550,9 +576,13 @@ impl Workspace {
             None => self.home.clone().into_any_element(),
         };
         let preview = self.preview(pane, window, cx);
+        let clear = self.clear_of_dividers(pane, area, window, cx);
         div()
             .relative()
             .size_full()
+            .pl(clear.left)
+            .pr(clear.right)
+            .pb(clear.bottom)
             .overflow_hidden()
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<Dragged>, _, cx| {

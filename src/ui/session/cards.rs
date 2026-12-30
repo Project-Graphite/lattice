@@ -84,7 +84,6 @@ impl SessionTab {
             .min_h(px(32.))
             .px_3()
             .gap_2()
-            .cursor_pointer()
             .hover(|style| style.bg(ink.raised))
             .child(chevron("finding", is_open, 13.))
             .child(match is_open {

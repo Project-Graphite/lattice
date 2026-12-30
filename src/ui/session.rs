@@ -35,9 +35,9 @@ use crate::theme::ink;
 use crate::worktime::dollars;
 use crate::wsl;
 
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Backspace, Enter, IndentInline, SelectToEnd, SelectToStart};
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::menu::PopupMenu;
@@ -2146,7 +2146,6 @@ impl Render for SessionTab {
                                                 div()
                                                     .id("latest")
                                                     .pressable("Latest messages", ink)
-                                                    .cursor_pointer()
                                                     .underline()
                                                     .hover(|style| style.text_color(ink.text))
                                                     .child("Latest messages")

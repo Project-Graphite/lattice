@@ -2,7 +2,7 @@ use super::parts::{after, plural};
 use super::session::{Holds, SessionTab};
 use super::workspace::Workspace;
 use super::{Hub, HubEvent, now_ms};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::ui::buttons::{Button, ButtonVariants};
 use gpui_kit::component::{Sizable, WindowExt, h_flex};
 use gpui_kit::*;
 use std::rc::Rc;

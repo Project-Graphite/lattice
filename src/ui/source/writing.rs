@@ -1,10 +1,10 @@
 use crate::agents::words::{self, Asked};
 use crate::agents::{Agent, launch};
+use crate::ui::buttons::Button;
 use crate::ui::parts::{HubExt, spawn_then_in};
 use crate::ui::{Hub, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable;
-use gpui_kit::component::button::Button;
 use gpui_kit::*;
 
 pub struct Writer {

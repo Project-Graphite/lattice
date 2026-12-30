@@ -773,7 +773,6 @@ impl Asker {
                     .rounded_full()
                     .border_1()
                     .border_color(ink.outline)
-                    .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(ink.muted)
                     .hover(|style| style.bg(ink.raised).text_color(ink.text))

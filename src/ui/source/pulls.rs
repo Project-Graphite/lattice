@@ -470,6 +470,7 @@ impl SourcePanel {
                         .child(
                             Checkbox::new("draft")
                                 .label("Draft")
+                                .cursor_pointer()
                                 .checked(draft.get())
                                 .on_click(move |checked, window, _| {
                                     drafted.set(*checked);

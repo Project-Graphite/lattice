@@ -1,7 +1,7 @@
 use crate::mailbox::Mailbox;
 use crate::system::wide;
 use gpui_kit::{
-    App, Application, Bounds, DisplayId, Pixels, PlatformDisplay, Point, Window, point,
+    App, Application, Bounds, CursorStyle, DisplayId, Pixels, PlatformDisplay, Point, Window, point,
 };
 use std::cell::RefCell;
 use std::io;
@@ -9,38 +9,97 @@ use std::path::Path;
 use std::rc::Rc;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM,
-    POINT, RECT,
+    LRESULT, POINT, RECT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
+    CreateMutexW, GetCurrentThreadId, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows_sys::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EVENT_SYSTEM_FOREGROUND, EnumWindows, GA_ROOT, GWL_STYLE, GetAncestor, GetClientRect, GetPropW,
-    GetWindowLongPtrW, GetWindowRect, IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
-    SetPropW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WINEVENT_OUTOFCONTEXT, WM_DPICHANGED,
+    CallNextHookEx, EVENT_SYSTEM_FOREGROUND, EnumWindows, GA_ROOT, GWL_STYLE, GetAncestor,
+    GetClientRect, GetCursorPos, GetPropW, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HC_ACTION, HTCLIENT, IDC_CROSS, IDC_SIZEALL, IMAGE_CURSOR, IsIconic,
+    LR_DEFAULTSIZE, LR_SHARED, LoadImageW, MSG, PM_REMOVE, PostMessageW, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+    SetForegroundWindow, SetPropW, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    WH_GETMESSAGE, WINEVENT_OUTOFCONTEXT, WM_DPICHANGED, WM_NCHITTEST, WM_SETCURSOR, WM_USER,
     WS_CAPTION, WS_POPUP, WindowFromPoint,
 };
-use windows_sys::core::BOOL;
+use windows_sys::core::{BOOL, PCWSTR};
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 type Search = (Vec<u16>, Option<Frame>);
 
 pub const ZOOMS_LIVE: bool = true;
+pub const GRAB: CursorStyle = CursorStyle::Crosshair;
+pub const GRABBING: CursorStyle = GRAB;
+const CURSOR_CHANGED: u32 = WM_USER + 1;
 
 pub fn application() -> Application {
     gpui_kit::application()
 }
 
-pub fn prepare(_: u32) {}
+pub fn prepare(_: u32) {
+    unsafe {
+        SetWindowsHookExW(
+            WH_GETMESSAGE,
+            Some(cursor_changed),
+            std::ptr::null_mut(),
+            GetCurrentThreadId(),
+        )
+    };
+}
+
+fn cursor(name: PCWSTR) -> LPARAM {
+    let flags = LR_DEFAULTSIZE | LR_SHARED;
+    unsafe { LoadImageW(std::ptr::null_mut(), name, IMAGE_CURSOR, 0, 0, flags) as LPARAM }
+}
+
+unsafe extern "system" fn cursor_changed(code: i32, taken: WPARAM, sent: LPARAM) -> LRESULT {
+    unsafe {
+        if code == HC_ACTION as i32 && taken as u32 & PM_REMOVE != 0 {
+            let message = &mut *(sent as *mut MSG);
+            if message.message == CURSOR_CHANGED {
+                if message.lParam == cursor(IDC_CROSS) {
+                    message.lParam = cursor(IDC_SIZEALL);
+                }
+                show_cursor();
+            }
+        }
+        CallNextHookEx(std::ptr::null_mut(), code, taken, sent)
+    }
+}
+
+fn show_cursor() {
+    unsafe {
+        let holds = GetCapture();
+        let mut at = POINT::default();
+        GetCursorPos(&mut at);
+        let under = if holds.is_null() {
+            WindowFromPoint(at)
+        } else {
+            holds
+        };
+        if GetWindowThreadProcessId(under, std::ptr::null_mut()) != GetCurrentThreadId() {
+            return;
+        }
+        let part = if holds.is_null() {
+            let at = (at.y as u16 as u32) << 16 | at.x as u16 as u32;
+            SendMessageW(under, WM_NCHITTEST, 0, at as LPARAM)
+        } else {
+            HTCLIENT as LRESULT
+        };
+        PostMessageW(under, WM_SETCURSOR, under as WPARAM, part);
+    }
+}
 
 pub fn only_one(_: &Path, background: bool) -> Option<HANDLE> {
     let name = wide(&format!("Local\\{}", mark()));
@@ -289,4 +348,54 @@ pub fn follow_front() -> Mailbox<()> {
         )
     };
     changes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, PeekMessageW,
+    };
+
+    #[test]
+    fn a_changed_cursor_shows_at_once_while_the_mouse_is_held() {
+        let null = std::ptr::null_mut();
+        let class = wide("STATIC");
+        prepare(100);
+        unsafe {
+            let window = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                9,
+                9,
+                null,
+                null,
+                null,
+                null,
+            );
+            SetCapture(window);
+            PostMessageW(window, CURSOR_CHANGED, 0, cursor(IDC_CROSS));
+            let mut seen = Vec::new();
+            let mut message = MSG::default();
+            while PeekMessageW(&mut message, window, 0, 0, PM_REMOVE) != 0 {
+                if [CURSOR_CHANGED, WM_SETCURSOR].contains(&message.message) {
+                    seen.push((message.message, message.lParam));
+                }
+            }
+            ReleaseCapture();
+            DestroyWindow(window);
+            assert_eq!(
+                seen,
+                [
+                    (CURSOR_CHANGED, cursor(IDC_SIZEALL)),
+                    (WM_SETCURSOR, HTCLIENT as LPARAM),
+                ]
+            );
+        }
+    }
 }

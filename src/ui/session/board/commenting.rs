@@ -7,6 +7,7 @@ use crate::files::hashed;
 use crate::live::Activity;
 use crate::terminal::Terminal;
 use crate::theme::{corner, ink};
+use crate::ui::buttons::Button;
 use crate::ui::parts::{HubExt, Pressed, quiet, tip};
 use crate::ui::remarks::{At, Remark, RemarkBox, Remarking, Remarks, finish, write};
 use crate::ui::saying::{Message, type_comment};
@@ -14,7 +15,6 @@ use crate::ui::session::entries::Row;
 use crate::ui::session::{SessionEvent, SessionTab};
 use crate::ui::{heading, icon, now_ms, tool};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -673,7 +673,6 @@ impl BoardView {
             .min_w_0()
             .px_1p5()
             .gap_1p5()
-            .cursor_pointer()
             .child(icon(mark, 12.).text_color(ink.muted))
             .child(div().flex_1().min_w_0().truncate().child(words))
             .children((more > 0).then(|| div().text_color(ink.muted).child(format!("+{more}"))))
@@ -736,7 +735,6 @@ impl BoardView {
                 .id(("try-comment", again.at_ms))
                 .pressable("Try again", ink(cx))
                 .flex_none()
-                .cursor_pointer()
                 .hover(|style| style.underline())
                 .child("Try again")
                 .on_click(move |_, window, cx| {

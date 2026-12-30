@@ -1,5 +1,5 @@
 use crate::theme::ink;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::ui::buttons::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::*;

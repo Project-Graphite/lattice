@@ -812,7 +812,6 @@ impl FileTab {
                 .h((bottom - top).max(px(6.)))
                 .flex()
                 .justify_center()
-                .cursor_pointer()
                 .child(
                     div()
                         .w(px(2.))

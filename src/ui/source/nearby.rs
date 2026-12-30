@@ -249,7 +249,6 @@ impl SourcePanel {
                                     .aria_expanded(self.nearby.all)
                                     .h(ROW)
                                     .flex_shrink_0()
-                                    .cursor_pointer()
                                     .text_size(px(11.5))
                                     .text_color(ink.muted)
                                     .child(if self.nearby.all {
@@ -291,7 +290,6 @@ impl SourcePanel {
             .aria_selected(shown)
             .h(ROW)
             .flex_shrink_0()
-            .cursor_pointer()
             .text_size(px(12.5))
             .child(icon(IconName::FolderGit2, 13.).text_color(ink.muted))
             .child(

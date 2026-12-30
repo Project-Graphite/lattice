@@ -61,7 +61,6 @@ impl BrowserSettings {
                 } else {
                     ink.outline
                 })
-                .cursor_pointer()
                 .child(labelled(&target))
                 .on_click(move |_, _, cx| {
                     let links = links.clone();

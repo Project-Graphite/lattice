@@ -141,7 +141,6 @@ impl ChangelogView {
                     .aria_expanded(is_open)
                     .h(px(40.))
                     .gap_2()
-                    .cursor_pointer()
                     .child(chevron("opened", is_open, 13.).text_color(ink.muted))
                     .child(div().font_semibold().child(SharedString::from(&version)))
                     .children(mark.map(|mark| chip(mark, cx)))

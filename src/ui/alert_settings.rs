@@ -208,7 +208,6 @@ impl AlertSettings {
             .aria_expanded(is_open)
             .min_h(px(40.))
             .gap_2()
-            .cursor_pointer()
             .text_color(ink.muted)
             .hover(|style| style.text_color(ink.text))
             .child(chevron("more", is_open, 14.))

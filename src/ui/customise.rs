@@ -24,11 +24,13 @@ use crate::custom::{
 use crate::discord::LINK;
 use crate::docks::{Area, End};
 use crate::features::{self, Check, FEATURES, Feature};
+use crate::frame::GRAB;
 use crate::live::Activity;
 use crate::mods::{self, Mod, Run};
 use crate::settings::DiscordSettings;
 use crate::strata::{self, CREDENTIAL};
 use crate::theme::{corner, ink};
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::ui::floating::DropdownMenu;
 use crate::ui::scroll::Scrolls;
 use crate::unfinished::Place;
@@ -36,7 +38,6 @@ use crate::versions::{self, Install};
 use crate::{beacon, remote, settings, system};
 use added::{Added, Line, boxed, line, review, runs};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::PopupMenuItem;
@@ -724,7 +725,7 @@ impl Customise {
             .rounded(corner(7.))
             .border_y_1()
             .border_color(transparent_black())
-            .cursor_grab()
+            .cursor(GRAB)
             .text_size(px(13.))
             .hover(|style| style.bg(ink.raised))
             .child(

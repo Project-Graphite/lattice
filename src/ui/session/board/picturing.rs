@@ -323,19 +323,18 @@ impl BoardView {
             .id(("picture", key))
             .map(|this| within(this, size))
             .children(painted);
-        let place =
-            match large {
-                Some(large) => place.pressable(name, ink(cx)).cursor_pointer().on_click(
-                    move |_, window, cx| {
-                        tab.update(cx, |tab, cx| {
-                            let picture = Arc::new(large.bytes().to_vec());
-                            tab.open_large(vec![picture], 0, large.clone(), window, cx);
-                        })
-                        .ok();
-                    },
-                ),
-                None => place,
-            };
+        let place = match large {
+            Some(large) => place
+                .pressable(name, ink(cx))
+                .on_click(move |_, window, cx| {
+                    tab.update(cx, |tab, cx| {
+                        let picture = Arc::new(large.bytes().to_vec());
+                        tab.open_large(vec![picture], 0, large.clone(), window, cx);
+                    })
+                    .ok();
+                }),
+            None => place,
+        };
         div().flex().justify_center().child(place)
     }
 

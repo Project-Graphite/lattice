@@ -339,7 +339,6 @@ impl BoardView {
             div()
                 .id(("turn-note", key))
                 .pressable(label, ink)
-                .cursor_pointer()
                 .text_color(ink.muted)
                 .hover(|style| style.text_color(ink.text).underline())
                 .child(label)
@@ -544,7 +543,6 @@ impl BoardView {
             .w(size.width)
             .max_w_full()
             .aspect_ratio(size.width / size.height)
-            .cursor_pointer()
             .child(canvas(|_, _, _| (), paint).size_full())
             .on_click(move |_, window, cx| {
                 tab.update(cx, |tab, cx| {
@@ -575,7 +573,6 @@ impl BoardView {
             .min_w_0()
             .gap_1()
             .rounded(corner(4.))
-            .cursor_pointer()
             .child(chevron(("turned", key), is_open, 11.).text_color(ink(cx).muted))
             .on_click(cx.listener(move |this, _, _, cx| this.turn(&turned, cx)))
     }

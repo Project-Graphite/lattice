@@ -2,10 +2,10 @@ use super::commenting::Shown;
 use super::{BoardView, SessionTab, copying};
 use crate::board::{Choice, Comment, Holds, Kept, OnBoard, Question, Section, Spot, Went};
 use crate::theme::{corner, ink};
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::ui::parts::{Pressed, chip, plural, quiet, small_button};
 use crate::ui::{icon, now_ms, tool};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -229,7 +229,6 @@ impl BoardView {
         row.pressable(told, ink)
             .role(Role::RadioButton)
             .aria_selected(is_chosen)
-            .cursor_pointer()
             .hover(|style| style.bg(ink.raised))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.answer_with(spot.clone(), window, cx);

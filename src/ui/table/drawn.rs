@@ -334,7 +334,6 @@ impl Play {
                         .rounded(corner(7.))
                         .border_1()
                         .border_color(transparent_black())
-                        .cursor_pointer()
                         .when(toy == self.toy(), |this| this.bg(ink.overlay))
                         .hover(|style| style.bg(ink.overlay))
                         .tooltip(tip(name))

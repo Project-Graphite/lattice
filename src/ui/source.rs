@@ -16,12 +16,12 @@ use super::{Hub, HubEvent, Open, empty, heading, icon, panel_header, row, tool};
 use crate::git::{self, Change, FileChange, Repository, graph::Row};
 use crate::system::BIN;
 use crate::theme::{corner, ink, mono};
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::ui::parts::{grows, small_button};
 use crate::ui::scroll::Scrolls;
 use crate::watch::{self, Watch};
 use crate::wsl;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{Disableable, ElementExt, Sizable, h_flex, v_flex};
@@ -988,7 +988,6 @@ impl SourcePanel {
                             .gap_1p5()
                             .rounded(corner(6.))
                             .bg(ink.raised)
-                            .cursor_pointer()
                             .hover(|style| style.bg(ink.overlay))
                             .text_size(px(12.5))
                             .child(icon(IconName::GitBranch, 13.))
