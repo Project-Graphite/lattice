@@ -138,6 +138,7 @@ pub struct Language {
     looked_at: Range<usize>,
     renamed: (Vec<(PathBuf, Vec<TextEdit>)>, Texts),
     unformatted: Option<String>,
+    stopped_formatting: usize,
     _connecting: Option<Task<()>>,
     _outline: Option<Task<()>>,
     _asking: Option<Task<()>>,
@@ -486,6 +487,7 @@ impl Language {
             looked_at: 0..0,
             renamed: Default::default(),
             unformatted: None,
+            stopped_formatting: 0,
             _connecting: None,
             _outline: None,
             _asking: None,
@@ -1261,6 +1263,7 @@ impl Language {
             .then(|| "Not formatted: Prettier is not running".to_owned());
         cx.notify();
         let reply = reply?;
+        let stopped = self.stopped_formatting;
         Some(after(
             reply.within(ANSWER),
             cx,
@@ -1269,7 +1272,8 @@ impl Language {
                     .map_err(|error| error.to_string())
             }) {
                 Ok(edits) => {
-                    if *this.editor.read(cx).value() == *text {
+                    let is_wanted = this.stopped_formatting == stopped;
+                    if is_wanted && *this.editor.read(cx).value() == *text {
                         this.edit(edits.unwrap_or_default(), cx);
                     }
                 }
@@ -1279,6 +1283,10 @@ impl Language {
                 }
             },
         ))
+    }
+
+    pub fn stop_formatting(&mut self) {
+        self.stopped_formatting += 1;
     }
 
     pub fn format_now(&mut self, indent: Indent, cx: &mut Context<Self>) {

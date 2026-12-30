@@ -891,7 +891,11 @@ impl FileTab {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) -> bool {
-        self._formatting = None;
+        if self._formatting.take().is_some()
+            && let Some(help) = self.help()
+        {
+            help.update(cx, |help, _| help.stop_formatting());
+        }
         let autosaved = self.unsaved && !self.loses_text(cx);
         let Some(code) = self.code_mut() else {
             return true;

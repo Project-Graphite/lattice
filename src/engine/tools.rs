@@ -482,6 +482,20 @@ fn link_in(
     }
 }
 
+fn words_in(
+    menu: &ICoreWebView2ContextMenuRequestedEventArgs,
+) -> windows_core::Result<Option<String>> {
+    unsafe {
+        let target = menu.ContextMenuTarget()?;
+        let mut has_words = Default::default();
+        target.HasSelection(&mut has_words)?;
+        match has_words.as_bool() {
+            true => said(|words| target.SelectionText(words)).map(Some),
+            false => Ok(None),
+        }
+    }
+}
+
 fn list<T: Clone + 'static>(
     environment: &ICoreWebView2Environment9,
     items: &ICoreWebView2ContextMenuItemCollection,
@@ -530,6 +544,7 @@ pub fn on_menu<T: Clone + 'static>(
     view: &WebView,
     asked: impl Fn((i32, i32)) + 'static,
     offers: Rc<RefCell<Vec<Listed<T>>>>,
+    sought: fn(&str) -> Option<(&'static str, String)>,
     picked: impl Fn(String, T) + 'static,
 ) -> Result<(), String> {
     let environment = view.environment();
@@ -578,6 +593,12 @@ pub fn on_menu<T: Clone + 'static>(
                 let environment = environment.cast::<ICoreWebView2Environment9>()?;
                 let from = in_a_window.unwrap_or_default();
                 list(&environment, &items, from, &offers.borrow(), &link, &picked)?;
+            } else if let Some((label, url)) = words_in(&menu)?.and_then(|words| sought(&words))
+                && let Some(Listed::Item(_, does)) = offers.borrow().first()
+            {
+                let environment = environment.cast::<ICoreWebView2Environment9>()?;
+                let offers = [Listed::Item(label.to_owned(), does.clone()), Listed::Line];
+                list(&environment, &items, 0, &offers, &url, &picked)?;
             }
         }
         Ok(())

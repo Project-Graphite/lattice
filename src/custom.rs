@@ -108,6 +108,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         &["alt-k"],
     ),
     shortcut(
+        "lattice::OpenSelected",
+        "Open the selected text in the browser",
+        &["ctrl-alt-g"],
+    ),
+    shortcut(
         "lattice::TurnSession",
         "Switch between the conversation and its terminal",
         &["ctrl-shift-i"],

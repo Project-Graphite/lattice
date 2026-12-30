@@ -85,6 +85,7 @@ pub fn on_menu<T: Clone + 'static>(
     _: &WebView,
     _: impl Fn((i32, i32)) + 'static,
     _: Rc<RefCell<Vec<Listed<T>>>>,
+    _: fn(&str) -> Option<(&'static str, String)>,
     _: impl Fn(String, T) + 'static,
 ) -> Result<(), String> {
     Ok(())

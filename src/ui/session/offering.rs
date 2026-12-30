@@ -2,9 +2,9 @@ use super::entries::Row;
 use super::{SessionEvent, SessionTab};
 use crate::agents::conversation::State;
 use crate::agents::transcript::Entry;
-use crate::ui::icon;
-use crate::ui::parts::{copies, dispatches, entry};
+use crate::ui::parts::{copies, dispatches, entry, opens};
 use crate::ui::workspace::AddToMessage;
+use crate::ui::{Open, icon, web};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -67,12 +67,20 @@ impl SessionTab {
         let saves =
             message.is_some() && matches!(self.said().entries.get(index), Some(Entry::Reply(_)));
         let ways = self.ways_back(index, cx);
-        let this = cx.entity();
+        let (this, hub) = (cx.entity(), self.hub.clone());
         Some(PopupMenu::build(window, cx, move |menu, _, _| {
             let menu = menu
                 .min_w(px(190.))
                 .when_some(words, |menu, words| {
+                    let sought = web::sought(&words);
                     menu.item(copies("Copy", words))
+                        .when_some(sought, |menu, (label, url)| {
+                            menu.item(
+                                PopupMenuItem::new(label)
+                                    .icon(icon(IconName::Globe, 14.))
+                                    .on_click(opens(&hub, Open::Web(url))),
+                            )
+                        })
                         .item(
                             PopupMenuItem::new("Add to the message")
                                 .icon(icon(IconName::Paperclip, 14.))
