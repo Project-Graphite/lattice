@@ -152,7 +152,7 @@ impl SessionTab {
         if !self.can_comment(cx) {
             return;
         }
-        let is_closed = !self.is_open_here();
+        let is_closed = !self.is_running(cx) && !self.is_asleep(cx);
         if is_closed && self.needs_proof(cx) {
             let at_ms = comment.at_ms;
             return self.once_proven(window, cx, move |this, window, cx| {

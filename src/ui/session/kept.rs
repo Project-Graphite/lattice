@@ -214,7 +214,7 @@ impl SessionTab {
             && self.returns.is_none()
             && self.agent.is_some()
             && self.job(cx).is_none()
-            && self.id.as_ref().is_some_and(|id| hub.needs_proof(id))
+            && self.id.as_ref().is_some_and(|id| hub.needs_proof(id, cx))
     }
 
     pub(super) fn once_proven(
@@ -242,6 +242,7 @@ impl SessionTab {
         if self.is_proving {
             return then(self, false, window, cx);
         }
+        self.stay_away();
         let asked = self.hub.read(cx).may_still_run(&id, cx);
         self.is_proving = true;
         cx.notify();

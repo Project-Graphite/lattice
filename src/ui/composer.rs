@@ -58,6 +58,41 @@ pub enum ComposerEvent {
     Speed(String),
     Mode(String),
     NextMode,
+    Act(Act),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    Resume,
+    SignIn(Agent),
+    Show,
+    Bring,
+    Stay,
+    Terminal,
+}
+
+impl Act {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Resume => "Resume",
+            Self::SignIn(_) => "Sign in",
+            Self::Show => "Show it",
+            Self::Bring => "Bring it here",
+            Self::Stay => "Cancel",
+            Self::Terminal => "Terminal",
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Self::Resume => "The agent finishes what it was doing. Ctrl+Enter",
+            Self::SignIn(_) => "Sign in to resume",
+            Self::Show => "Show the window it is open in",
+            Self::Bring => "Opens here once it is closed there",
+            Self::Stay => "Leave it where it is",
+            Self::Terminal => "Open the session in its terminal without sending anything",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -66,6 +101,9 @@ pub struct Situation {
     pub folder: Option<PathBuf>,
     pub account: Option<PathBuf>,
     pub label: &'static str,
+    pub says: Option<&'static str>,
+    pub acts: Vec<Act>,
+    pub is_shut: bool,
     pub hint: Option<&'static str>,
     pub is_sending: bool,
     pub can_call: bool,
@@ -604,7 +642,8 @@ impl Composer {
     }
 
     fn proposal(&self, cx: &App) -> Option<&SharedString> {
-        self.proposed.as_ref().filter(|_| self.is_empty(cx))
+        let proposed = self.proposed.as_ref();
+        proposed.filter(|_| self.situation.acts.is_empty() && self.is_empty(cx))
     }
 
     fn needs_ctrl(&self, cx: &App) -> bool {
@@ -613,7 +652,9 @@ impl Composer {
 
     fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let needs_ctrl = self.needs_ctrl(cx);
-        let words = self.proposal(cx).cloned().unwrap_or_else(|| {
+        let says = self.situation.says.map(SharedString::from);
+        let words = self.proposal(cx).cloned().or(says);
+        let words = words.unwrap_or_else(|| {
             match needs_ctrl {
                 true => "Message… (Ctrl+Enter to send)",
                 false => "Message… (Shift+Enter for new line)",
@@ -1081,7 +1122,18 @@ impl Composer {
         if self.writing > 0 {
             self.sends = Some(now);
         } else if (now || !self.is_empty(cx)) && !self.situation.is_sending {
-            cx.emit(ComposerEvent::Send { now });
+            cx.emit(match self.acts(cx).first() {
+                Some(act) => ComposerEvent::Act(*act),
+                None => ComposerEvent::Send { now },
+            });
+        }
+    }
+
+    fn acts(&self, cx: &App) -> &[Act] {
+        if self.situation.is_shut || self.is_empty(cx) {
+            &self.situation.acts
+        } else {
+            &[]
         }
     }
 
@@ -1495,6 +1547,19 @@ impl Composer {
 
     fn buttons(&self, cx: &mut Context<Self>) -> Div {
         let is_empty = self.is_empty(cx);
+        let acts = self.acts(cx);
+        if !acts.is_empty() {
+            let acts = acts.iter().enumerate().map(|(at, act)| {
+                let act = *act;
+                Button::new(("act", at))
+                    .when(at == 0, ButtonVariants::primary)
+                    .label(act.label())
+                    .tooltip(act.about())
+                    .loading(self.situation.is_sending && act == Act::Resume)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComposerEvent::Act(act))))
+            });
+            return h_flex().flex_shrink_0().gap_2().children(acts);
+        }
         let stop = || {
             Button::new("interrupt")
                 .icon(icon(IconName::CircleStop, 16.))
@@ -1638,7 +1703,7 @@ impl Render for Composer {
                                 .appearance(false)
                                 .bordered(false)
                                 .text_size(px(self.situation.size))
-                                .disabled(self.situation.is_sending)
+                                .disabled(self.situation.is_sending || self.situation.is_shut)
                                 .on_paste(move |item, window, cx| {
                                     pasted
                                         .update(cx, |this, cx| this.paste(item, window, cx))

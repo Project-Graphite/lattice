@@ -126,6 +126,7 @@ use beacon_core::history::HistoryEntry;
 use beacon_core::prompts::{self, PromptPath};
 use beacon_core::{Decision, PendingDecision, PermissionKind, Request, redact};
 use changes::Proposal;
+use composer::Act;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
@@ -175,6 +176,7 @@ impl Paths {
 pub enum Open {
     Session(String),
     Resume(String),
+    Act(String, Act),
     Aside(String),
     Message {
         session: String,
@@ -352,6 +354,7 @@ pub struct Hub {
     pub on_discord: bool,
     is_awake: bool,
     cut_short: BTreeSet<String>,
+    let_go: HashSet<String>,
     settings_of: HashMap<String, Status>,
     resuming: resuming::Resuming,
     unsaved: HashSet<EntityId>,
@@ -488,6 +491,7 @@ impl Hub {
             paths,
             settings,
             cut_short: mem::take(&mut state.at_work),
+            let_go: HashSet::new(),
             settings_of: HashMap::new(),
             resuming: Default::default(),
             state,
@@ -631,6 +635,7 @@ impl Hub {
         if turns(&next) != turns(&self.live) {
             self.indexer.refresh();
         }
+        self.note_let_go(&next, cx);
         self.live = next;
         self.follow_standings(cx);
         self.without_tab

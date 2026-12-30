@@ -1,13 +1,15 @@
 use super::SessionTab;
+use super::talk::beside;
 use crate::agents::Agent;
 use crate::agents::transcript::Entry;
 use crate::direct::{Command, Sandbox, Status};
+use crate::standing::Doing;
 use crate::theme::ink;
-use crate::ui::parts::{HubExt, dispatches, small_button};
+use crate::ui::composer::Act;
+use crate::ui::parts::{HubExt, small_button};
 use crate::ui::resuming::{Cannot, MESSAGE};
 use crate::ui::saying::Message;
-use crate::ui::workspace::SetUp;
-use crate::ui::{Open, now_ms, tool};
+use crate::ui::{Open, ago, now_ms, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::*;
@@ -79,14 +81,14 @@ impl SessionTab {
         let id = self.id.as_ref();
         last.is_some_and(|last| !matches!(last, Entry::Reply(_)))
             && id.is_some_and(|id| self.hub.read(cx).was_cut_short(id))
-            && (self.can_go_on(cx) || self.why_not(cx).is_some())
+            && (self.can_go_on(cx) || self.reading && self.rests(cx) && self.why_not(cx).is_some())
     }
 
     fn why_not(&self, cx: &App) -> Option<Cannot> {
         self.hub.read(cx).why_not(self.id.as_ref()?)
     }
 
-    fn forget_cut(&self, cx: &mut Context<Self>) {
+    pub(super) fn forget_cut(&self, cx: &mut Context<Self>) {
         if let Some(id) = &self.id {
             self.hub.update(cx, |hub, cx| hub.forget_cut(id, cx));
         }
@@ -147,33 +149,45 @@ impl SessionTab {
         }
     }
 
-    fn cut_bar(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn is_cut(&self, cx: &App) -> bool {
+        self.was_cut_short(cx) && !self.is_held_back()
+    }
+
+    pub(super) fn way_on(&self, cx: &App) -> Act {
         let hub = self.hub.read(cx);
-        let why = self.why_not(cx);
-        let waits = self.id.as_ref().is_some_and(|id| hub.waited_for_you(id));
-        let words = match why {
-            Some(why) => format!("Interrupted by restart · {}", why.label()),
-            None if waits => "Interrupted by restart · Waiting for you".to_owned(),
-            None => "Interrupted by restart".to_owned(),
-        };
         let signed_out = self
             .agent
-            .filter(|agent| why == Some(Cannot::SignIn) && hub.is_signed_out(*agent));
-        let act = match signed_out {
-            Some(agent) => Button::new("sign-in")
-                .label("Sign in")
-                .on_click(dispatches(SetUp(agent))),
-            None => Button::new("pick-up")
-                .label("Resume")
-                .loading(self.is_proving)
-                .on_click(cx.listener(|this, _, window, cx| this.pick_up(false, window, cx))),
+            .filter(|agent| self.why_not(cx) == Some(Cannot::SignIn) && hub.is_signed_out(*agent));
+        signed_out.map_or(Act::Resume, Act::SignIn)
+    }
+
+    pub(super) fn leave_it(&self, cx: &mut Context<Self>) -> Button {
+        tool("leave-it", IconName::Close, "Don't resume it")
+            .on_click(cx.listener(|this, _, _, cx| this.forget_cut(cx)))
+    }
+
+    pub(super) fn how_it_rests(&self, cx: &App) -> Option<String> {
+        let when = self.record(cx).map(|record| ago(record.updated_ms));
+        let since = |what: &str, comma: &str| match when.as_deref() {
+            Some("now") => format!("{what} just now"),
+            Some(when) => format!("{what}{comma} {when} ago"),
+            None => what.to_owned(),
         };
-        self.bar("cut", IconName::CirclePause, ink(cx).muted, words)
-            .child(act)
-            .child(
-                tool("leave-it", IconName::Close, "Dismiss")
-                    .on_click(cx.listener(|this, _, _, cx| this.forget_cut(cx))),
-            )
+        if self.is_cut(cx) {
+            let hub = self.hub.read(cx);
+            let waited = self.id.as_ref().is_some_and(|id| hub.waited_for_you(id));
+            let what = if waited {
+                "Stopped while it waited for you"
+            } else {
+                "Stopped in the middle of its work"
+            };
+            let why = self.why_not(cx).map(|why| why.label().to_owned());
+            return Some(beside(&since(what, ","), why));
+        }
+        if self.standing(cx).doing != Doing::Ended {
+            return None;
+        }
+        self.how_it_ended(cx).or_else(|| Some(since("Ended", "")))
     }
 
     fn hide(&self, id: impl Into<ElementId>, words: &str, cx: &mut Context<Self>) -> Button {
@@ -190,9 +204,6 @@ impl SessionTab {
     pub(super) fn around(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let ink = ink(cx);
         let mut rows = Vec::new();
-        if self.was_cut_short(cx) && !self.is_held_back() {
-            rows.push(self.cut_bar(cx));
-        }
         let hub = self.hub.read(cx);
         let is_shown = |words: &String| !hub.state.hidden_notices.contains(words);
         let notices = self.direct.notices.iter().map(|(words, _)| words);

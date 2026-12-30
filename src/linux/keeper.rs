@@ -1,5 +1,6 @@
 use crate::agents::SessionRecord;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
@@ -17,6 +18,10 @@ impl Program {
     pub fn lives(&self) -> bool {
         false
     }
+}
+
+pub fn pids() -> BTreeSet<u32> {
+    BTreeSet::new()
 }
 
 #[derive(Clone)]

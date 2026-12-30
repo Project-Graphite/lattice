@@ -795,6 +795,7 @@ impl Workspace {
             Open::Kept(open) => return self.route(open, window, cx),
             Open::Session(id)
             | Open::Resume(id)
+            | Open::Act(id, _)
             | Open::Aside(id)
             | Open::Message { session: id, .. } => {
                 let homes = homes(&hub.scopes, id, hub.cwd_of(id));

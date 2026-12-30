@@ -117,6 +117,7 @@ impl SessionTab {
                 ComposerEvent::Speed(speed) => this.pick_speed(speed.clone(), window, cx),
                 ComposerEvent::Mode(mode) => this.pick_mode(mode.clone(), cx),
                 ComposerEvent::NextMode => this.next_mode(cx),
+                ComposerEvent::Act(act) => this.act(*act, window, cx),
             },
         );
         (composer, heard)
@@ -193,11 +194,17 @@ impl SessionTab {
         self.reading && self.can_continue(cx)
     }
 
-    pub(super) fn can_continue(&self, cx: &App) -> bool {
-        (!self.is_open_here() || self.is_asleep(cx))
-            && self.problem.is_none()
+    pub(super) fn rests(&self, cx: &App) -> bool {
+        (!self.is_running(cx) || self.is_asleep(cx))
             && self.job(cx).is_none()
             && self.activity(cx).is_none()
+            && self.elsewhere(cx).is_none()
+            && !self.is_awaited()
+    }
+
+    pub(super) fn can_continue(&self, cx: &App) -> bool {
+        self.rests(cx)
+            && self.problem.is_none()
             && self.record(cx).is_some_and(|session| {
                 let hub = self.hub.read(cx);
                 let folder = session.cwd.as_deref();
@@ -227,6 +234,7 @@ impl SessionTab {
             self.hub
                 .update(cx, |hub, _| hub.first_words.insert(id, words));
         }
+        self.terminal = None;
         self.launch(window, cx);
         if self.terminal.is_some() {
             if waits {
@@ -488,7 +496,20 @@ impl SessionTab {
     }
 
     pub(super) fn has_box(&self, cx: &App) -> bool {
-        self.reading && self.situation(cx).is_some()
+        self.reading && self.situation(cx).is_some_and(|now| !now.is_shut)
+    }
+
+    pub(super) fn press_shut_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_on_another = window.focused(cx).is_some_and(|focus| focus.tab_stop);
+        let is_free = !is_on_another || self.composer.read(cx).is_focused(window, cx);
+        let shut = self
+            .situation(cx)
+            .filter(|now| self.reading && is_free && now.is_shut && !now.is_sending);
+        let act = shut.and_then(|now| now.acts.first().copied());
+        if let Some(act) = act {
+            self.act(act, window, cx);
+        }
+        act.is_some()
     }
 
     pub fn has_box_at(&self, at: Point<Pixels>, cx: &App) -> bool {
@@ -499,7 +520,7 @@ impl SessionTab {
         !self.sending
             && self.agent.is_some()
             && if self.reading {
-                self.situation(cx).is_some()
+                self.has_box(cx)
             } else {
                 self.terminal.is_some() && self.is_running(cx)
             }
@@ -550,9 +571,28 @@ impl SessionTab {
         let here = self.takes_messages(cx);
         let goes_on = !here && self.can_go_on(cx);
         let path = self.in_beacon(cx).and_then(|beacon| beacon.path);
-        if self.helper_said().is_some() || !here && !goes_on && path.is_none() {
+        let there = self.told_elsewhere(cx);
+        let is_away = there.is_some();
+        let is_cut = self.is_cut(cx);
+        let has_way = here || goes_on || path.is_some() || is_away || is_cut;
+        if self.helper_said().is_some() || !has_way {
             return None;
         }
+        let (says, acts) = match there {
+            Some((words, acts)) => (Some(words), acts),
+            None if is_cut => (
+                Some(if goes_on {
+                    "Write something new, or resume"
+                } else {
+                    "Resume before you write"
+                }),
+                vec![self.way_on(cx)],
+            ),
+            None if goes_on && !self.is_asleep(cx) => {
+                (Some("Write to continue where you left off"), Vec::new())
+            }
+            None => (None, Vec::new()),
+        };
         let (known, now) = (self.known(cx), self.direct.now());
         let is_working = self.is_working;
         let is_asking = self.activity(cx) == Some(Activity::NeedsYou);
@@ -568,13 +608,16 @@ impl SessionTab {
             account: self.account.clone(),
             label: match path {
                 Some(PromptPath::Prefill) => "Open in VS Code",
-                Some(PromptPath::CopyAndJump) => "Copy and show its window",
+                Some(PromptPath::CopyAndJump) => "Copy and show it",
                 Some(PromptPath::AtTurnEnd) => "Send after this turn",
                 None if is_working || is_asking && !self.asks_after_the_turn() => {
                     "Send after this turn"
                 }
                 _ => "Send",
             },
+            says,
+            acts,
+            is_shut: is_away && (path.is_none() || self.is_awaited()) || is_cut && !goes_on,
             hint: match () {
                 () if can_send_now => Some("Ctrl+Enter sends immediately"),
                 () if here && moves => Some("Sending moves the session here from its terminal"),
@@ -1054,7 +1097,8 @@ impl SessionTab {
             .plan(cx)
             .and_then(|plan| near_limit::mark(&plan, &model, cx));
         let words = self.words(cx);
-        let nap = self.nap(cx);
+        let is_cut = self.is_cut(cx);
+        let nap = self.nap(cx).or_else(|| self.how_it_rests(cx));
         let is_asked = !self.asking().is_empty() || self.asks_in_terminal(cx);
         h_flex()
             .min_h(px(24.))
@@ -1069,11 +1113,14 @@ impl SessionTab {
                     .min_w_0()
                     .gap_2()
                     .when(!is_asked, |this| {
-                        this.child(words.mark(cx)).map(|this| match nap {
-                            Some(nap) => this.child(div().min_w_0().truncate().child(nap)),
-                            None => this.child(words.spoken()),
-                        })
+                        this.when(!is_cut, |this| this.child(words.mark(cx))).map(
+                            |this| match nap {
+                                Some(nap) => this.child(div().min_w_0().truncate().child(nap)),
+                                None => this.child(words.spoken()),
+                            },
+                        )
                     })
+                    .when(is_cut, |this| this.child(self.leave_it(cx)))
                     .when(self.is_asleep(cx), |this| {
                         this.pressable("Wake session", ink)
                             .cursor_pointer()
@@ -1235,9 +1282,8 @@ mod tests {
         let offered = |told: &mut Told| {
             told.hub
                 .update(told.cx, |hub, _| hub.cut_short.insert("gate".to_owned()));
-            wire.tab.update(told.cx, |tab, cx| {
-                (tab.sends_again(cx), tab.around(cx).len())
-            })
+            wire.tab
+                .update(told.cx, |tab, cx| (tab.sends_again(cx), tab.is_cut(cx)))
         };
         wire.say(&mut told, [Event::Ready]);
         wire.send(&mut told, "Oil the hinge");
@@ -1246,10 +1292,10 @@ mod tests {
             &mut told,
             [Event::Began, taken, Event::Over(Ending::Failed)],
         );
-        assert_eq!(offered(&mut told), (true, 0));
+        assert_eq!(offered(&mut told), (true, false));
         wire.tab.update(told.cx, |tab, cx| tab.disconnect(cx));
         told.cx.run_until_parked();
-        assert_eq!(offered(&mut told), (false, 1));
+        assert_eq!(offered(&mut told), (false, true));
         drop(wire);
         told.end();
     }
