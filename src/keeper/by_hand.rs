@@ -164,7 +164,7 @@ impl Keeper {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{Home, SOON, typing};
+    use super::super::tests::{Home, SOON, Shown, typing};
     use super::*;
     use crate::agents::{Origin, Tally};
     use std::fs;
@@ -235,12 +235,14 @@ mod tests {
         start.cwd = Some(home.data.clone());
         let holds = plum.transcript.to_string_lossy().into_owned();
         start.env.push((HOLDS.to_owned(), holds));
-        let line = home.keeper.open("shell".to_owned(), Some(start), |_| {});
+        let shell = home.open("shell", Some(start));
+        shell.until("the prompt", Shown::has_prompt);
+        let line = &shell.line;
         let types = |agent: &str, more: &str| {
             fs::remove_file(home.data.join("pid")).ok();
             let typed = format!(".\\{agent}.exe {STANDS_IN} {more} --exact --nocapture\r");
             line.input(typed.as_bytes());
-            home.until("the agent", |home| program_of(home, agent).is_some());
+            shell.until("the agent", |_| program_of(&home, agent).is_some());
         };
 
         types("codex", "");
@@ -294,9 +296,12 @@ mod tests {
         start.env.push((HOLDS.to_owned(), holds));
         let known = serde_json::json!({"agent": Agent::Claude, "session": "fence"});
         start.note = serde_json::json!({ "tab": known }).to_string();
-        let line = home.keeper.open("agent".to_owned(), Some(start), |_| {});
-        line.input(format!(".\\claude.exe {STANDS_IN} --exact --nocapture\r").as_bytes());
-        home.until("the agent", |home| program_of(home, "claude").is_some());
+        let shell = home.open("agent", Some(start));
+        shell.until("the prompt", Shown::has_prompt);
+        shell
+            .line
+            .input(format!(".\\claude.exe {STANDS_IN} --exact --nocapture\r").as_bytes());
+        shell.until("the agent", |_| program_of(&home, "claude").is_some());
         assert!(!home.keeper.runs(&gate, &home.data).unwrap());
         home.keeper.goodbye(true);
         home.until("the keeper's end", |home| !home.keeper.is_there());
