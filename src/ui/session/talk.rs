@@ -342,6 +342,7 @@ impl SessionTab {
         if let Some(mut message) = self.written(cx).filter(|_| self.takes_messages(cx))
             && !self.asks_aside(&message, window, cx)
         {
+            self.person_wrote(cx);
             message.accepts = accepts;
             self.tell(message, false, window, cx);
         }
@@ -431,6 +432,7 @@ impl SessionTab {
             }
             return;
         };
+        self.person_wrote(cx);
         if self.asks_aside(&message, window, cx) || !self.is_done_going_back() {
             return;
         }

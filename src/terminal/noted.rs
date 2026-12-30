@@ -1,4 +1,5 @@
 use crate::agents::Agent;
+use crate::settings::Begun;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -27,4 +28,5 @@ pub struct TabNote {
     pub is_alone: bool,
     pub number: Option<u64>,
     pub opener: Option<String>,
+    pub begun: Option<Begun>,
 }

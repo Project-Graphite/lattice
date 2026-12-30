@@ -14,6 +14,7 @@ use crate::direct::{Answer, Asked};
 use crate::live::{Question, answers, questions};
 use crate::risk;
 use crate::theme::{corner, ink, mono};
+use crate::tools;
 use crate::ui::scroll::Scrolls;
 use crate::wsl;
 use beacon_core::{Decision, PendingDecision, PermissionKind, Request, redact};
@@ -295,8 +296,8 @@ impl RequestCard {
             id: 0,
             session_id,
             agent_id: None,
+            tool_input: tools::filled(&asked.tool, asked.input, agent, cwd.as_deref()),
             tool_name: asked.tool,
-            tool_input: asked.input,
             permission_suggestions: asked.offers,
             kind: asked.kind,
             created_ms: now_ms(),

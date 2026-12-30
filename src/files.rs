@@ -42,6 +42,19 @@ pub fn real(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_owned())
 }
 
+pub fn is_inside(path: &Path, folder: &Path) -> bool {
+    match (wsl::split(path), wsl::split(folder)) {
+        (None, None) => fs::canonicalize(path)
+            .ok()
+            .zip(fs::canonicalize(folder).ok())
+            .is_some_and(|(path, folder)| path.starts_with(folder)),
+        (Some((distro, inside)), Some((own, folder))) => {
+            distro.eq_ignore_ascii_case(&own) && inside == folder
+        }
+        _ => false,
+    }
+}
+
 pub fn entries(folder: &Path) -> impl Iterator<Item = DirEntry> + use<> {
     fs::read_dir(folder).into_iter().flatten().flatten()
 }
@@ -220,6 +233,65 @@ pub fn install_program(path: &Path, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn link(to: &Path, at: &Path) {
+        #[cfg(windows)]
+        {
+            use crate::system::Quietly;
+            let mut command = std::process::Command::new("cmd.exe");
+            command.args(["/c", "mklink", "/J"]).arg(at).arg(to);
+            assert!(command.quietly().output().unwrap().status.success());
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_inside_only_where_it_really_is() {
+        let root = std::env::temp_dir().join(format!("lattice-inside-{}", std::process::id()));
+        for folder in ["own/sub", "own-more", "beside"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        link(&root.join("beside"), &root.join("own").join("leads-out"));
+        link(&root.join("own"), &root.join("beside").join("leads-in"));
+        for own in [root.join("own"), root.join("beside/leads-in")] {
+            for (path, expected) in [
+                ("own", true),
+                ("own/sub", true),
+                ("own/sub/..", true),
+                ("own/../own/sub", true),
+                ("beside/leads-in/sub", true),
+                ("OWN/Sub", cfg!(windows)),
+                ("own-more", false),
+                ("beside", false),
+                ("own/../beside", false),
+                ("own/leads-out", false),
+                ("own/gone", false),
+                ("", false),
+            ] {
+                assert_eq!(is_inside(&root.join(path), &own), expected, "{path}");
+            }
+        }
+        for link in ["own/leads-out", "beside/leads-in"].map(|link| root.join(link)) {
+            fs::remove_dir(&link)
+                .or_else(|_| fs::remove_file(&link))
+                .unwrap();
+        }
+        fs::remove_dir_all(&root).unwrap();
+        if cfg!(windows) {
+            let own = Path::new(r"\\wsl.localhost\Ubuntu\home\me");
+            for (path, expected) in [
+                (r"\\wsl.localhost\Ubuntu\home\me", true),
+                (r"\\wsl$\ubuntu\home\me", true),
+                (r"\\wsl.localhost\Ubuntu\home\Me", false),
+                (r"\\wsl.localhost\Ubuntu\home\me\sub", false),
+                (r"\\wsl.localhost\Debian\home\me", false),
+                (r"C:\Windows", false),
+            ] {
+                assert_eq!(is_inside(Path::new(path), own), expected, "{path}");
+            }
+        }
+    }
 
     #[test]
     fn hubs_are_found_up_the_tree_whatever_their_case() {

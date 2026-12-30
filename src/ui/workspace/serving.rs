@@ -2,6 +2,7 @@ use super::looking::LINES_TOLD;
 use super::{View, Workspace};
 use crate::board::Standing;
 use crate::direct::{Surrounding, TerminalAsk};
+use crate::files;
 use crate::terminal::Terminal;
 use crate::ui::Open;
 use crate::ui::links::changed;
@@ -26,11 +27,14 @@ struct Served {
     is_new: bool,
 }
 
-fn place_of(asked: Option<&str>, home: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+pub(super) fn place_of(
+    asked: Option<&str>,
+    home: Option<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
     let Some(asked) = asked else {
         return Ok(home);
     };
-    let folder = wsl::joined(&home.unwrap_or_default(), asked);
+    let folder = files::resolved(&wsl::joined(&home.unwrap_or_default(), asked));
     if !folder.is_dir() {
         return Err(format!("There is no folder {}", wsl::shown(&folder)));
     }
@@ -73,6 +77,10 @@ impl Workspace {
             Surrounding::Terminal(asked) => {
                 let used = self.use_terminal(session, asked, window, cx);
                 cx.background_spawn(async move { used.await.into() })
+            }
+            Surrounding::Start(asked) => {
+                let started = self.start_conversation(session, &asked, window, cx);
+                cx.background_spawn(async move { started.await.into() })
             }
             asked => {
                 let seen = self.seen_from(session, &asked, cx);

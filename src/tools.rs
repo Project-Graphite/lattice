@@ -1,6 +1,8 @@
 pub mod serve;
 
-use crate::direct::{Look, PageAct, PageAsk, Surrounding, TerminalAsk};
+use crate::agents::Agent;
+use crate::direct::{Look, PageAct, PageAsk, StartAsk, Surrounding, TerminalAsk};
+use crate::files;
 use crate::wsl;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,7 +11,10 @@ use std::sync::LazyLock;
 
 pub const LIST: &str = include_str!("../assets/tools.json");
 pub const SERVER: &str = "lattice";
+pub const STARTS_ONE: &str = "start_conversation";
 const CALLS_WITHIN: u32 = 600;
+const STARTED: &str = " is starting in tab ";
+const AS: &str = ", behind the others, as conversation ";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +50,38 @@ impl Tool {
     }
 }
 
+pub fn filled(tool: &str, mut input: Value, agent: Agent, folder: Option<&Path>) -> Value {
+    if tool.strip_prefix("mcp__lattice__") == Some(STARTS_ONE)
+        && let Some(asked) = input.as_object_mut()
+    {
+        let folder = folder.unwrap_or(Path::new(""));
+        let folder = asked.get("folder").and_then(Value::as_str).map_or_else(
+            || folder.to_owned(),
+            |asked| files::resolved(&wsl::joined(folder, asked)),
+        );
+        asked.insert("folder".to_owned(), wsl::shown(&folder).into());
+        asked.entry("agent").or_insert_with(|| agent.key().into());
+    }
+    input
+}
+
+pub fn started(agent: Agent, tab: u64, number: u64, folder: &str) -> String {
+    format!(
+        "{}{STARTED}{tab}{AS}{number}, in {folder}. It is the person's conversation now, and its answers do not come back to you",
+        agent.name()
+    )
+}
+
+pub fn started_in(answer: &str) -> Option<(Agent, u64)> {
+    let (before, after) = answer.split_once(STARTED)?;
+    let mut agents = Agent::ALL.into_iter();
+    let agent = agents.find(|agent| before.ends_with(agent.name()))?;
+    let (tab, after) = after.split_once(AS)?;
+    let end = after.find(|letter: char| !letter.is_ascii_digit())?;
+    tab.parse::<u64>().ok()?;
+    Some((agent, after[..end].parse().ok()?))
+}
+
 pub fn why(tool: &str) -> Option<&'static str> {
     let name = tool.strip_prefix("mcp__lattice__")?;
     let tool = TOOLS.iter().find(|tool| tool.name == name)?;
@@ -71,6 +108,11 @@ pub fn surrounding(said: &Value) -> Surrounding {
             terminal: asked["terminal"].as_u64(),
             folder: word("folder"),
             wait: asked["wait"].as_u64(),
+        }),
+        Some(STARTS_ONE) => Surrounding::Start(StartAsk {
+            prompt: words("prompt"),
+            agent: word("agent"),
+            folder: word("folder"),
         }),
         Some(what @ ("read_page" | "use_page" | "page_log" | "page_script")) => {
             let look = match asked["of"].as_str() {
@@ -226,7 +268,12 @@ mod tests {
         };
         assert_eq!(hints("board"), (true, false));
         assert_eq!(hints("read_page"), (false, false));
-        for name in ["use_page", "use_terminal", "page_script"] {
+        for name in [
+            "use_page",
+            "use_terminal",
+            "start_conversation",
+            "page_script",
+        ] {
             assert_eq!(hints(name), (false, true), "{name}");
         }
         assert!(why("mcp__lattice__show").is_some() && why("mcp__notes__show").is_none());
@@ -255,5 +302,70 @@ mod tests {
             json!({"name": "lattice", "command": r"C:\It's here\lattice.exe",
                 "args": ["--tools", "C:/data/a.sock"], "env": []})
         );
+    }
+
+    #[test]
+    fn a_request_to_start_one_says_which_agent_where_and_what() {
+        let name = "mcp__lattice__start_conversation";
+        let folder = std::env::temp_dir();
+        let shown = |input: Value| filled(name, input, Agent::Codex, Some(&folder));
+        assert_eq!(
+            shown(json!({ "prompt": "Oil the gate" })),
+            json!({ "prompt": "Oil the gate", "agent": "codex", "folder": wsl::shown(&folder) })
+        );
+        assert_eq!(
+            shown(json!({ "prompt": "Oil", "agent": "claude", "folder": "oak/../gate" })),
+            json!({ "prompt": "Oil", "agent": "claude", "folder": wsl::shown(&folder.join("gate")) })
+        );
+        let inside = Path::new(r"\\wsl.localhost\Ubuntu\home\me");
+        let inside = filled(
+            name,
+            json!({ "folder": "/srv" }),
+            Agent::Claude,
+            Some(inside),
+        );
+        if cfg!(windows) {
+            assert_eq!(inside["folder"], "/srv");
+        }
+        let other = json!({ "do": "run" });
+        let left = filled(
+            "mcp__lattice__use_terminal",
+            other.clone(),
+            Agent::Claude,
+            None,
+        );
+        assert_eq!(left, other);
+        assert_eq!(
+            surrounding(
+                &json!({"what": "start_conversation", "asked": {"prompt": "Oil", "agent": "codex"}})
+            ),
+            Surrounding::Start(StartAsk {
+                prompt: "Oil".to_owned(),
+                agent: Some("codex".to_owned()),
+                folder: None,
+            })
+        );
+    }
+
+    #[test]
+    fn the_answer_leads_to_the_conversation_it_is_about() {
+        for agent in Agent::ALL {
+            for number in [1, 12, 40_071] {
+                let answer = started(agent, 3, number, &started(agent, 4, 5, "C:/gate"));
+                assert_eq!(started_in(&answer), Some((agent, number)));
+                assert_eq!(
+                    started_in(&format!("Output:\n{answer}")),
+                    Some((agent, number))
+                );
+            }
+        }
+        for refused in [
+            "",
+            "Codex is not signed in",
+            "Gate is starting in tab 3, behind the others, as conversation 4,",
+            "Codex is starting in tab 3,",
+        ] {
+            assert_eq!(started_in(refused), None);
+        }
     }
 }

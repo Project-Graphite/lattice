@@ -290,6 +290,7 @@ pub(super) mod tests {
     use super::*;
     use crate::agents::steps::Ending;
     use crate::direct::{Event, Status};
+    use crate::ui::Hub;
     use crate::ui::saying::tests::{echoing, live};
     use crate::ui::session::link::tests::Wire;
     use crate::ui::session::tests::Told;
@@ -298,14 +299,18 @@ pub(super) mod tests {
     use std::prelude::v1::test;
 
     pub fn install_an_agent(told: &mut Told) {
-        let home = told.hub.read_with(told.cx, |hub, _| hub.paths.home.clone());
+        install_in(&told.hub, told.cx);
+    }
+
+    pub fn install_in(hub: &Entity<Hub>, cx: &mut VisualTestContext) {
+        let home = hub.read_with(cx, |hub, _| hub.paths.home.clone());
         let bin = home.join(".local").join("bin");
         fs::create_dir_all(&bin).unwrap();
         #[cfg(windows)]
         fs::copy(std::env::var_os("ComSpec").unwrap(), bin.join("claude.exe")).unwrap();
         #[cfg(unix)]
         crate::files::install_program(&bin.join("claude"), "#!/bin/sh\necho '>'\nexec cat\n");
-        told.hub.update(told.cx, |hub, _| {
+        hub.update(cx, |hub, _| {
             hub.installed = vec![crate::agents::Agent::Claude];
         });
     }

@@ -84,8 +84,12 @@ impl Terminal {
         let (line, rest) = text.split_once('\r').unwrap_or((&text, ""));
         if !line.is_empty() {
             self.paste_text(line, cx);
+            self.wrote = true;
         }
         let is_sent = line.len() < text.len();
+        if is_sent {
+            cx.emit(TerminalEvent::Written);
+        }
         self.held = Some(Held {
             agent,
             text: rest.to_owned(),

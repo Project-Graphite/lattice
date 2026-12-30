@@ -1,8 +1,11 @@
-use super::{Agent, launch, limits, text};
+use super::{Agent, accounts, launch, limits, text};
+use crate::git;
 use crate::settings::Settings;
+use crate::wsl;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::fs;
 use std::path::Path;
 
 const ENTRY_INDENT: usize = 6;
@@ -17,6 +20,29 @@ const UNCHECKED: [&str; 4] = [
     "--dangerously-bypass-approvals-and-sandbox",
     "bypassPermissions",
     "danger-full-access",
+];
+
+const SETS_MORE: [&str; 6] = [
+    "-c",
+    "--config",
+    "-p",
+    "--profile",
+    "--settings",
+    "--full-auto",
+];
+
+const CODEX_KEYS: [&str; 5] = [
+    "model",
+    "model_reasoning_effort",
+    "model_reasoning_summary",
+    "model_verbosity",
+    "service_tier",
+];
+const NARROWED_KEYS: [&str; 4] = [
+    "approval_policy",
+    "default_permissions",
+    "sandbox_mode",
+    "sandbox_workspace_write",
 ];
 
 pub struct Mode {
@@ -153,6 +179,167 @@ pub fn mode_of(agent: Agent, args: &[String]) -> Option<String> {
     let mut modes = modes(agent).iter().rev();
     let mode = modes.find(|mode| mode.flags.iter().all(is_given))?;
     Some(mode.key.to_owned())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    Plans,
+    Asks,
+    Edits,
+    Decides,
+    Everything,
+}
+
+fn reach(mode: &str) -> Option<Reach> {
+    Some(match mode {
+        "plan" => Reach::Plans,
+        "manual" | "default" | "dontAsk" | "read-only" => Reach::Asks,
+        "acceptEdits" | "accept-edits" | "workspace-write" => Reach::Edits,
+        "auto" | "approve-for-me" => Reach::Decides,
+        "skip" => Reach::Everything,
+        _ => return None,
+    })
+}
+
+fn own_reach(agent: Agent, folder: &Path, home: &Path) -> Option<Reach> {
+    let read = |file: &Path| fs::read_to_string(file).ok();
+    let root = git::place(folder).unwrap_or_else(|| folder.to_owned());
+    let near = folder.ancestors().take_while(|at| at.starts_with(&root));
+    match agent {
+        Agent::Claude => near
+            .flat_map(|at| {
+                let at = at.join(".claude");
+                [at.join("settings.json"), at.join("settings.local.json")]
+            })
+            .chain([accounts::claude_home(home).join("settings.json")])
+            .filter_map(|file| serde_json::from_str::<Value>(&read(&file)?).ok())
+            .filter_map(|said| Some(reach(said["permissions"]["defaultMode"].as_str()?)))
+            .try_fold(Reach::Asks, |most, own| Some(most.max(own?))),
+        Agent::Codex => {
+            let near = near.map(|at| at.join(".codex"));
+            let said = near.chain([accounts::codex_home(home)]);
+            let said = said.filter_map(|at| read(&at.join("config.toml")));
+            let said = said.collect::<String>();
+            let says = |word: &str| said.contains(word);
+            if ["danger", "profile", "permissions"].into_iter().any(says) {
+                None
+            } else if says("approval") {
+                Some(Reach::Decides)
+            } else {
+                Some(Reach::Edits)
+            }
+        }
+        Agent::Antigravity => None,
+    }
+}
+
+fn narrowed(agent: Agent) -> &'static [&'static str] {
+    match agent {
+        Agent::Claude => &[
+            "--add-dir",
+            "--agent",
+            "--agents",
+            "--allow-dangerously-skip-permissions",
+            "--disallowed-tools",
+            "--disallowedTools",
+            "--ide",
+            "--verbose",
+        ],
+        Agent::Codex => &[
+            "--add-dir",
+            "--no-alt-screen",
+            "--no-daemon",
+            "--strict-config",
+        ],
+        Agent::Antigravity => &["--sandbox"],
+    }
+}
+
+fn gives_more(agent: Agent, args: &[String]) -> Result<bool, String> {
+    let mut gives_more = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let (name, joined) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
+        let name = long(name);
+        if agent == Agent::Codex && matches!(name, "-c" | "--config") {
+            let set = joined.or_else(|| args.next().map(String::as_str));
+            let key = set.unwrap_or_default().split('=').next();
+            let key = key.unwrap_or_default().trim();
+            if CODEX_KEYS.contains(&key) {
+                continue;
+            }
+            if !NARROWED_KEYS.contains(&key.split('.').next().unwrap_or(key)) {
+                return Err(format!("{name} {key}"));
+            }
+        } else if !name.starts_with('-')
+            || ["--model", "--effort"].contains(&name)
+            || sets_mode(agent, name)
+        {
+            continue;
+        } else if !narrowed(agent).contains(&name) {
+            return Err(name.to_owned());
+        }
+        gives_more = true;
+    }
+    Ok(gives_more)
+}
+
+fn sets_mode(agent: Agent, name: &str) -> bool {
+    let mut flags = modes(agent).iter().flat_map(|mode| mode.flags);
+    flags.any(|(flag, _)| *flag == name)
+}
+
+fn usual_reach(agent: Agent, args: &[String], folder: &Path, home: &Path) -> Reach {
+    let sets_it = |arg: &String| {
+        let name = long(arg.split('=').next().unwrap_or(arg));
+        SETS_MORE.contains(&name) || sets_mode(agent, name)
+    };
+    let usual = match mode_of(agent, args) {
+        Some(mode) => reach(&mode),
+        None if args.iter().any(sets_it) || wsl::split(folder).is_some() => None,
+        None => own_reach(agent, folder, home),
+    };
+    usual.unwrap_or(Reach::Everything)
+}
+
+pub struct Caller<'a> {
+    pub agent: Option<Agent>,
+    pub mode: Option<&'a str>,
+    pub is_inside: bool,
+}
+
+impl Caller<'_> {
+    pub fn holds(
+        &self,
+        agent: Agent,
+        args: &[String],
+        folder: &Path,
+        home: &Path,
+    ) -> Result<Option<&'static str>, String> {
+        let may = self.mode.and_then(reach).unwrap_or(Reach::Asks);
+        if may == Reach::Everything {
+            return Ok(None);
+        }
+        let lowest = match agent {
+            Agent::Codex => "read-only",
+            _ if may == Reach::Plans => "plan",
+            Agent::Claude => "manual",
+            Agent::Antigravity => "default",
+        };
+        let gives_more = self.agent != Some(agent)
+            && gives_more(agent, args).map_err(|arg| {
+                format!(
+                    "{} cannot be started from here. Lattice's settings start it with {arg}, which may let it do more than you, and {} does not take that away",
+                    agent.name(),
+                    mode_name(agent, lowest).unwrap_or(lowest)
+                )
+            })?;
+        let is_free =
+            self.is_inside && !gives_more && usual_reach(agent, args, folder, home) <= may;
+        Ok((!is_free).then_some(lowest))
+    }
 }
 
 fn mode(agent: Agent, key: &str) -> Option<&'static Mode> {
@@ -584,5 +771,195 @@ mod tests {
             assert!(none.shown(agent, &args(&[own])).1, "{own}");
             assert!(!plan.shown(Agent::Claude, &args(&[own])).1);
         }
+    }
+
+    #[test]
+    fn nobody_starts_a_session_that_may_do_more_than_they_may() {
+        let home = std::env::temp_dir().join(format!("lattice-held-{}", std::process::id()));
+        let folder = home.join("gate");
+        for at in [
+            home.join(".claude"),
+            home.join(".codex"),
+            folder.join(".claude"),
+        ] {
+            fs::create_dir_all(at).unwrap();
+        }
+        let own = [
+            (".claude/settings.json", ""),
+            (
+                ".claude/settings.json",
+                r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+            ),
+            (
+                ".claude/settings.json",
+                r#"{"permissions":{"defaultMode":"plan"}}"#,
+            ),
+            (
+                "gate/.claude/settings.json",
+                r#"{"permissions":{"defaultMode":"acceptEdits"}}"#,
+            ),
+            (".codex/config.toml", "sandbox_mode = 'danger-full-access'"),
+            (".codex/config.toml", "approval_policy = \"never\""),
+        ];
+        let most = |agent, file: &str, said: &str| match (agent, file, said) {
+            (Agent::Claude, ".claude/settings.json", said) if said.contains("bypass") => {
+                Reach::Everything
+            }
+            (Agent::Claude, "gate/.claude/settings.json", _) => Reach::Edits,
+            (Agent::Codex, ".codex/config.toml", said) if said.contains("danger") => {
+                Reach::Everything
+            }
+            (Agent::Codex, ".codex/config.toml", _) => Reach::Decides,
+            (Agent::Codex, ..) => Reach::Edits,
+            _ => Reach::Asks,
+        };
+        let callers = Agent::ALL.into_iter().flat_map(|agent| {
+            let known = modes(agent).iter().map(|mode| Some(mode.key));
+            known
+                .chain([None, Some("custom")])
+                .flat_map(move |mode| [true, false].map(|is_inside| (mode, agent, is_inside)))
+        });
+        let callers = callers.collect::<Vec<_>>();
+        for (file, said) in own {
+            fs::write(home.join(file), said).unwrap();
+            for agent in Agent::ALL {
+                let given = modes(agent).iter().map(|mode| {
+                    let flags = mode.flags.iter().flat_map(|(flag, value)| [*flag, *value]);
+                    let flags = flags.filter(|arg| !arg.is_empty()).map(str::to_owned);
+                    (flags.collect::<Vec<_>>(), reach(mode.key).unwrap())
+                });
+                let odd = match agent {
+                    Agent::Claude => ["--permission-mode=bypassPermissions", "--settings=gate"],
+                    Agent::Codex => ["--sandbox=danger-full-access", "--config=gate"],
+                    Agent::Antigravity => ["--mode=gate", "--mode"],
+                };
+                let odd = odd.map(|arg| (vec![arg.to_owned()], Reach::Everything));
+                let given = given
+                    .chain(odd)
+                    .chain([(Vec::new(), most(agent, file, said))]);
+                for (args, usual) in given {
+                    for &(mode, own, is_inside) in &callers {
+                        let may = mode.and_then(reach).unwrap_or(Reach::Asks);
+                        let least = if agent == Agent::Codex {
+                            Reach::Asks
+                        } else {
+                            Reach::Plans
+                        };
+                        let caller = Caller {
+                            agent: Some(own),
+                            mode,
+                            is_inside,
+                        };
+                        let about = format!(
+                            "{own:?} {mode:?} {is_inside} {agent:?} {args:?} {file} {said}"
+                        );
+                        let Ok(held) = caller.holds(agent, &args, &folder, &home) else {
+                            assert!(own != agent && may < Reach::Everything, "{about}");
+                            continue;
+                        };
+                        let gets = held.map_or(usual, |mode| reach(mode).unwrap());
+                        assert!(gets <= may.max(least), "{about}");
+                        let is_needed = !is_inside || usual > may || agent == Agent::Antigravity;
+                        assert!(held.is_none() || is_needed, "{about}");
+                        assert!(
+                            is_inside || held.is_some() || may == Reach::Everything,
+                            "{about}"
+                        );
+                        assert!(may < Reach::Everything || held.is_none(), "{about}");
+                    }
+                }
+            }
+            fs::remove_file(home.join(file)).unwrap();
+        }
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn what_another_agent_is_given_never_goes_past_the_one_that_asks() {
+        let folder = std::env::temp_dir();
+        let home = folder.join("lattice-no-home");
+        let held = |own: Agent, agent: Agent, mode: &str, given: &[&str]| {
+            let caller = Caller {
+                agent: Some(own),
+                mode: Some(mode),
+                is_inside: true,
+            };
+            caller.holds(agent, &args(given), &folder, &home)
+        };
+        for (agent, usual, more) in [
+            (
+                Agent::Claude,
+                &["--permission-mode", "acceptEdits"][..],
+                &[
+                    (&["--model", "plum", "--effort=high"][..], Some(false)),
+                    (&["--add-dir", "../shed", "../barn"], Some(true)),
+                    (&["--add-dir=../shed"], Some(true)),
+                    (&["--verbose"], Some(true)),
+                    (&["--allowedTools", "Bash"], None),
+                    (&["--allowed-tools=Bash"], None),
+                    (&["--settings", "{}"], None),
+                    (&["--mcp-config", "gate.json"], None),
+                    (&["--plum"], None),
+                ][..],
+            ),
+            (
+                Agent::Codex,
+                &["-s", "workspace-write", "-a", "on-request"],
+                &[
+                    (
+                        &["-m", "plum", "-c", "model_reasoning_effort=high"],
+                        Some(false),
+                    ),
+                    (&["--add-dir", "../shed"], Some(true)),
+                    (&["-c", "sandbox_mode=danger-full-access"], Some(true)),
+                    (
+                        &["--config=sandbox_workspace_write.writable_roots=['/']"],
+                        Some(true),
+                    ),
+                    (&["-c", "approvals_reviewer=auto_review"], None),
+                    (&["-c", "mcp_servers.gate.command=plum"], None),
+                    (&["-csandbox_mode=danger-full-access"], None),
+                    (&["-c"], None),
+                    (&["-p", "gate"], None),
+                    (&["--cd", "../shed"], None),
+                    (&["--search"], None),
+                ],
+            ),
+            (
+                Agent::Antigravity,
+                &["--mode", "accept-edits"],
+                &[
+                    (&["--model=plum"], Some(false)),
+                    (&["--sandbox"], Some(true)),
+                    (&["--add-dir", "../shed"], None),
+                    (&["-c"], None),
+                ],
+            ),
+        ] {
+            for (given, expected) in more {
+                let all = [usual, given].concat();
+                for own in Agent::ALL {
+                    let about = format!("{own:?} {agent:?} {given:?}");
+                    let is_held = held(own, agent, "acceptEdits", &all).map(|held| held.is_some());
+                    if own == agent {
+                        assert_eq!(is_held, Ok(false), "{about}");
+                    } else {
+                        assert_eq!(is_held.ok(), *expected, "{about}");
+                    }
+                    assert_eq!(held(own, agent, "skip", &all), Ok(None), "{about}");
+                }
+            }
+        }
+        let refused = held(
+            Agent::Codex,
+            Agent::Claude,
+            "read-only",
+            &["--allowedTools=Bash(oil)"],
+        );
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.contains("--allowedTools,") && refused.contains("Ask first"),
+            "{refused}"
+        );
     }
 }

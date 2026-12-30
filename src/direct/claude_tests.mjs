@@ -368,10 +368,13 @@ await until(() => plans.length === 2)
 assert.deepEqual(plans, [undefined, 'Oil it first'])
 
 await until(() => tools.some(({ name }) => name === 'use_page'))
-assert.deepEqual(tools.filter(({ isReadOnly }) => !isReadOnly).map(({ name }) => name), ['use_terminal', 'use_page', 'page_script'])
+assert.deepEqual(tools.filter(({ isReadOnly }) => !isReadOnly).map(({ name }) => name), ['use_terminal', 'start_conversation', 'use_page', 'page_script'])
 assert.ok(tools.every(({ isReadOnly, isConcurrencySafe }) => isReadOnly !== false && isConcurrencySafe !== false))
 const sees = (what, input) => fire('tool.run', { tool: `mcp__lattice__${what}`, ...input }, async () => ({}))
 assert.deepEqual(await sees('use_page', { do: 'click', at: 4 }), { result: 'use_page click' })
+const begins_one = (verdict) =>
+  fire('tool.check', { tool: 'mcp__lattice__start_conversation', input: { prompt: 'Oil the gate' }, tool_use_id: 's' }, async () => verdict)
+for (const decision of ['ask', 'deny']) assert.equal((await begins_one({ decision })).decision, decision)
 const pictured = await sees('read_page', { picture: true })
 assert.deepEqual(pictured.content.map(({ type, source }) => [type, source?.data]), [['text', undefined], ['image', 'cGx1bQ==']])
 

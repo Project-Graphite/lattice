@@ -33,6 +33,7 @@
 
   Claude Code names the agents and commands it waits for. Codex tells how many agents it waits for, and Antigravity only that it waits.
 - **Status at a glance.** Each session shows its progress and context usage, which turns yellow and then red as it fills up. You can also see its model, effort, cost at list price and pull request.
+- **Ask an agent for a new conversation.** Say "start a Codex session that checks the tests" and the agent opens it in a tab behind the others, once you allow it. It is a conversation of your own, not a delegated job, and says at the top which one started it. [How it works](how-it-works.md#what-agents-can-do-in-lattice).
 - **Switch agents.** **Resume with another agent…** starts a session of another agent in the same folder and gives it the conversation so far.
 - **WSL.** Run your agents and repositories in Linux and Lattice on Windows. Sessions, files, search, terminals, scripts, Git and pull requests all work inside your running distributions. Pull requests need the GitHub CLI inside the distribution.
 

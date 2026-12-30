@@ -5,6 +5,7 @@ mod at_work;
 pub mod autoscroll;
 mod background;
 mod beacon_settings;
+mod begun;
 mod browser_links;
 mod browser_settings;
 pub mod cast;

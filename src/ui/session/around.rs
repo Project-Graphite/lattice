@@ -22,7 +22,12 @@ impl SessionTab {
         Some(known.iter().any(|known| known.key == command))
     }
 
-    fn order(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn order(
+        &mut self,
+        command: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         cx.notify();
         let takes_over = self.reading && self.can_take_over(cx);
         if self.reading && !self.look_before(takes_over, window, cx) {
