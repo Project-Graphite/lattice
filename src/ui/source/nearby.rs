@@ -523,6 +523,109 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_used_commit_message_never_comes_back_from_another_panel(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("lattice-follows-{}", std::process::id()));
+        let [first, second] = ["first", "second"].map(|name| folder.join(name));
+        for root in [&first, &second] {
+            begin(root);
+        }
+        let (desk, panel, window) = open(&folder, cx);
+        let again =
+            window.update(|window, cx| cx.new(|cx| SourcePanel::new(desk.clone(), window, cx)));
+        window.update(|window, cx| {
+            window.activate_window();
+            for panel in [&panel, &again] {
+                panel.update(cx, |panel, cx| {
+                    panel.pick_repository(first.clone(), window, cx)
+                });
+            }
+        });
+        window.run_until_parked();
+        let types = |text: &str, window: &mut VisualTestContext| {
+            panel.update_in(window, |panel, window, cx| {
+                let message = panel.message.clone();
+                message.update(cx, |message, cx| message.focus(window, cx));
+            });
+            window.simulate_input(text);
+            window.run_until_parked();
+        };
+        let shown = |panel: &Entity<SourcePanel>, window: &mut VisualTestContext| {
+            panel.read_with(window, |panel, cx| {
+                panel.message.read(cx).value().to_string()
+            })
+        };
+        types("Oil", window);
+        assert_eq!(shown(&again, window), "Oil");
+        again.update_in(window, |again, window, cx| {
+            let message = again.message.clone();
+            message.update(cx, |message, cx| message.focus(window, cx));
+        });
+        window.run_until_parked();
+        for (committed, kept) in [(false, Some("Oil the hinge")), (true, None)] {
+            panel.update_in(window, |panel, window, cx| {
+                if committed {
+                    let done = ("Committing", "Committed");
+                    let message = "Oil the hinge".to_owned();
+                    panel.record(first.clone(), message, done, |_, _| Ok(()), window, cx);
+                } else {
+                    let message = panel.message.clone();
+                    message.update(cx, |message, cx| {
+                        message.set_value("Oil the hinge", window, cx);
+                    });
+                    panel.keep_message(cx);
+                }
+            });
+            window.run_until_parked();
+            assert_eq!(shown(&again, window), "Oil");
+            desk.read_with(window, |desk, cx| {
+                let messages = &desk.hub.read(cx).state.commit_messages;
+                assert_eq!(messages.get(&first).map(String::as_str), kept);
+            });
+        }
+        again.update_in(window, |again, window, cx| {
+            again.pick_repository(second.clone(), window, cx);
+        });
+        window.run_until_parked();
+        desk.read_with(window, |desk, cx| {
+            assert!(desk.hub.read(cx).state.commit_messages.is_empty());
+        });
+        drop((desk, panel, again));
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+        remove(&folder);
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_message_is_used_up_when_the_window_closes_during_the_commit(
+        cx: &mut TestAppContext,
+    ) {
+        let folder = std::env::temp_dir().join(format!("lattice-closes-{}", std::process::id()));
+        begin(&folder);
+        let (desk, panel, window) = open(&folder, cx);
+        panel.update_in(window, |panel, window, cx| {
+            let message = panel.message.clone();
+            message.update(cx, |message, cx| {
+                message.set_value("Oil the hinge", window, cx)
+            });
+            panel.keep_message(cx);
+            let done = ("Committing", "Committed");
+            let message = "Oil the hinge".to_owned();
+            panel.record(folder.clone(), message, done, |_, _| Ok(()), window, cx);
+            assert!(!desk.read(cx).hub.read(cx).state.commit_messages.is_empty());
+            window.remove_window();
+        });
+        drop(panel);
+        window.run_until_parked();
+        desk.read_with(window, |desk, cx| {
+            assert!(desk.hub.read(cx).state.commit_messages.is_empty());
+        });
+        drop(desk);
+        window.cx.update(|_| {});
+        window.run_until_parked();
+        remove(&folder);
+    }
+
+    #[gpui_kit::test]
     fn a_commit_takes_only_its_own_message_and_a_git_problem_is_told(cx: &mut TestAppContext) {
         let folder = std::env::temp_dir().join(format!("lattice-newer-{}", std::process::id()));
         let [first, second] = ["first", "second"].map(|name| folder.join(name));

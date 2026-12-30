@@ -142,6 +142,8 @@ pub struct FileTab {
     going_to: Option<(u32, u32)>,
     hidden: bool,
     is_wide: Rc<Cell<bool>>,
+    autosave: Autosave,
+    pub saves: usize,
     _working: Option<Task<()>>,
     _formatting: Option<Task<()>>,
     _watching: Option<Task<()>>,
@@ -261,6 +263,8 @@ impl FileTab {
             }),
         ];
         let mut this = Self {
+            autosave: hub.read(cx).settings.editor.autosave,
+            saves: 0,
             hub,
             desk,
             focus: cx.focus_handle(),
@@ -793,6 +797,13 @@ impl FileTab {
         if code.cannot_save.take().is_some() {
             cx.notify();
         }
+        self.wait_for_pause(cx);
+    }
+
+    fn wait_for_pause(&mut self, cx: &mut Context<Self>) {
+        let Some(code) = self.code_mut() else {
+            return;
+        };
         code.drafting = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(400))
@@ -880,6 +891,7 @@ impl FileTab {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) -> bool {
+        self._formatting = None;
         let autosaved = self.unsaved && !self.loses_text(cx);
         let Some(code) = self.code_mut() else {
             return true;
@@ -938,6 +950,7 @@ impl FileTab {
             code.tidied = Some(outgoing.tidied);
         }
         self.gone = false;
+        self.saves += 1;
         cx.emit(FileEvent::Changed);
     }
 
@@ -1007,6 +1020,7 @@ impl FileTab {
             }
         };
         code.writing = true;
+        cx.notify();
         let is_over = code.holds.first().map(|until| until.is_over.clone());
         let (known, disk, path) = (code.stamp, code.disk.clone(), self.path.clone());
         let data = self.hub.read(cx).paths.data.clone();
@@ -1111,10 +1125,23 @@ impl FileTab {
         if let Some(editor) = self.editor() {
             text::apply(&editor, &settings, window, cx);
         }
+        if settings.autosave != self.autosave {
+            self.autosave = settings.autosave;
+            self.follow_autosave(window, cx);
+        }
         self.mark_changes(cx);
         cx.notify();
         self.colour_brackets(cx);
         self.draw_minimap(cx);
+    }
+
+    fn follow_autosave(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let is_here = window.is_window_active() && self.focus.contains_focused(window, cx);
+        match self.autosave {
+            Autosave::AfterPause if self.unsaved => self.wait_for_pause(cx),
+            Autosave::OnLeave if !is_here => self.leave(cx),
+            _ => {}
+        }
     }
 
     fn update_preview(&mut self, cx: &mut Context<Self>) {

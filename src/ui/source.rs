@@ -92,6 +92,7 @@ pub struct SourcePanel {
     repository: Option<Repository>,
     problem: Option<String>,
     message: Entity<TextareaState>,
+    known_message: SharedString,
     writer: Entity<Writer>,
     lines: Vec<Line>,
     graph: Vec<Row>,
@@ -164,11 +165,15 @@ impl SourcePanel {
                         secondary: true, ..
                     } => this.commit(window, cx),
                     InputEvent::Change => this.keep_message(cx),
+                    InputEvent::Blur => this.follow_message(window, cx),
                     _ => {}
                 }),
                 cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
                     HubEvent::Customised => this.show_folder(window, cx),
                     HubEvent::Staged => this.refresh(cx),
+                    HubEvent::MessageKept(root) if this.root.as_ref() == Some(root) => {
+                        this.follow_message(window, cx);
+                    }
                     _ => {}
                 }),
                 cx.subscribe_in(&desk, window, |this, _, event, window, cx| {
@@ -188,6 +193,7 @@ impl SourcePanel {
             repository: None,
             problem: None,
             message,
+            known_message: SharedString::default(),
             lines: Vec::new(),
             graph: Vec::new(),
             lanes: 0,
@@ -228,27 +234,43 @@ impl SourcePanel {
         }
     }
 
-    fn keep_message(&self, cx: &mut Context<Self>) {
+    fn keep_message(&mut self, cx: &mut Context<Self>) {
+        self.known_message = self.message.read(cx).value();
         if let Some(root) = &self.root {
-            let typed = self.message.read(cx).value();
+            let typed = &self.known_message;
             self.hub
-                .update(cx, |hub, cx| hub.keep_commit_message(root, &typed, cx));
+                .update(cx, |hub, cx| hub.keep_commit_message(root, typed, cx));
+        }
+    }
+
+    fn put_message(&mut self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.known_message = text.clone();
+        self.message
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+    }
+
+    fn kept_message(&self, cx: &App) -> SharedString {
+        let messages = &self.hub.read(cx).state.commit_messages;
+        let kept = self.root.as_ref().and_then(|root| messages.get(root));
+        kept.cloned().unwrap_or_default().into()
+    }
+
+    fn follow_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let message = self.message.read(cx);
+        let is_typed_in = window.is_window_active() && message.focus_handle(cx).is_focused(window);
+        let kept = self.kept_message(cx);
+        if !is_typed_in && message.value() == self.known_message && kept != self.known_message {
+            self.put_message(kept, window, cx);
         }
     }
 
     fn show(&mut self, root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.writer.update(cx, |writer, _| writer.stop());
-        if !self.message.read(cx).value().trim().is_empty() {
+        if self.message.read(cx).value() != self.known_message {
             self.keep_message(cx);
         }
-        let messages = &self.hub.read(cx).state.commit_messages;
-        let message = root
-            .as_ref()
-            .and_then(|root| messages.get(root).cloned())
-            .unwrap_or_default();
-        self.message
-            .update(cx, |state, cx| state.set_value(message, window, cx));
         self.root = root;
+        self.put_message(self.kept_message(cx), window, cx);
         self.repository = None;
         self.selected = None;
         self.again = false;

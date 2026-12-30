@@ -325,6 +325,7 @@ pub enum HubEvent {
     Customised,
     Staged,
     Reviewed(String),
+    MessageKept(PathBuf),
     PagesKept,
     Restart,
     Close,
@@ -1098,6 +1099,33 @@ impl Hub {
             messages.insert(root.to_owned(), text.to_owned());
         }
         self.drafts_changed(cx);
+        cx.emit(HubEvent::MessageKept(root.to_owned()));
+    }
+
+    fn commit(
+        &mut self,
+        root: PathBuf,
+        message: String,
+        done: &'static str,
+        working: Task<Result<(), String>>,
+        then: impl FnOnce(bool, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        after(working, cx, move |this, worked, cx| {
+            let is_done = worked.is_ok();
+            match worked {
+                Ok(()) => {
+                    let kept = this.state.commit_messages.get(&root);
+                    if kept.is_some_and(|kept| kept.trim() == message) {
+                        this.keep_commit_message(&root, "", cx);
+                    }
+                    this.say(done, cx);
+                }
+                Err(problem) => this.fail(problem, cx),
+            }
+            cx.defer(move |cx| then(is_done, cx));
+        })
+        .detach();
     }
 
     fn drafts_changed(&mut self, cx: &mut Context<Self>) {

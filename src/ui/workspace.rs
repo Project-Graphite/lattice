@@ -142,6 +142,7 @@ const RAIL_BUTTON: f32 = 34.;
 const RAIL_STEP: f32 = 38.;
 const RAIL_EDGE: f32 = 8.;
 const SAVING_LOOKS: Duration = Duration::from_millis(50);
+const NOTHING_TO_SAVE: &str = "Nothing to save";
 const BOTTOM: u64 = 0;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 const SETUP_WAITS: Duration = Duration::from_millis(1_500);
@@ -1321,6 +1322,7 @@ impl Workspace {
                 }
                 HubEvent::Staged
                 | HubEvent::Reviewed(_)
+                | HubEvent::MessageKept(_)
                 | HubEvent::PagesKept
                 | HubEvent::Save(..)
                 | HubEvent::Typed(..)
@@ -3138,35 +3140,49 @@ impl Workspace {
     fn save_all(&mut self, cx: &mut Context<Self>) {
         let files = self.unsaved_everywhere(cx);
         if files.is_empty() {
-            return self.say("Nothing to save".into(), false, cx);
+            return self.say(NOTHING_TO_SAVE.into(), false, cx);
         }
-        for file in &files {
-            file.update(cx, FileTab::save_quietly);
-        }
+        let mut waiting = files
+            .into_iter()
+            .map(|file| {
+                let before = file.read(cx).saves;
+                file.update(cx, FileTab::save_quietly);
+                (file.downgrade(), before)
+            })
+            .collect::<Vec<_>>();
         cx.spawn(async move |this, cx| {
-            let is_busy = |cx: &mut AsyncApp| {
-                files
-                    .iter()
-                    .any(|file| file.read_with(cx, |file, _| file.is_saving()))
-            };
-            while is_busy(cx) {
+            let (mut saved, mut left) = (0, Vec::new());
+            loop {
+                waiting.retain(|(file, before)| {
+                    let Some(file) = file.upgrade() else {
+                        return false;
+                    };
+                    file.read_with(cx, |file, _| {
+                        if file.is_saving() {
+                            return true;
+                        }
+                        match file.why_unsaved() {
+                            Some(why) => left.push(format!("{} ({why})", files::name(&file.path))),
+                            None => saved += usize::from(file.saves != *before),
+                        }
+                        false
+                    })
+                });
+                if waiting.is_empty() {
+                    break;
+                }
                 cx.background_executor().timer(SAVING_LOOKS).await;
             }
             this.update(cx, |this, cx| {
-                let left = files
-                    .iter()
-                    .filter_map(|file| {
-                        let file = file.read(cx);
-                        let why = file.why_unsaved()?;
-                        Some(format!("{} ({why})", files::name(&file.path)))
-                    })
-                    .collect::<Vec<_>>();
-                let saved = files.len() - left.len();
                 let told = (saved > 0).then(|| format!("Saved {}", plural(saved, "file")));
                 let has_left = !left.is_empty();
                 let left = has_left.then(|| format!("Not saved: {}", left.join(", ")));
                 let told = told.into_iter().chain(left).collect::<Vec<_>>();
-                this.say(told.join(". ").into(), has_left, cx);
+                let told = match told.is_empty() {
+                    true => NOTHING_TO_SAVE.into(),
+                    false => told.join(". ").into(),
+                };
+                this.say(told, has_left, cx);
             })
             .ok();
         })
