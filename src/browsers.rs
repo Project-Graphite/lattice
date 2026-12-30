@@ -2,6 +2,7 @@
 mod programs;
 
 use crate::files;
+pub use programs::firefox_data;
 use programs::{programs, user_data};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -163,7 +164,7 @@ pub fn clear_copies(scratch: &Path) -> Result<(), String> {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if name.starts_with("history-")
-                && name.ends_with(".tmp")
+                && name.contains(".tmp")
                 && let Err(error) = fs::remove_file(entry.path())
             {
                 cleared = Err(format!("A temporary copy stayed behind: {error}"));
@@ -186,22 +187,47 @@ pub fn read_profile(folder: &Path, scratch: &Path) -> Result<Vec<Saved>, String>
     }
     let past = folder.join("History");
     if past.is_file() {
-        static COPIES: AtomicU64 = AtomicU64::new(0);
-        let copy = scratch.join(format!(
-            "history-{}-{}.tmp",
-            std::process::id(),
-            COPIES.fetch_add(1, Ordering::Relaxed)
-        ));
-        let read = fs::copy(&past, &copy)
-            .map_err(|error| error.to_string())
-            .and_then(|_| history(&copy).map_err(|error| error.to_string()));
-        if copy.exists() {
-            fs::remove_file(&copy)
-                .map_err(|error| format!("The temporary copy stayed behind: {error}"))?;
-        }
-        found.append(&mut read.map_err(|error| format!("History unavailable: {error}"))?);
+        found.append(
+            &mut read_copy(&past, scratch, history)
+                .map_err(|error| format!("History unavailable: {error}"))?,
+        );
     }
     Ok(found)
+}
+
+pub fn read_copy<T>(
+    database: &Path,
+    scratch: &Path,
+    read: impl FnOnce(&Path) -> rusqlite::Result<T>,
+) -> Result<T, String> {
+    static COPIES: AtomicU64 = AtomicU64::new(0);
+    let copy = scratch.join(format!(
+        "history-{}-{}.tmp",
+        std::process::id(),
+        COPIES.fetch_add(1, Ordering::Relaxed)
+    ));
+    let beside = |path: &Path, ending: &str| {
+        let mut path = path.as_os_str().to_owned();
+        path.push(ending);
+        PathBuf::from(path)
+    };
+    let log = beside(database, "-wal");
+    let read = fs::copy(database, &copy)
+        .and_then(|_| {
+            if log.is_file() {
+                fs::copy(&log, beside(&copy, "-wal"))?;
+            }
+            Ok(())
+        })
+        .map_err(|error| error.to_string())
+        .and_then(|()| read(&copy).map_err(|error| error.to_string()));
+    for left in ["", "-wal", "-shm"].map(|ending| beside(&copy, ending)) {
+        if left.exists() {
+            fs::remove_file(&left)
+                .map_err(|error| format!("The temporary copy stayed behind: {error}"))?;
+        }
+    }
+    read
 }
 
 pub fn read_chosen(chosen: &BTreeSet<PathBuf>, scratch: &Path) -> (Vec<Saved>, Option<String>) {

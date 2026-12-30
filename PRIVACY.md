@@ -1,6 +1,6 @@
 # Lattice privacy policy
 
-Last updated: 28 December 2026
+Last updated: 30 December 2026
 
 This policy covers Lattice for Windows and Linux, published by Project Graphite at
 <https://github.com/Project-Graphite/lattice>.
@@ -75,8 +75,11 @@ If you resume a session with another agent, that agent reads the conversation so
 - If you use WSL, Lattice reads sessions for these agents in running WSL distributions.
   While Claude Code runs there, Lattice checks its active and background session records every
   2 seconds and reads the end of a conversation for the notification.
-- Lattice reads another browser's bookmarks and history only if you enable its suggestions.
+- For suggestions, Lattice reads another browser's bookmarks and history only if you enable them.
   This data stays on your PC and is never sent anywhere.
+- When you choose a browser under **Bring in bookmarks**, Lattice reads its bookmarks and shows how
+  many there are. When you confirm, Lattice copies them, along with the site icons the browser already has.
+  It writes nothing to the browser and requests nothing from the sites.
 - When you open settings, Lattice checks which extensions your browsers have and copies the ones
   you enable. Each extension controls what it does in web tabs and what it sends.
 
@@ -88,6 +91,7 @@ If you resume a session with another agent, that agent reads the conversation so
 | `%LOCALAPPDATA%\Lattice` | For 7 days each, Lattice keeps images pasted into messages, copies of conversations resumed with another agent, messages saved to files because they exceed command length limits and instructions for agents you ask to change Lattice. |
 | `%LOCALAPPDATA%\Lattice` | The model and mode of open Antigravity terminals, plus a copy of any settings file used to start them (7 days). Copies of Codex and Antigravity session databases in WSL. |
 | `%LOCALAPPDATA%\Lattice` | Cookies and history for web tabs and pages opened by Playwright, plus copies of enabled browser extensions and the data they save. |
+| `%LOCALAPPDATA%\Lattice` | Your bookmarks and the icons of their sites, and which bookmarks of your browsers were already brought in |
 | `%LOCALAPPDATA%\Lattice` | Compressed earlier versions of text files you open or edit. Limits are 50 versions per file, 30 days and 100 MB total. Lattice excludes files that appear to contain secrets or that Git ignores. |
 | `%LOCALAPPDATA%\Beacon` | Beacon's settings and its history of what your agents did |
 | Windows Credential Manager, or your keyring on Linux | The Strata access token |
@@ -102,7 +106,8 @@ uses both.
 
 Web tabs run on Microsoft Edge WebView2, part of Windows, which has
 [its own privacy terms](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy),
-or on WebKitGTK on Linux. Private tabs keep nothing once closed.
+or on WebKitGTK on Linux. Private tabs keep nothing once closed, except pages you
+bookmark there.
 
 ## Changes and questions
 

@@ -1,13 +1,15 @@
+use super::bring_in::bring_in;
 use super::browser_links::{Target, labelled, pictured, targets};
 use super::controls::{ticks, toggle};
-use super::parts::{HubExt, Pressed};
+use super::parts::{HubExt, Pressed, button};
 use super::preferences::SettingsExt;
 use super::web_state::{Browsing, browsing};
 use super::{Hub, Setting, segments, setting, settings_section};
 use crate::browsers::{self, LinksIn};
 use crate::engine::TAKES_EXTENSIONS;
+use crate::settings::BookmarkBar;
 use crate::theme::{corner, ink};
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{Disableable, h_flex};
 use gpui_kit::*;
 
 pub struct BrowserSettings {
@@ -67,6 +69,11 @@ impl BrowserSettings {
                 })
         });
         let start = self.hub.clone();
+        let bar = self.hub.clone();
+        let shown = self.browsing.read(cx).bar(cx);
+        let marks = &self.browsing.read(cx).marks;
+        let (can_take_back, is_loaded) = (marks.can_take_back(), marks.is_loaded);
+        let (asked, undone) = (self.browsing.clone(), self.browsing.clone());
         let section = settings_section("Browser", cx)
             .child(
                 setting("Open links in").below().child(
@@ -87,7 +94,37 @@ impl BrowserSettings {
                     });
                 },
             )))
-            .children(home_page);
+            .children(home_page)
+            .child(setting("Bookmark bar").child(segments(
+                &[
+                    ("Always", BookmarkBar::Always),
+                    ("Start page only", BookmarkBar::StartPage),
+                    ("Never", BookmarkBar::Never),
+                ],
+                shown,
+                cx,
+                move |shown, cx| {
+                    bar.change_settings(|settings| settings.bookmark_bar = Some(shown), cx);
+                },
+            )))
+            .child(
+                setting("Bookmarks")
+                    .about("Lattice keeps its own copy. Your browser's bookmarks stay as they are.")
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .children(can_take_back.then(|| {
+                                button("undo-bookmarks", "Undo").on_click(move |_, _, cx| {
+                                    undone.update(cx, Browsing::take_back);
+                                })
+                            }))
+                            .child(
+                                button("bring-in-bookmarks", "Bring in…")
+                                    .disabled(!is_loaded)
+                                    .on_click(move |_, window, cx| bring_in(&asked, window, cx)),
+                            ),
+                    ),
+            );
         let profiles = found.iter().flat_map(|browser| {
             browser
                 .installed

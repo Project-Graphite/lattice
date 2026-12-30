@@ -142,6 +142,15 @@ impl WebTab {
                 )
                 .separator()
                 .when(can_duplicate, |menu| {
+                    let has_bar = this.read(cx).shows_bar(cx);
+                    menu.item(
+                        entry(&this, "Bookmark bar", IconName::Bookmark, |this, _, cx| {
+                            this.toggle_bar(cx);
+                        })
+                        .checked(has_bar),
+                    )
+                })
+                .when(can_duplicate, |menu| {
                     menu.item(entry(&this, "Duplicate", IconName::Copy, |_, _, cx| {
                         cx.emit(WebEvent::Duplicate);
                     }))

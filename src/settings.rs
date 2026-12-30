@@ -505,6 +505,14 @@ impl Default for WorkspaceSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BookmarkBar {
+    Always,
+    StartPage,
+    Never,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Autosave {
@@ -729,6 +737,7 @@ pub struct Settings {
     pub suggest_from: BTreeSet<PathBuf>,
     pub extensions: BTreeSet<PathBuf>,
     pub start_page: bool,
+    pub bookmark_bar: Option<BookmarkBar>,
     pub pages_in_sonar: bool,
     pub check_updates: bool,
     pub fetch_by_itself: bool,
@@ -845,6 +854,7 @@ impl Default for Settings {
             suggest_from: BTreeSet::new(),
             extensions: BTreeSet::new(),
             start_page: true,
+            bookmark_bar: None,
             pages_in_sonar: false,
             check_updates: true,
             fetch_by_itself: false,

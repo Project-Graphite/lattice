@@ -1,5 +1,6 @@
 mod agent;
 mod bars;
+mod bookmark_bar;
 mod extensions;
 mod finding;
 mod input;
@@ -31,7 +32,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use gpui_webview::WebView;
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
@@ -128,6 +129,7 @@ pub enum WebEvent {
     Window(String),
     Link(Open, Destination),
     Duplicate,
+    Offer(Option<u64>, Point<Pixels>),
 }
 
 enum Download {
@@ -160,6 +162,11 @@ pub struct WebTab {
     downloads: usize,
     last_window: Option<Instant>,
     guests: Guests,
+    bar_width: Rc<Cell<Pixels>>,
+    bar_shows: usize,
+    dropped: Option<bookmark_bar::Dropped>,
+    was_dropped: Option<Option<u64>>,
+    landing: Option<(u64, bookmark_bar::Landing)>,
     offers: Rc<RefCell<Vec<Listed<Linking>>>>,
     said: Mailbox<Said>,
     _listening: Task<()>,
@@ -258,6 +265,11 @@ impl WebTab {
             downloads: 0,
             last_window: None,
             guests: Guests::default(),
+            bar_width: Rc::default(),
+            bar_shows: 0,
+            dropped: None,
+            was_dropped: None,
+            landing: None,
             offers: Rc::new(RefCell::new(vec![Destination::Tab.listed()])),
             said,
         }
@@ -468,6 +480,9 @@ impl WebTab {
 
     pub fn show(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = shown;
+        if !shown {
+            self.dropped = None;
+        }
         if shown && self.view.is_none() && self.problem.is_none() && self.url != START {
             self.build(window, cx);
         }
@@ -515,6 +530,10 @@ impl WebTab {
     }
 
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            self.problem = Some("Tests open no pages".to_owned());
+            return cx.notify();
+        }
         let (theme, background) = (theme(cx), unpainted(cx));
         let [titles, loads, windows, starts, downloads, keys] =
             std::array::from_fn(|_| self.said.clone());
@@ -663,6 +682,10 @@ pub fn sought(text: &str) -> Option<(&'static str, String)> {
     Some(("Search the web", searched(&words)))
 }
 
+pub fn as_address(text: &str) -> Option<String> {
+    is_address(text.trim()).then(|| destination(text))
+}
+
 fn is_address(text: &str) -> bool {
     if text.contains(char::is_whitespace) {
         return false;
@@ -717,8 +740,11 @@ impl Render for WebTab {
                             .px_1()
                             .capture_key_down(cx.listener(Self::step))
                             .child(
-                                Input::new(&self.address).small().text_size(px(13.)).prefix(
-                                    match self.icon(cx) {
+                                Input::new(&self.address)
+                                    .small()
+                                    .text_size(px(13.))
+                                    .when_some(self.star(cx), Input::suffix)
+                                    .prefix(match self.icon(cx) {
                                         Some(picture) => {
                                             img(picture).size(px(12.)).into_any_element()
                                         }
@@ -734,8 +760,7 @@ impl Render for WebTab {
                                         )
                                         .text_color(ink.muted)
                                         .into_any_element(),
-                                    },
-                                ),
+                                    }),
                             ),
                     )
                     .children(self.guest_chip(cx))
@@ -772,6 +797,7 @@ impl Render for WebTab {
                     .child(self.page_menu(cx))
                     .children(self.loading_line(cx)),
             )
+            .children(self.bookmark_bar(window, cx))
             .map(|this| {
                 if let Some(problem) = &self.problem {
                     this.child(empty(

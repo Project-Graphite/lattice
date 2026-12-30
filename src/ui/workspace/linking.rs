@@ -6,9 +6,12 @@ use crate::menus::Listed;
 use crate::panes::{self, Side};
 use crate::system::REVEAL;
 use crate::ui::browser_links::{pictured, targets};
+use crate::ui::dialogs::after_menu;
+use crate::ui::keeping::{self, Draft};
 use crate::ui::links::runs;
 use crate::ui::parts::{copies, menu_item};
-use crate::ui::web_state::browsing;
+use crate::ui::web::WebTab;
+use crate::ui::web_state::{Browsing, browsing};
 use crate::ui::{Open, icon};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -18,6 +21,8 @@ use std::path::PathBuf;
 
 pub const ELSEWHERE: &str = "Open in another browser";
 pub const PRIVATELY: &str = "Open in a private tab";
+type Act = fn(&Entity<Browsing>, u64, &mut Window, &mut App);
+
 const SIDES: [Side; 3] = [Side::Left, Side::Right, Side::Bottom];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -248,19 +253,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<PopupMenu> {
+        let offers = self.with_page(url, false, window, cx);
+        PopupMenu::build(window, cx, |menu, window, cx| {
+            offers(menu.min_w(px(210.)), window, cx)
+        })
+    }
+
+    fn with_page(
+        &self,
+        url: String,
+        is_private: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let (this, hub) = (cx.weak_entity(), self.hub.clone());
         let tab = |private| Open::Tab {
             url: url.clone(),
             private,
         };
         let privately = tab(true);
-        let places = self.hub.read(cx).on("web").then(|| tab(false));
+        let places = self.hub.read(cx).on("web").then(|| tab(is_private));
         let places = places.map(|open| self.with_places(open, window, cx));
         let found = targets(&browsing(&hub, cx).read(cx).browsers);
-        PopupMenu::build(window, cx, move |menu, window, cx| {
-            menu.min_w(px(210.))
-                .when_some(places, |menu, places| {
-                    places(menu, window, cx).item(menu_item(
+        move |menu, window, cx| {
+            menu.when_some(places, |menu, places| {
+                places(menu, window, cx).when(!is_private, |menu| {
+                    menu.item(menu_item(
                         &this,
                         PRIVATELY,
                         IconName::EyeOff,
@@ -269,30 +287,96 @@ impl Workspace {
                         },
                     ))
                 })
-                .submenu_with_icon(Some(icon(IconName::Globe, 14.)), ELSEWHERE, window, cx, {
-                    let url = url.clone();
-                    move |menu, _, _| {
-                        found.iter().fold(menu.min_w(px(180.)), |menu, target| {
-                            let (hub, url) = (hub.clone(), url.clone());
-                            let (links, name) = (target.links.clone(), target.label.clone());
-                            let (label, picture) = (name.clone(), target.icon.clone());
-                            menu.item(
-                                PopupMenuItem::element(move |_, _| {
-                                    pictured(label.clone(), picture.clone())
-                                })
-                                .accessibility_label(name)
-                                .on_click(move |_, _, cx| {
-                                    hub.update(cx, |hub, cx| {
-                                        hub.open_in(&links, &url, cx);
-                                    });
-                                }),
-                            )
-                        })
-                    }
+            })
+            .when(!is_private, |menu| {
+                let url = url.clone();
+                let glyph = icon(IconName::Globe, 14.);
+                menu.submenu_with_icon(Some(glyph), ELSEWHERE, window, cx, move |menu, _, _| {
+                    found.iter().fold(menu.min_w(px(180.)), |menu, target| {
+                        let (hub, url) = (hub.clone(), url.clone());
+                        let (links, name) = (target.links.clone(), target.label.clone());
+                        let (label, picture) = (name.clone(), target.icon.clone());
+                        menu.item(
+                            PopupMenuItem::element(move |_, _| {
+                                pictured(label.clone(), picture.clone())
+                            })
+                            .accessibility_label(name)
+                            .on_click(move |_, _, cx| {
+                                hub.update(cx, |hub, cx| {
+                                    hub.open_in(&links, &url, cx);
+                                });
+                            }),
+                        )
+                    })
                 })
-                .separator()
-                .item(copies("Copy link", url))
-        })
+            })
+            .separator()
+            .item(copies("Copy link", url))
+        }
+    }
+
+    pub(super) fn mark_menu(
+        &self,
+        view: &Entity<WebTab>,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<PopupMenu>> {
+        let browsing = browsing(&self.hub, cx);
+        let all = &browsing.read(cx).marks.all;
+        let entry = all.get(id)?.clone();
+        let count = all.pages(id).len();
+        let private = view.read(cx).private;
+        let offers = entry
+            .url
+            .map(|url| self.with_page(url, private, window, cx));
+        let is_folder = offers.is_none();
+        let view = view.clone();
+        Some(PopupMenu::build(window, cx, move |menu, window, cx| {
+            let acts = |label: &'static str, glyph: IconName, act: Act| {
+                let browsing = browsing.clone();
+                PopupMenuItem::new(label)
+                    .icon(icon(glyph, 14.))
+                    .on_click(move |_, window, cx| {
+                        let browsing = browsing.clone();
+                        after_menu(window, cx, move |window, cx| act(&browsing, id, window, cx));
+                    })
+            };
+            let menu = menu.min_w(px(210.));
+            let menu = match offers {
+                Some(offers) => offers(menu, window, cx),
+                None => menu.item(
+                    PopupMenuItem::new(format!("Open all ({count})"))
+                        .icon(icon(IconName::Layers, 14.))
+                        .disabled(count == 0)
+                        .on_click(move |_, window, cx| {
+                            let view = view.clone();
+                            after_menu(window, cx, move |window, cx| {
+                                view.update(cx, |view, cx| view.open_all(id, window, cx));
+                            });
+                        }),
+                ),
+            };
+            menu.separator()
+                .item(acts("Rename…", IconName::TextCursor, keeping::rename))
+                .item(acts(
+                    "Edit…",
+                    IconName::SquarePen,
+                    |browsing, id, window, cx| {
+                        keeping::edit(browsing, Draft::of(id, browsing, cx), window, cx);
+                    },
+                ))
+                .when(is_folder, |menu| {
+                    menu.item(acts(
+                        "New folder inside…",
+                        IconName::FolderPlus,
+                        |browsing, id, window, cx| {
+                            keeping::new_folder(browsing, Some(id), window, cx);
+                        },
+                    ))
+                })
+                .item(acts("Remove", IconName::Trash, keeping::remove).danger())
+        }))
     }
 
     fn file_menu(

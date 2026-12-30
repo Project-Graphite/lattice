@@ -63,6 +63,7 @@ On Windows, `lattice.exe --keepers` returns the number of sessions that are stil
 | `examples/mods/` | Example mods to start from |
 | `src/strata.rs`, `src/git.rs` | Strata and Git clients |
 | `src/browsers.rs` | Installed browser discovery, profiles, bookmarks and history |
+| `src/bookmarks.rs`, `src/bookmarks/sources.rs` | Lattice's own bookmarks, and reading them from Chromium and Firefox profiles |
 | `src/extensions.rs` | Installed browser extension discovery and copies used in web tabs |
 | `src/mixer.rs`, `src/mixer/starts.rs` | Names the sound of Lattice, its pages and its agents in the Windows volume mixer and in SteelSeries Sonar |
 | `src/build_output.rs` | Parses errors and warnings from compilers, linters and test runners |

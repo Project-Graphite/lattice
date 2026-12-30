@@ -66,6 +66,7 @@ icon_assets!(
         TextCursor,
         Type,
         Bookmark,
+        ChevronsRight,
         FoldVertical,
         TextWrap,
         UnfoldVertical,

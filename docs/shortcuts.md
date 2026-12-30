@@ -37,6 +37,9 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+Shift+U` | Groups |
 | `Ctrl+F` | Find text in a terminal, conversation or web page. The wrench beside the arrows searches tool calls too |
 | `F5`, `Ctrl+R` | In a web tab, reload the page |
+| `Ctrl+D` | In a web tab, bookmark the page or edit its bookmark |
+| `Ctrl+Alt+D` | In a web tab, show or hide the bookmark bar |
+| `Ctrl+Shift+Left`, `Right` | On the bookmark bar, move the selected bookmark |
 | `Ctrl+Up`, `Ctrl+Down` | Jump to the previous or next command in a terminal, or your previous or next message in a conversation |
 | `Up`, `Down`, `PageUp`, `PageDown`, `Home`, `End` | Scroll the part you are in or clicked last, when it has no use of its own for the key. While you type in a field, only `PageUp` and `PageDown` do |
 | `Shift+F10` or the menu key | Open the menu of the message you reached with `Ctrl+Up` or `Ctrl+Down` |

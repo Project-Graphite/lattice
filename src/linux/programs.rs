@@ -49,6 +49,23 @@ pub fn user_data(program: &Path) -> Option<PathBuf> {
     Some(system::config()?.join((*folder)?))
 }
 
+pub fn firefox_data(program: &Path) -> Vec<PathBuf> {
+    if !matches!(
+        program.file_name().and_then(|name| name.to_str()),
+        Some("firefox" | "firefox-esr")
+    ) {
+        return Vec::new();
+    }
+    system::home()
+        .into_iter()
+        .flat_map(|home| {
+            [".mozilla/firefox", "snap/firefox/common/.mozilla/firefox"]
+                .map(|folder| home.join(folder))
+        })
+        .chain(system::config().map(|config| config.join("mozilla/firefox")))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +78,11 @@ mod tests {
         );
         assert_eq!(user_data(Path::new("/usr/bin/firefox")), None);
         assert_eq!(user_data(Path::new("/usr/bin/other")), None);
+        assert!(
+            firefox_data(Path::new("/usr/bin/firefox-esr"))
+                .iter()
+                .any(|folder| folder.ends_with(".mozilla/firefox"))
+        );
+        assert!(firefox_data(Path::new("/usr/bin/chromium")).is_empty());
     }
 }

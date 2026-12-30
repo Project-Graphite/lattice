@@ -228,6 +228,12 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowStrata", "Open Strata", &[]),
     shortcut("lattice::NewNote", "New note", &[]),
     shortcut("lattice::NewWebTab", "New web tab", &[]),
+    shortcut("lattice::SavePage", "Bookmark the page", &["ctrl-d"]),
+    shortcut(
+        "lattice::ToggleBookmarks",
+        "Show or hide the bookmark bar",
+        &["ctrl-alt-d"],
+    ),
     shortcut(
         "lattice::ZoomIn",
         "Zoom in",
