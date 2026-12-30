@@ -871,6 +871,7 @@ pub(super) mod tests {
     #[gpui_kit::test]
     fn a_message_waits_for_the_turn_to_end(cx: &mut TestAppContext) {
         let mut told = Told::new("saying", cx);
+        move_the_key(&mut told);
         assert_eq!(say(&mut told, "early"), Err(NOT_HERE.to_owned()));
         let terminal = told.cx.update(|_, cx| {
             let settings = told.hub.read(cx).settings.clone();
