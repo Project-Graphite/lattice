@@ -10,7 +10,9 @@ use crate::ui::links::on_link;
 use crate::ui::web_state::browsing;
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::{Role, TestAppContext, VisualTestContext};
+use std::cell::RefCell;
 use std::prelude::v1::test;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const PAGE: &str = "https://example.com/page";
@@ -357,4 +359,46 @@ fn a_right_click_on_a_link_asks_and_a_left_click_follows_it(cx: &mut TestAppCont
         });
     }
     done(rig, workspace, window);
+}
+
+#[gpui_kit::test]
+fn selected_text_in_a_file_opens_in_the_browser(cx: &mut TestAppContext) {
+    let rig = Rig::new("opens-selected", cx);
+    std::fs::write(rig.at("one/gate.txt"), "github.com/oak\nhinge").unwrap();
+    let state = State {
+        panes: pane(vec![rig.file("one/gate.txt")], 1),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let hearing = window.update(|_, cx| {
+        let opened = opened.clone();
+        cx.subscribe(&hub, move |_, event: &HubEvent, _| {
+            if let HubEvent::Open(Open::Tab { url, .. }) = event {
+                opened.borrow_mut().push(url.clone());
+            }
+        })
+    });
+    for (keys, wanted) in [
+        ("ctrl-home", None),
+        ("shift-end", Some("https://github.com/oak")),
+        (
+            "ctrl-a",
+            Some("https://www.google.com/search?q=github.com%2Foak+hinge"),
+        ),
+    ] {
+        workspace.update_in(&mut window, |this, window, cx| {
+            let file = this.tabs[0].id;
+            this.activate(Some(file), window, cx);
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes(keys);
+        window.simulate_keystrokes("ctrl-alt-g");
+        window.run_until_parked();
+        assert_eq!(opened.borrow_mut().pop().as_deref(), wanted);
+    }
+    drop((hearing, workspace, hub));
+    shut(&mut window);
+    rig.remove();
 }

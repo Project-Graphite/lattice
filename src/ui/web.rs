@@ -14,7 +14,7 @@ use super::web_state::{Browsing, browsing};
 use super::workspace::linking::{Destination, ELSEWHERE, Linking, PRIVATELY};
 use super::{Hub, Open, agent_icon, empty, icon, tool};
 use crate::agents::Agent;
-use crate::browsers::{Saved, encoded, host, is_local};
+use crate::browsers::{Saved, encoded, host, is_local, is_web};
 use crate::engine::{self, Tally};
 use crate::frame::Frame;
 use crate::mailbox::Mailbox;
@@ -46,6 +46,10 @@ const KEYS: &str = include_str!("web_keys.js");
 const MOVES: &str = "window.navigation?.addEventListener('currententrychange', () => window.ipc.postMessage('lattice:moved'))";
 const ICON: &str = "(document.querySelector('link[rel~=\"icon\"]') || {}).href || new URL('/favicon.ico', location.href).href";
 pub const START: &str = "about:blank";
+const LONGEST_SEARCH: usize = 300;
+const ENDINGS: [&str; 12] = [
+    "ai", "com", "de", "dev", "edu", "eu", "fr", "gov", "io", "net", "org", "uk",
+];
 const PAPER: wry::RGBA = (255, 255, 255, 255);
 
 pub fn keys(kept: &Value) -> (String, String) {
@@ -579,6 +583,7 @@ impl WebTab {
                             view.raw(),
                             move |at| menus.send(Said::Inspect(at)),
                             self.offers.clone(),
+                            sought,
                             move |url, linking| links.send(Said::Linked(url, linking)),
                         )
                     })
@@ -634,8 +639,48 @@ fn destination(text: &str) -> String {
     {
         format!("https://{text}")
     } else {
-        format!("https://www.google.com/search?q={}", encoded(text))
+        searched(text)
     }
+}
+
+fn searched(words: &str) -> String {
+    format!("https://www.google.com/search?q={}", encoded(words))
+}
+
+pub fn sought(text: &str) -> Option<(&'static str, String)> {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let link = words.trim_start_matches(|one| "([{<\"'`".contains(one));
+    let has_bracket = link.contains('(');
+    let link =
+        link.trim_end_matches(|one| ".,;:!?]}>\"'`".contains(one) || one == ')' && !has_bracket);
+    if words.is_empty() {
+        return None;
+    }
+    if is_address(link) {
+        return Some(("Open in browser", destination(link)));
+    }
+    let words = words.chars().take(LONGEST_SEARCH).collect::<String>();
+    Some(("Search the web", searched(&words)))
+}
+
+fn is_address(text: &str) -> bool {
+    if text.contains(char::is_whitespace) {
+        return false;
+    }
+    if text.contains("://") {
+        return is_web(text);
+    }
+    let name = host(text).split(':').next().unwrap_or_default();
+    let is_part = |part: &str| {
+        !part.is_empty() && part.chars().all(|one| one.is_alphanumeric() || one == '-')
+    };
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending);
+    is_local(text)
+        || name.split('.').all(is_part)
+            && ending.is_some_and(|ending| {
+                let has_path = text.contains('/') && !ending.contains(char::is_numeric);
+                has_path || name.starts_with("www.") || ENDINGS.contains(&ending)
+            })
 }
 
 impl Render for WebTab {
@@ -953,5 +998,38 @@ mod tests {
             assert_eq!(destination(typed), wanted);
         }
         assert_eq!(host("https://a.test/b?c"), "a.test");
+    }
+
+    #[test]
+    fn selected_text_opens_as_an_address_or_is_searched_for() {
+        for (selected, wanted) in [
+            (" https://a.test/gate\n", "https://a.test/gate"),
+            ("(https://a.test/gate).", "https://a.test/gate"),
+            ("`http://a.test`,", "http://a.test"),
+            ("https://a.test/Gate_(farm)", "https://a.test/Gate_(farm)"),
+            ("github.com", "https://github.com"),
+            ("docs.rs/regex", "https://docs.rs/regex"),
+            ("www.a.test", "https://www.a.test"),
+            ("localhost:3000/gate", "http://localhost:3000/gate"),
+        ] {
+            let found = Some(("Open in browser", wanted.to_owned()));
+            assert_eq!(sought(selected), found, "{selected}");
+        }
+        for (selected, words) in [
+            ("oak\n  gate", "oak+gate"),
+            ("main.rs", "main.rs"),
+            ("src/main.rs", "src%2Fmain.rs"),
+            ("window.focus()", "window.focus%28%29"),
+            ("fern@a.com", "fern%40a.com"),
+            ("see https://a.test", "see+https%3A%2F%2Fa.test"),
+            ("javascript:alert", "javascript%3Aalert"),
+            ("v1.2/notes", "v1.2%2Fnotes"),
+        ] {
+            let url = format!("https://www.google.com/search?q={words}");
+            assert_eq!(sought(selected), Some(("Search the web", url)));
+        }
+        assert_eq!(sought(" \n"), None);
+        let (_, url) = sought(&"plum ".repeat(5_000)).unwrap();
+        assert!(url.len() < 400);
     }
 }

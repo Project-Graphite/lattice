@@ -211,6 +211,18 @@ impl Workspace {
         }
     }
 
+    pub(super) fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = self
+            .active_view()
+            .filter(|view| !matches!(view, View::Session(view) if view.read(cx).is_read()))
+            .and_then(|view| view.selection(cx))
+            .unwrap_or_else(|| TextSelection::selected_text(window, cx));
+        match web::sought(&words) {
+            Some((_, url)) => self.hub.update(cx, |hub, cx| hub.open(Open::Web(url), cx)),
+            None => self.say("Select text to open it in the browser".into(), false, cx),
+        }
+    }
+
     pub(super) fn add_files(
         &mut self,
         paths: Vec<PathBuf>,

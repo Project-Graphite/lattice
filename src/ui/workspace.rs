@@ -154,6 +154,7 @@ actions!(
         SwitchFolder,
         AskAgent,
         AddToMessage,
+        OpenSelected,
         AskAside,
         CallSession,
         CopySession,
@@ -260,11 +261,12 @@ fn step_aside(hides: bool, window: &Window, cx: &App) {
     }
 }
 
-const COMMANDS: [(IconName, &dyn Action); 73] = [
+const COMMANDS: [(IconName, &dyn Action); 74] = [
     (IconName::Plus, &NewSession),
     (IconName::SquareTerminal, &NewTerminal),
     (IconName::BotMessageSquare, &AskAgent),
     (IconName::Paperclip, &AddToMessage),
+    (IconName::Globe, &OpenSelected),
     (IconName::Globe, &NewWebTab),
     (IconName::SquarePen, &NewNote),
     (IconName::House, &ShowOverview),
@@ -366,7 +368,7 @@ impl Choice {
 type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
 
-const DEEDS: [(&dyn Action, Deed); 56] = [
+const DEEDS: [(&dyn Action, Deed); 57] = [
     (&NewSession, Workspace::show_launcher),
     (&NewWebTab, Workspace::open_home_page),
     (&SetUpAgents, Workspace::set_up_agents),
@@ -437,6 +439,9 @@ const DEEDS: [(&dyn Action, Deed); 56] = [
         this.ask_about(this.about(cx), window, cx)
     }),
     (&AddToMessage, |this, window, cx| this.add_open(window, cx)),
+    (&OpenSelected, |this, window, cx| {
+        this.open_selected(window, cx)
+    }),
     (&NewGroup, |this, window, cx| {
         this.new_group(Vec::new(), window, cx)
     }),

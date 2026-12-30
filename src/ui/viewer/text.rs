@@ -14,7 +14,8 @@ use crate::direct::Until;
 use crate::settings::EditorSettings;
 use crate::theme::{Ink, corner, ink};
 use crate::ui::parts::Pressed;
-use crate::ui::workspace::{AddToMessage, AskAgent};
+use crate::ui::web;
+use crate::ui::workspace::{AddToMessage, AskAgent, OpenSelected};
 use gpui_kit::component::diff::DiffState;
 use gpui_kit::component::input::{
     Editor, EditorState, InputEvent, Position, RangeDecoration, RangeDecorationCollection,
@@ -250,12 +251,23 @@ pub fn popover(top: Pixels, ink: &Ink) -> Div {
         .shadow_lg()
 }
 
-fn menu(menu: NativeMenu, language: &str, in_git: bool, offered: Offered) -> NativeMenu {
+fn menu(
+    menu: NativeMenu,
+    selected: &str,
+    language: &str,
+    in_git: bool,
+    offered: Offered,
+) -> NativeMenu {
     use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
     let menu = menu
         .menu("Ask an agent", Box::new(AskAgent))
         .menu("Add to the message", Box::new(AddToMessage))
-        .menu("Write a note to the agent", Box::new(WriteNote))
+        .menu("Write a note to the agent", Box::new(WriteNote));
+    let menu = match web::sought(selected) {
+        Some((label, _)) => menu.menu(label, Box::new(OpenSelected)),
+        None => menu,
+    };
+    let menu = menu
         .separator()
         .menu("Cut", Box::new(Cut))
         .menu("Copy", Box::new(Copy))
@@ -650,7 +662,7 @@ impl FileTab {
         .absolute()
         .size_full();
         let (language, in_git) = (code.language, code.in_git());
-        let help = code.help.downgrade();
+        let (help, editor) = (code.help.downgrade(), code.editor.clone());
         let text = div()
             .id("code")
             .key_context("FileEditor")
@@ -684,7 +696,14 @@ impl FileTab {
                     .text_size(px(size))
                     .context_menu(move |empty, _, cx| {
                         let offered = help.read_with(cx, |help, cx| help.offered(cx));
-                        menu(empty, language, in_git, offered.unwrap_or_default())
+                        let selected = editor.read(cx).selected_text().to_string();
+                        menu(
+                            empty,
+                            &selected,
+                            language,
+                            in_git,
+                            offered.unwrap_or_default(),
+                        )
                     }),
             )
             .children(self.line_ends(code, window, cx))
