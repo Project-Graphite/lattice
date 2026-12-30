@@ -1,4 +1,6 @@
 use super::Hub;
+use crate::agents::Agent;
+use crate::beacon::Source;
 use crate::live::{self, Activity, InLattice, Live, LiveSession};
 use crate::standing::Standing;
 use gpui_kit::*;
@@ -40,6 +42,28 @@ impl Hub {
     pub(super) fn listed(&self, id: &str) -> Option<&LiveSession> {
         let mut known = self.live.sessions.iter().chain(&self.live.hidden);
         known.find(|session| session.id == id)
+    }
+
+    pub(super) fn note_let_go(&mut self, next: &Live, cx: &App) {
+        let stays = |id: &str| {
+            let mut now = next.sessions.iter().chain(&next.hidden);
+            now.any(|session| session.id == id)
+        };
+        let known = self.live.sessions.iter().chain(&self.live.hidden);
+        let gone = known
+            .map(|session| &session.id)
+            .filter(|id| !stays(id) && self.elsewhere(id, cx).is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        self.let_go.extend(gone);
+    }
+
+    pub(super) fn can_tell_who_runs(&self, id: &str) -> bool {
+        self.keeper.is_some()
+            || self.live.source != Source::Files
+            || self
+                .session(id)
+                .is_some_and(|session| session.agent == Agent::Claude)
     }
 
     pub(super) fn elsewhere(&self, id: &str, cx: &App) -> Option<&LiveSession> {

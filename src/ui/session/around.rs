@@ -81,7 +81,7 @@ impl SessionTab {
         let id = self.id.as_ref();
         last.is_some_and(|last| !matches!(last, Entry::Reply(_)))
             && id.is_some_and(|id| self.hub.read(cx).was_cut_short(id))
-            && self.can_go_on(cx)
+            && (self.can_go_on(cx) || self.reading && self.rests(cx) && self.why_not(cx).is_some())
     }
 
     fn why_not(&self, cx: &App) -> Option<Cannot> {

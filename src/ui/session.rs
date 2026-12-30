@@ -1854,7 +1854,7 @@ impl SessionTab {
 
     fn in_beacon<'a>(&self, cx: &'a App) -> Option<&'a InBeacon> {
         let beacon = self.live(cx)?.beacon.as_ref();
-        beacon.filter(|_| !self.is_open_here() && self.job(cx).is_none())
+        beacon.filter(|_| !self.is_running(cx) && self.job(cx).is_none())
     }
 
     fn how_it_ended(&self, cx: &App) -> Option<String> {
@@ -2020,6 +2020,12 @@ impl Render for SessionTab {
                 let is_covered = this.composer.read(cx).is_choosing() || this.gallery.is_some();
                 let is_escape = event.keystroke.key == "escape" && !is_covered && this.reading;
                 if is_escape && stop_choosing(&this.asking(), window, cx) {
+                    return cx.stop_propagation();
+                }
+                let presses = event.keystroke.key == "enter"
+                    && event.keystroke.modifiers == Modifiers::control()
+                    && !is_covered;
+                if presses && this.press_shut_box(window, cx) {
                     return cx.stop_propagation();
                 }
                 let key = match event.keystroke.key.as_str() {

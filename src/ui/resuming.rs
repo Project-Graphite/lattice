@@ -144,6 +144,7 @@ impl Hub {
     pub fn needs_proof(&self, session: &str, cx: &App) -> bool {
         self.keeper.is_some()
             || self.state.running.contains_key(session)
+            || self.let_go.contains(session)
             || self.elsewhere(session, cx).is_some()
     }
 

@@ -194,12 +194,17 @@ impl SessionTab {
         self.reading && self.can_continue(cx)
     }
 
-    pub(super) fn can_continue(&self, cx: &App) -> bool {
+    pub(super) fn rests(&self, cx: &App) -> bool {
         (!self.is_running(cx) || self.is_asleep(cx))
-            && self.problem.is_none()
             && self.job(cx).is_none()
             && self.activity(cx).is_none()
             && self.elsewhere(cx).is_none()
+            && !self.is_awaited()
+    }
+
+    pub(super) fn can_continue(&self, cx: &App) -> bool {
+        self.rests(cx)
+            && self.problem.is_none()
             && self.record(cx).is_some_and(|session| {
                 let hub = self.hub.read(cx);
                 let folder = session.cwd.as_deref();
@@ -494,6 +499,19 @@ impl SessionTab {
         self.reading && self.situation(cx).is_some_and(|now| !now.is_shut)
     }
 
+    pub(super) fn press_shut_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_on_another = window.focused(cx).is_some_and(|focus| focus.tab_stop);
+        let is_free = !is_on_another || self.composer.read(cx).is_focused(window, cx);
+        let shut = self
+            .situation(cx)
+            .filter(|now| self.reading && is_free && now.is_shut && !now.is_sending);
+        let act = shut.and_then(|now| now.acts.first().copied());
+        if let Some(act) = act {
+            self.act(act, window, cx);
+        }
+        act.is_some()
+    }
+
     pub fn has_box_at(&self, at: Point<Pixels>, cx: &App) -> bool {
         self.has_box(cx) && self.composer.read(cx).is_at(at)
     }
@@ -555,13 +573,19 @@ impl SessionTab {
         let path = self.in_beacon(cx).and_then(|beacon| beacon.path);
         let there = self.told_elsewhere(cx);
         let is_away = there.is_some();
-        if self.helper_said().is_some() || !here && !goes_on && path.is_none() && !is_away {
+        let is_cut = self.is_cut(cx);
+        let has_way = here || goes_on || path.is_some() || is_away || is_cut;
+        if self.helper_said().is_some() || !has_way {
             return None;
         }
         let (says, acts) = match there {
             Some((words, acts)) => (Some(words), acts),
-            None if self.is_cut(cx) => (
-                Some("Write something new, or let it finish"),
+            None if is_cut => (
+                Some(if goes_on {
+                    "Write something new, or let it finish"
+                } else {
+                    "Let it finish before you write"
+                }),
                 vec![self.way_on(cx)],
             ),
             None if goes_on && !self.is_asleep(cx) => {
@@ -593,7 +617,7 @@ impl SessionTab {
             },
             says,
             acts,
-            is_shut: is_away && path.is_none(),
+            is_shut: is_away && (path.is_none() || self.is_awaited()) || is_cut && !goes_on,
             hint: match () {
                 () if can_send_now => Some("Ctrl+Enter sends immediately"),
                 () if here && moves => Some("Sending moves the session here from its terminal"),

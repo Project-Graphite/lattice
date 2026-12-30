@@ -61,7 +61,7 @@ impl Place {
 pub(super) struct Away {
     found: Option<Place>,
     _looking: Option<Task<()>>,
-    coming: Option<Task<()>>,
+    coming: Option<(Place, Task<()>)>,
 }
 
 fn place_of(entry: Option<&str>, lineage: &[(u32, String)], own: &[u32]) -> Option<Place> {
@@ -95,11 +95,13 @@ fn find(home: &Path, id: &str, pid: Option<u32>) -> Option<Place> {
 impl SessionTab {
     pub(super) fn elsewhere<'a>(&self, cx: &'a App) -> Option<&'a LiveSession> {
         let there = self.hub.read(cx).elsewhere(self.id.as_ref()?, cx);
-        there.filter(|_| !self.is_open_here() && !self.is_held_back())
+        there.filter(|_| !self.is_running(cx) && !self.is_held_back())
     }
 
     pub(super) fn place_elsewhere(&self, cx: &App) -> Option<Place> {
-        let live = self.elsewhere(cx)?;
+        let Some(live) = self.elsewhere(cx) else {
+            return self.away.coming.as_ref().map(|(place, _)| *place);
+        };
         let begun = || match self.record(cx).map(|record| record.origin) {
             Some(Origin::Editor) => Place::Editor,
             Some(Origin::App) => Place::App,
@@ -163,17 +165,23 @@ impl SessionTab {
         }
     }
 
+    pub(super) fn is_awaited(&self) -> bool {
+        self.away.coming.is_some()
+    }
+
     pub(super) fn stay_away(&mut self) {
         self.away.coming = None;
     }
 
     fn bring_here(&mut self, cx: &mut Context<Self>) {
-        self.away.coming = Some(cx.spawn(async move |this, cx| {
+        let place = self.place_elsewhere(cx).unwrap_or(Place::Terminal);
+        let waiting = cx.spawn(async move |this, cx| {
             loop {
                 let asked = this.read_with(cx, |this, cx| {
                     let id = this.id.as_ref();
                     let id = id.filter(|_| this.elsewhere(cx).is_none())?;
-                    Some(this.hub.read(cx).may_still_run(id, cx))
+                    let hub = this.hub.read(cx);
+                    hub.can_tell_who_runs(id).then(|| hub.may_still_run(id, cx))
                 });
                 let is_free = match asked {
                     Err(_) => return,
@@ -185,7 +193,8 @@ impl SessionTab {
                 }
                 cx.background_executor().timer(LOOKS_AGAIN).await;
             }
-        }));
+        });
+        self.away.coming = Some((place, waiting));
         cx.notify();
     }
 
@@ -194,7 +203,8 @@ impl SessionTab {
             return false;
         }
         self.stay_away();
-        if !self.is_open_here() {
+        if !self.is_running(cx) {
+            self.terminal = None;
             self.proven(window, cx, Self::launch);
             cx.emit(SessionEvent::Changed);
         }
@@ -226,6 +236,7 @@ impl SessionTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::beacon::Source;
     use crate::live::{Activity, Live};
     use crate::ui::resuming::{Cannot, MESSAGE};
     use crate::ui::saying::tests::live;
@@ -468,7 +479,17 @@ mod tests {
 
         hears(&mut told, Vec::new(), Vec::new());
         waits(&mut told, 3);
+        assert_eq!(offered(&tab, told.cx), (awaited, vec![Act::Stay]));
         assert!(!runs(&tab, told.cx));
+        act(&mut told, &tab, Act::Stay);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.send(false, window, cx)));
+        waits(&mut told, 2);
+        tab.read_with(told.cx, |tab, cx| {
+            assert!(tab.terminal.is_none());
+            assert_eq!(tab.composer.read(cx).text(cx), "Oil it");
+        });
+        act(&mut told, &tab, Act::Bring);
         fs::remove_file(&file).unwrap();
         told.until(|cx| runs(&tab, cx));
         tab.read_with(told.cx, |tab, cx| {
@@ -480,6 +501,71 @@ mod tests {
         let now = tab.read_with(told.cx, |tab, _| tab.terminal.as_ref().unwrap().entity_id());
         assert_eq!(first, now);
         stop(told, tab);
+    }
+
+    #[gpui_kit::test]
+    fn a_session_that_ended_here_and_went_on_elsewhere_comes_back(cx: &mut TestAppContext) {
+        let mut told = Told::new("elsewhere-ended", cx);
+        let tab = opened(&mut told);
+        act(&mut told, &tab, Act::Terminal);
+        tab.update(told.cx, |tab, cx| tab.stop(cx));
+        told.until(|cx| tab.read_with(cx, |tab, cx| !tab.is_running(cx)));
+        tab.update(told.cx, |tab, _| tab.reading = true);
+        let ended = tab.read_with(told.cx, |tab, _| tab.terminal.as_ref().unwrap().entity_id());
+
+        let file = open_by_this_program(&told);
+        hears(&mut told, vec![live("gate", Activity::Idle, 1)], Vec::new());
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.away.found.is_some()));
+        press(&mut told, &tab, "ctrl-enter");
+        let awaited = Some("Close it in VS Code and it opens here");
+        assert_eq!(offered(&tab, told.cx), (awaited, vec![Act::Stay]));
+        fs::remove_file(&file).unwrap();
+        hears(&mut told, Vec::new(), Vec::new());
+        told.until(|cx| tab.read_with(cx, |tab, cx| tab.is_running(cx)));
+        let now = tab.read_with(told.cx, |tab, _| tab.terminal.as_ref().unwrap().entity_id());
+        assert_ne!(ended, now);
+        stop(told, tab);
+    }
+
+    #[gpui_kit::test]
+    fn who_runs_a_session_is_unknown_without_beacon_unless_claude_code_tells(
+        cx: &mut TestAppContext,
+    ) {
+        let told = Told::new("elsewhere-unknown", cx);
+        told.hub.clone().update(told.cx, |hub, _| {
+            hub.live.source = Source::Files;
+            assert!(hub.can_tell_who_runs("gate"));
+            assert!(!hub.can_tell_who_runs("another"));
+            hub.live.source = Source::Elsewhere;
+            assert!(hub.can_tell_who_runs("another"));
+        });
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_session_cut_off_keeps_its_way_on_when_it_cannot_start_with_words(cx: &mut TestAppContext) {
+        let mut told = Told::new("cut-wordless", cx);
+        let tab = opened(&mut told);
+        told.hub.clone().update(told.cx, |hub, cx| {
+            hub.installed = Vec::new();
+            hub.cut_short.insert("gate".to_owned());
+            hub.cannot_resume("gate", Cannot::Limit, cx);
+        });
+        told.cx.run_until_parked();
+        let first = Some("Let it finish before you write");
+        assert_eq!(offered(&tab, told.cx), (first, vec![Act::GoOn]));
+        tab.read_with(told.cx, |tab, cx| {
+            assert!(tab.situation(cx).unwrap().is_shut);
+            assert!(
+                tab.how_it_rests(cx)
+                    .unwrap()
+                    .contains(Cannot::Limit.label())
+            );
+        });
+        tab.update(told.cx, |tab, cx| tab.forget_cut(cx));
+        tab.read_with(told.cx, |tab, cx| assert!(tab.situation(cx).is_none()));
+        drop(tab);
+        told.end();
     }
 
     #[gpui_kit::test]
