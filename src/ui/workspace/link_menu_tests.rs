@@ -2,6 +2,7 @@ use super::beside::tests::{enter, screens};
 use super::linking::{Destination, Linking};
 use super::spaces::tests::{Rig, files, pane, shut};
 use super::*;
+use crate::browsers::LinksIn;
 use crate::menus::Listed;
 use crate::settings::State;
 use crate::system::REVEAL;
@@ -10,9 +11,7 @@ use crate::ui::links::on_link;
 use crate::ui::web_state::browsing;
 use gpui_kit::base::test_support::snapshots;
 use gpui_kit::{Role, TestAppContext, VisualTestContext};
-use std::cell::RefCell;
 use std::prelude::v1::test;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const PAGE: &str = "https://example.com/page";
@@ -371,14 +370,8 @@ fn selected_text_in_a_file_opens_in_the_browser(cx: &mut TestAppContext) {
     };
     let (workspace, mut window) = rig.open(state, cx);
     let hub = workspace.read_with(&window, |this, _| this.hub.clone());
-    let opened = Rc::new(RefCell::new(Vec::new()));
-    let hearing = window.update(|_, cx| {
-        let opened = opened.clone();
-        cx.subscribe(&hub, move |_, event: &HubEvent, _| {
-            if let HubEvent::Open(Open::Tab { url, .. }) = event {
-                opened.borrow_mut().push(url.clone());
-            }
-        })
+    hub.update(&mut window, |hub, _| {
+        hub.settings.links_in = LinksIn::Windows
     });
     for (keys, wanted) in [
         ("ctrl-home", None),
@@ -396,9 +389,10 @@ fn selected_text_in_a_file_opens_in_the_browser(cx: &mut TestAppContext) {
         window.simulate_keystrokes(keys);
         window.simulate_keystrokes("ctrl-alt-g");
         window.run_until_parked();
-        assert_eq!(opened.borrow_mut().pop().as_deref(), wanted);
+        assert_eq!(window.opened_url().as_deref(), wanted);
     }
-    drop((hearing, workspace, hub));
-    shut(&mut window);
-    rig.remove();
+    drop(hub);
+    window.executor().advance_clock(Duration::from_secs(60));
+    window.run_until_parked();
+    done(rig, workspace, window);
 }

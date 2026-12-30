@@ -662,7 +662,7 @@ impl FileTab {
         .absolute()
         .size_full();
         let (language, in_git) = (code.language, code.in_git());
-        let (help, editor) = (code.help.downgrade(), code.editor.clone());
+        let (help, editor) = (code.help.downgrade(), code.editor.downgrade());
         let text = div()
             .id("code")
             .key_context("FileEditor")
@@ -696,7 +696,9 @@ impl FileTab {
                     .text_size(px(size))
                     .context_menu(move |empty, _, cx| {
                         let offered = help.read_with(cx, |help, cx| help.offered(cx));
-                        let selected = editor.read(cx).selected_text().to_string();
+                        let selected =
+                            editor.read_with(cx, |editor, _| editor.selected_text().to_string());
+                        let selected = selected.unwrap_or_default();
                         menu(
                             empty,
                             &selected,

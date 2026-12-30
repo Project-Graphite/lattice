@@ -7,8 +7,10 @@ use crate::theme;
 use crate::ui::viewer::FileTab;
 use crate::ui::{Paths, bind_keys};
 use gpui_kit::component::Root;
+use std::cell::Cell;
 use std::fs;
 use std::prelude::v1::test;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -811,6 +813,32 @@ fn a_file_closed_while_it_is_formatted_is_not_saved(cx: &mut TestAppContext) {
     file.read_with(desktop.cx, |file, _| {
         assert_eq!((file.saves, file.unsaved), (0, false));
     });
+    desktop.done();
+}
+
+#[gpui_kit::test]
+fn an_answer_to_stopped_formatting_changes_nothing(cx: &mut TestAppContext) {
+    let mut desktop = desktop(cx, "stopped", b"old();\n");
+    let (file, editor) = desktop.open();
+    let help = desktop.cx.read(|cx| file.read(cx).help().unwrap());
+    for stops in [true, false] {
+        let formatted = Rc::new(Cell::new(false));
+        let done = formatted.clone();
+        help.update(desktop.cx, |help, cx| {
+            let formatting = help.format(Indent::detect(""), cx).unwrap();
+            if stops {
+                help.stop_formatting();
+            }
+            cx.spawn(async move |_, _| {
+                formatting.await;
+                done.set(true);
+            })
+            .detach();
+        });
+        until(desktop.cx, |_| formatted.get());
+        let text = desktop.cx.read(|cx| editor.read(cx).value().to_string());
+        assert_eq!(text.starts_with("// tidy"), !stops);
+    }
     desktop.done();
 }
 

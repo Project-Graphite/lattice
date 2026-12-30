@@ -264,7 +264,7 @@ fn step_aside(hides: bool, window: &Window, cx: &App) {
     }
 }
 
-const COMMANDS: [(IconName, &dyn Action); 74] = [
+const COMMANDS: [(IconName, &dyn Action); 75] = [
     (IconName::Plus, &NewSession),
     (IconName::SquareTerminal, &NewTerminal),
     (IconName::BotMessageSquare, &AskAgent),
@@ -372,7 +372,7 @@ impl Choice {
 type Deed = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 type DeedOn = fn(&mut Workspace, u64, &mut Window, &mut Context<Workspace>);
 
-const DEEDS: [(&dyn Action, Deed); 57] = [
+const DEEDS: [(&dyn Action, Deed); 58] = [
     (&NewSession, Workspace::show_launcher),
     (&NewWebTab, Workspace::open_home_page),
     (&SetUpAgents, Workspace::set_up_agents),
