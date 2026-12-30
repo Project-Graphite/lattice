@@ -1,5 +1,5 @@
 use super::{View, Workspace};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::ui::buttons::{Button, ButtonVariants};
 use gpui_kit::component::{Sizable, WindowExt, h_flex};
 use gpui_kit::*;
 use std::rc::Rc;

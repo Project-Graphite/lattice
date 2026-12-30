@@ -60,7 +60,6 @@ impl Pill {
             .px_2()
             .gap_2()
             .rounded(corner(6.))
-            .cursor_pointer()
             .hover(|style| style.bg(ink.overlay))
             .child(icon(glyph, 14.).text_color(ink.muted))
             .child(one_line(label))

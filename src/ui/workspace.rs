@@ -10,6 +10,8 @@ mod closing_tests;
 pub mod crossing;
 #[cfg(test)]
 mod crossing_tests;
+#[cfg(test)]
+mod cursor_tests;
 mod custom;
 mod docking;
 #[cfg(test)]
@@ -111,7 +113,7 @@ use crate::custom::SHORTCUTS;
 use crate::docks::{Area, Docks};
 use crate::features;
 use crate::files;
-use crate::frame::Frame;
+use crate::frame::{Frame, GRABBING};
 use crate::git;
 use crate::groups::Member;
 use crate::handed::Handed;
@@ -2638,12 +2640,17 @@ impl Workspace {
         self.watch(window, cx);
     }
 
-    fn covers(&self, window: &mut Window, cx: &mut App) -> bool {
-        let is_resizing = matches!(
+    fn is_resizing(cx: &App) -> bool {
+        matches!(
             cx.active_drag_cursor_style(),
             Some(CursorStyle::ResizeColumn | CursorStyle::ResizeRow)
-        );
-        self.is_covered(window, cx) || self.tour.is_some() || (cx.has_active_drag() && !is_resizing)
+        )
+    }
+
+    fn covers(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.is_covered(window, cx)
+            || self.tour.is_some()
+            || (cx.has_active_drag() && !Self::is_resizing(cx))
     }
 
     fn is_covered(&self, window: &mut Window, cx: &mut App) -> bool {
@@ -3980,7 +3987,6 @@ impl Workspace {
                 .px_2()
                 .gap_1p5()
                 .flex_shrink_0()
-                .cursor_pointer()
         };
         let item = |id: &'static str, name: String| {
             place(id, name).hover(|style| style.bg(ink.overlay).text_color(ink.text))
@@ -4365,6 +4371,10 @@ impl Render for Workspace {
         if self.covers(window, cx) != self.covered {
             cx.defer_in(window, Self::rearranged);
         }
+        let held = cx.active_drag_cursor_style();
+        if held.is_some_and(|held| held != GRABBING) && !Self::is_resizing(cx) {
+            cx.set_active_drag_cursor_style(GRABBING, window);
+        }
         if !cx.has_active_drag() {
             let held = self.held.take();
             if let Some((was, tab)) = self.pulled_from.take().zip(held) {
@@ -4453,6 +4463,9 @@ impl Render for Workspace {
                 ))
                 .with_priority(1)
             }))
+            .when(window.has_active_dialog(cx), |this| {
+                this.child(deferred(div().absolute().inset_0().occlude()).with_priority(1))
+            })
             .children(self.crossing(cx))
             .children(
                 self.colour_of(self.spaces[self.shown].id, cx)

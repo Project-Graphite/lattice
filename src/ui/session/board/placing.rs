@@ -76,7 +76,6 @@ impl BoardView {
             .text_size(px(11.5))
             .font_normal()
             .text_color(ink.muted)
-            .cursor_pointer()
             .hover(|style| style.text_color(ink.text).underline())
             .child(icon(glyph(opens), 12.).flex_shrink_0())
             .child(div().min_w_0().truncate().child(told(opens)))

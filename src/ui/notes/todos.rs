@@ -2,11 +2,11 @@ use super::lists::listed;
 use super::{NotesPanel, View};
 use crate::strata::{Page, Task as Todo, date_in, split_due};
 use crate::theme::{corner, ink};
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::ui::floating::DropdownMenu;
 use crate::ui::parts::{HubExt, Pressed};
 use crate::ui::{Open, empty, row};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{Sizable, v_flex};
@@ -166,7 +166,6 @@ impl NotesPanel {
                     .rounded(corner(4.))
                     .border_1()
                     .border_color(ink.muted)
-                    .cursor_pointer()
                     .hover(|style| style.bg(ink.overlay))
                     .on_click(cx.listener({
                         let id = id.clone();
@@ -179,7 +178,6 @@ impl NotesPanel {
                     .pressable(todo.title.clone(), ink)
                     .flex_1()
                     .min_w_0()
-                    .cursor_pointer()
                     .child(todo.title.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.hub.open(Open::StrataPage(address.clone()), cx);

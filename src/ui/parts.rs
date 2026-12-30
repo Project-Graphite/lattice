@@ -4,8 +4,8 @@ use crate::custom::Custom;
 use crate::mailbox::Mailbox;
 use crate::settings::Settings;
 use crate::theme::{DISPLAY_FONT, Ink, corner, ink};
+use crate::ui::buttons::Button;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ElementExt, Icon, Sizable, StyledExt, h_flex};
@@ -265,7 +265,6 @@ pub fn link(id: &'static str, label: &'static str, cx: &App) -> Stateful<Div> {
         .pressable(label, ink)
         .px_2()
         .rounded(corner(4.))
-        .cursor_pointer()
         .underline()
         .text_size(px(13.))
         .text_color(ink.muted)
@@ -350,7 +349,7 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 
-pub trait Pressed: StatefulInteractiveElement {
+pub trait Pressed: StatefulInteractiveElement + Styled {
     fn named(self, name: impl Into<SharedString>) -> Self {
         self.role(Role::Button).aria_label(name)
     }
@@ -361,6 +360,7 @@ pub trait Pressed: StatefulInteractiveElement {
             .inset();
         self.named(name)
             .tab_index(0)
+            .cursor_pointer()
             .focus_visible(|style| style.border_color(ink.text).shadow(vec![line]))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
     }
@@ -375,6 +375,7 @@ pub fn cross(id: impl Into<ElementId>, ink: &Ink) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded(corner(4.))
+        .cursor_pointer()
         .hover(|style| style.bg(ink.outline_strong))
         .child(icon(IconName::Close, 12.))
 }
@@ -388,9 +389,31 @@ pub fn plural(count: usize, one: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    use crate::ui::buttons::Button;
+    use crate::ui::controls::{stilled, switch, toggle};
+    use gpui_kit::component::Disableable;
     use std::prelude::v1::test;
+
+    pub fn cursor_at(
+        at: Point<Pixels>,
+        held: impl Into<Option<MouseButton>>,
+        cx: &mut VisualTestContext,
+    ) -> CursorStyle {
+        cx.simulate_mouse_move(at, held, Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let shown = cx.update(|window, cx| (window.window_handle(), cx.active_drag_cursor_style()));
+        let state = cx.cx.update(|cx| cx.debug_state());
+        let id = serde_json::json!(shown.0.window_id().as_u64());
+        let windows = state["windows"].as_array().unwrap();
+        let seen =
+            windows.iter().find(|window| window["id"] == id).unwrap()["cursor_style"].clone();
+        shown
+            .1
+            .or(serde_json::from_value(seen).unwrap())
+            .unwrap_or_default()
+    }
 
     struct Bench {
         focus: FocusHandle,
@@ -440,5 +463,57 @@ mod tests {
         });
         cx.simulate_event(KeyUpEvent { keystroke });
         bench.read_with(cx, |bench, _| assert_eq!(bench.pressed, 2));
+    }
+
+    struct Row;
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let ink = ink(cx);
+            let turns = |id: &'static str| switch(id, id, true, cx);
+            let cells = [
+                div()
+                    .id("own")
+                    .pressable("Own", ink)
+                    .size_full()
+                    .into_any_element(),
+                cross("cross", ink).size_full().into_any_element(),
+                Button::new("live").label("Live").into_any_element(),
+                toggle("toggle", true, cx, |_, _| {}).into_any_element(),
+                turns("switch").into_any_element(),
+                stilled(false, turns("free")).into_any_element(),
+                stilled(true, turns("still").disabled(true)).into_any_element(),
+                Button::new("off")
+                    .label("Off")
+                    .disabled(true)
+                    .into_any_element(),
+                Button::new("busy")
+                    .label("Busy")
+                    .loading(true)
+                    .into_any_element(),
+                div().size_full().child("Text").into_any_element(),
+            ];
+            let cells = cells.map(|cell| div().flex().w(px(100.)).h(px(40.)).child(cell));
+            div().size_full().children(cells)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn only_what_can_be_pressed_shows_the_hand(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            crate::theme::init(Default::default(), cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Row);
+        cx.run_until_parked();
+        let seen: Vec<_> = (0..10)
+            .map(|row| cursor_at(point(px(12.), px(12. + 40. * row as f32)), None, cx))
+            .collect();
+        let expected = [
+            vec![CursorStyle::PointingHand; 6],
+            vec![CursorStyle::Arrow; 4],
+        ]
+        .concat();
+        assert_eq!(seen, expected);
     }
 }

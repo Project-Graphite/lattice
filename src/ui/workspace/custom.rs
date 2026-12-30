@@ -422,7 +422,6 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .rounded(corner(8.))
-                .cursor_pointer()
                 .text_color(if on { ink.text } else { ink.muted })
                 .hover(|style| {
                     let style = style.text_color(ink.text);

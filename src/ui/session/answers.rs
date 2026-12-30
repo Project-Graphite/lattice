@@ -173,7 +173,6 @@ impl SessionTab {
             .when(!files.is_empty(), |this| {
                 this.pressable(format!("Edited {told}"), ink)
                     .aria_expanded(is_open)
-                    .cursor_pointer()
                     .hover(|style| style.text_color(ink.text).bg(ink.surface))
                     .child(chevron("opened", is_open, 14.))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -224,7 +223,6 @@ impl SessionTab {
                 .gap_2()
                 .rounded(corner(6.))
                 .text_color(ink.muted)
-                .cursor_pointer()
                 .hover(|style| style.text_color(ink.text).bg(ink.surface))
                 .child(match file_icon(&path).only_coloured(14.) {
                     Some(mark) => mark.into_any_element(),

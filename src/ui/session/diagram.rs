@@ -263,7 +263,6 @@ impl SessionTab {
             .w(size.width)
             .max_w_full()
             .aspect_ratio(size.width / size.height)
-            .cursor_pointer()
             .children(drawn.map(painted))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.enlarge_diagram(&clicked, window, cx);

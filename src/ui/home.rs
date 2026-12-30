@@ -98,7 +98,6 @@ impl Home {
                 .px_4()
                 .gap_3()
                 .bg(ink.background)
-                .cursor_pointer()
                 .hover(|style| style.bg(ink.overlay))
                 .text_size(px(13.5))
                 .child(glyph)
@@ -161,7 +160,6 @@ impl Home {
                             .font_family(DISPLAY_FONT)
                             .font_semibold()
                             .text_size(px(22.))
-                            .cursor_pointer()
                             .border_b_1()
                             .border_color(ink.muted)
                             .hover(|style| style.border_color(ink.text))
@@ -197,7 +195,6 @@ impl Home {
             .p_4()
             .gap_1p5()
             .bg(ink.background)
-            .cursor_pointer()
             .hover(|style| style.bg(ink.raised))
             .child(
                 h_flex()
@@ -264,7 +261,6 @@ impl Home {
             .w_auto()
             .h(px(34.))
             .rounded(corner(6.))
-            .cursor_pointer()
             .text_size(px(13.))
             .child(agent_icon(agent, 13.).text_color(ink.muted))
             .child(
@@ -370,7 +366,6 @@ impl Home {
                             .px_2()
                             .h(px(22.))
                             .rounded(corner(6.))
-                            .cursor_pointer()
                             .text_size(px(11.5))
                             .text_color(ink.muted)
                             .hover(|style| style.bg(ink.raised).text_color(ink.text))
@@ -444,7 +439,6 @@ impl Home {
                 .border_color(ink.outline_strong)
                 .rounded(corner(10.))
                 .bg(ink.background)
-                .cursor_pointer()
                 .hover(|style| style.bg(ink.raised))
                 .child(
                     canvas(

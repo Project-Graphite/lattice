@@ -76,7 +76,6 @@ pub fn mark(plan: &Limits, model: &str, cx: &App) -> Option<Stateful<Div>> {
             .id("status-plan")
             .pressable("Remaining plan limits", ink)
             .flex_shrink_0()
-            .cursor_pointer()
             .text_color(match window.used_at(now) {
                 NEARLY.. => ink.danger,
                 _ => ink.warning,

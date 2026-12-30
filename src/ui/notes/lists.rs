@@ -145,7 +145,6 @@ impl NotesPanel {
             .pressable(titled(&page.title), ink)
             .h(px(30.))
             .flex_shrink_0()
-            .cursor_pointer()
             .text_size(px(13.))
             .child(
                 icon(
@@ -279,7 +278,6 @@ impl NotesPanel {
                     .flex_shrink_0()
                     .pl(px(8. + 14. * depth as f32))
                     .gap_1()
-                    .cursor_pointer()
                     .text_size(px(13.));
                 match leaf {
                     Leaf::Space(name) => line

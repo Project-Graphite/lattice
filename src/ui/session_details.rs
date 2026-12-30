@@ -99,7 +99,6 @@ impl SessionDetails {
                     .pressable(document.name(), ink)
                     .items_start()
                     .gap_2()
-                    .cursor_pointer()
                     .hover(|style| style.text_color(ink.text))
                     .child(
                         div()
@@ -270,7 +269,6 @@ impl SessionDetails {
                             div()
                                 .id("pull-request")
                                 .pressable(format!("Pull request {number}"), ink)
-                                .cursor_pointer()
                                 .underline()
                                 .child(format!("#{number}"))
                                 .on_click(move |_, _, cx| {

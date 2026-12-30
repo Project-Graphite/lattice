@@ -1,8 +1,8 @@
 use super::motion::fade;
 use super::tool;
 use crate::theme::{corner, ink};
+use crate::ui::buttons::Button;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Escape, Input, InputState};
 use gpui_kit::component::{Disableable, ElementExt, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;

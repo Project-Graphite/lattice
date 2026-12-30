@@ -5,9 +5,9 @@ use super::{Hub, agent_icon, ago, heading, meter, tokens, tool, until};
 use crate::agents::limits::Limits;
 use crate::agents::{Agent, Usage, UsageRow};
 use crate::theme::{corner, ink, mono};
+use crate::ui::buttons::Button;
 use crate::ui::scroll::Scrolls;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -470,7 +470,6 @@ impl Render for UsageTab {
                                         .flex_1()
                                         .p_4()
                                         .gap_1()
-                                        .cursor_pointer()
                                         .when(at > 0, |this| {
                                             this.border_l_1().border_color(ink.outline_strong)
                                         })

@@ -471,7 +471,6 @@ impl SessionTab {
                 .py_1()
                 .gap_2()
                 .rounded(corner(6.))
-                .cursor_pointer()
                 .when(read == Some(&helper.id), |this| this.bg(ink.raised))
                 .hover(|style| style.bg(ink.raised))
                 .child(self.standing_of(helper, ink))
@@ -529,7 +528,6 @@ impl SessionTab {
                             .py_1()
                             .gap_2()
                             .rounded(corner(6.))
-                            .cursor_pointer()
                             .hover(|style| style.bg(ink.raised))
                             .child(motion::working(ink.text))
                             .child(
@@ -603,7 +601,6 @@ impl SessionTab {
             .pressable("Running tasks", ink)
             .flex_shrink_0()
             .gap_1p5()
-            .cursor_pointer()
             .hover(|style| style.text_color(ink.text))
             .child(icon(glyph, 13.))
             .child(words)

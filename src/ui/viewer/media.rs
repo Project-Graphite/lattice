@@ -1,10 +1,11 @@
 use crate::base64;
 use crate::files;
+use crate::frame::GRAB;
 use crate::lsp::text::decoded;
 use crate::office::ending;
 use crate::theme::ink;
+use crate::ui::buttons::Button;
 use crate::ui::parts::after;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use roxmltree::{Document, ParsingOptions};
@@ -300,7 +301,7 @@ impl Render for Picture {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .cursor_grab()
+                    .cursor(GRAB)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, _| {

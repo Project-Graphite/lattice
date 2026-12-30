@@ -21,6 +21,7 @@ pub fn toggle(
     let ink = ink(cx);
     Toggle::new(id)
         .outline()
+        .cursor_pointer()
         .checked(on)
         .h(px(28.))
         .px_2p5()
@@ -45,6 +46,7 @@ pub fn switch(
         .accessibility_label(name)
         .checked(on)
         .flex_shrink_0()
+        .cursor_pointer()
         .border_1()
         .border_color(if on {
             transparent_black()
@@ -52,6 +54,16 @@ pub fn switch(
             ink(cx).line_number
         })
         .rounded(corner(9.))
+}
+
+pub fn stilled(is_still: bool, control: impl IntoElement) -> Div {
+    div()
+        .relative()
+        .flex_shrink_0()
+        .child(control)
+        .when(is_still, |this| {
+            this.child(div().absolute().inset_0().cursor_default())
+        })
 }
 
 pub fn tick(
@@ -250,7 +262,6 @@ pub fn page_link(
         .px_2p5()
         .gap_2p5()
         .rounded(corner(7.))
-        .cursor_pointer()
         .text_size(px(13.))
         .text_color(if is_on { ink.text } else { ink.muted })
         .hover(|style| style.text_color(ink.text))

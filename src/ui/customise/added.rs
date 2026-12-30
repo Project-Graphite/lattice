@@ -1,7 +1,8 @@
 use super::note;
 use crate::shared_mods;
 use crate::theme::{corner, ink, mono};
-use crate::ui::controls::{Card, switch, tracks};
+use crate::ui::buttons::{Button, ButtonVariants};
+use crate::ui::controls::{Card, stilled, switch, tracks};
 use crate::ui::parts::{
     HubExt, Pressed, button, chevron, chip, confirm, quiet, small_button, tinted,
 };
@@ -10,7 +11,6 @@ use crate::ui::shared_mods::SharedMods;
 use crate::ui::{Hub, Open, icon, meter, settings_row};
 use crate::unfinished::Place;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -82,7 +82,6 @@ pub fn line(columns: usize, shown: Line, cx: &App) -> Card {
         Some((is_open, turn)) => name
             .pressable(shown.name.clone(), ink)
             .aria_expanded(is_open)
-            .cursor_pointer()
             .on_click(turn),
         None => name,
     };
@@ -546,14 +545,14 @@ impl Added {
         }
         let agreed = listed.fingerprint.clone();
         let can_turn = listed.on || !listed.fingerprint.is_empty() && listed.state != State::Unfit;
-        let is_busy = self.shared.read(cx).busy.contains(&listed.id);
-        switch(
+        let is_still = !can_turn || self.shared.read(cx).busy.contains(&listed.id);
+        let turns = switch(
             SharedString::from(format!("{turned} on")),
             listed.name.clone(),
             listed.on,
             cx,
         )
-        .disabled(!can_turn || is_busy)
+        .disabled(is_still)
         .on_click(cx.listener(move |this, &on: &bool, _, cx| {
             let request = Request::Turn {
                 mod_id: turned.clone(),
@@ -561,8 +560,8 @@ impl Added {
                 agreed: agreed.clone(),
             };
             this.change(&turned, request, cx);
-        }))
-        .into_any_element()
+        }));
+        stilled(is_still, turns).into_any_element()
     }
 
     fn progress(&self, id: &str, part: f64, cx: &mut Context<Self>) -> Div {

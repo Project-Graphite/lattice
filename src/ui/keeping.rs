@@ -4,7 +4,7 @@ use super::web::as_address;
 use super::web_state::Browsing;
 use crate::bookmarks::{Bookmarks, folder_name};
 use crate::theme::ink;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::ui::buttons::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
 use gpui_kit::component::select::{Select, SelectState};

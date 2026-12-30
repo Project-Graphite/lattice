@@ -330,7 +330,6 @@ impl Pill {
                     .child(quiet(12., ago(entry.at_ms), cx).flex_shrink_0())
                     .when_some(session, |this, id| {
                         this.pressable(title, ink)
-                            .cursor_pointer()
                             .hover(|style| style.bg(ink.raised))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_session(&id, window, cx);
@@ -464,7 +463,6 @@ impl Pill {
         }
         let label = format!("{} ({count})", group.label());
         row.pressable(label.clone(), ink)
-            .cursor_pointer()
             .hover(|style| style.text_color(ink.text))
             .child(chevron("fold", self.unfolds(group, query), 12.))
             .child(one_line(label))
@@ -643,7 +641,6 @@ impl Pill {
             .relative()
             .pressable(session.title.clone(), ink)
             .aria_selected(is_selected)
-            .cursor_pointer()
             .when(group == Group::Hidden, |this| this.opacity(0.6))
             .map(|this| match (asks, is_selected) {
                 (true, false) => this.bg(tinted).hover(|style| style.bg(raised)),

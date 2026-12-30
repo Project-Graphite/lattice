@@ -221,7 +221,6 @@ impl Pill {
                         .when(!is_here, |this| {
                             this.opacity(0.7).hover(|style| style.opacity(1.))
                         })
-                        .cursor_pointer()
                         .tooltip(tip(other.title.clone()))
                         .child(face(&id, State::of(&other), 20., cx))
                         .on_click(cx.listener(move |this, _, window, cx| {

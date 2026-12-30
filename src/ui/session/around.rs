@@ -5,13 +5,13 @@ use crate::agents::transcript::Entry;
 use crate::direct::{Command, Sandbox, Status};
 use crate::standing::Doing;
 use crate::theme::ink;
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::ui::composer::Act;
 use crate::ui::parts::{HubExt, small_button};
 use crate::ui::resuming::{Cannot, MESSAGE};
 use crate::ui::saying::Message;
 use crate::ui::{Open, ago, now_ms, tool};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::*;
 
 const REMOTE: &str = "remote-control";

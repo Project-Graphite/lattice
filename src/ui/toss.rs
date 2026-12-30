@@ -1,4 +1,5 @@
 use super::cast::{At, Pose};
+use crate::frame::GRABBING;
 use gpui_kit::component::ElementExt;
 use gpui_kit::*;
 use std::collections::BTreeMap;
@@ -170,7 +171,11 @@ pub fn listening<V: Holds>(is_lifted: bool, this: Entity<V>) -> impl IntoElement
             }
         },
         move |_, _, window, _| {
-            window.set_window_cursor_style(CursorStyle::PointingHand);
+            window.set_window_cursor_style(if is_lifted {
+                GRABBING
+            } else {
+                CursorStyle::PointingHand
+            });
             let view = this.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                 if phase.capture() {

@@ -4,7 +4,7 @@ use super::scroll::Scrolls;
 use super::web_state::Browsing;
 use crate::bookmarks::sources::{self, Reading, Source};
 use crate::theme::{corner, ink};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use crate::ui::buttons::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -177,7 +177,6 @@ impl Render for BringIn {
                 .rounded(corner(7.))
                 .border_1()
                 .border_color(transparent_black())
-                .cursor_pointer()
                 .hover(|style| style.bg(ink.raised))
                 .when(is_picked, |this| {
                     this.bg(ink.raised).border_color(ink.outline_strong)

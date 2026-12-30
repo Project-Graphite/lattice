@@ -999,7 +999,6 @@ impl SharedPanel {
         row(named(&key, "row"), is_marked, cx)
             .pressable(line.title.clone(), ink)
             .py_1p5()
-            .cursor_pointer()
             .child(inside)
             .on_click(cx.listener(move |this, _, _, cx| {
                 match (&pressed.press, &pressed.open, &pressed.here) {
@@ -1096,7 +1095,6 @@ impl SharedPanel {
                 Some(with) => row(named(key, &format!("bar {at}")), false, cx)
                     .pressable(bar.name.clone(), ink)
                     .py_1()
-                    .cursor_pointer()
                     .child(inside)
                     .on_click(cx.listener(move |this, _, _, cx| this.open(with.clone(), cx)))
                     .into_any_element(),
@@ -1172,7 +1170,6 @@ impl SharedPanel {
                 .role(Role::RadioButton)
                 .aria_selected(is_on)
                 .py_1()
-                .cursor_pointer()
                 .child(
                     div()
                         .w(px(14.))
@@ -1519,7 +1516,6 @@ fn chosen_chip(id: SharedString, name: String, is_on: bool, cx: &App) -> Statefu
         .flex()
         .items_center()
         .rounded(corner(6.))
-        .cursor_pointer()
         .text_size(px(12.))
         .bg(if is_on {
             ink.outline_strong

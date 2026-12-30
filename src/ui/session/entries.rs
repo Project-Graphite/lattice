@@ -11,6 +11,7 @@ use crate::files;
 use crate::live::Activity;
 use crate::system::local_time;
 use crate::theme::{Ink, corner, ink, mono};
+use crate::ui::buttons::Button;
 use crate::ui::kinds::file_icon;
 use crate::ui::links::on_link;
 use crate::ui::parts::{HubExt, Pressed, after, chevron, one_line, plural, tip};
@@ -23,7 +24,6 @@ use crate::ui::{Open, icon, motion, now_ms, tool};
 use crate::worktime::local_day;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as YourText, TextViewMotion};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{h_flex, v_flex};
@@ -127,7 +127,6 @@ impl SessionTab {
                 Some(place) => mark
                     .pressable(format!("On the board: {place}"), ink)
                     .tooltip(tip(place))
-                    .cursor_pointer()
                     .hover(|style| style.text_color(ink.text))
                     .on_click(move |_, window, cx| Self::show_card(&tab, &shown, window, cx)),
                 None => mark.tooltip(tip("Removed from board")),
@@ -450,7 +449,6 @@ impl SessionTab {
                 .border_color(ink.outline_strong)
                 .bg(ink.overlay)
                 .shadow_md()
-                .cursor_pointer()
                 .text_size(px(13.))
                 .text_color(ink.text)
                 .hover(|style| style.bg(ink.raised))
@@ -549,7 +547,6 @@ impl SessionTab {
                 .gap_2()
                 .rounded(corner(8.))
                 .bg(ink.surface)
-                .cursor_pointer()
                 .text_size(self.small())
                 .text_color(ink.muted)
                 .hover(|style| style.text_color(ink.text).bg(ink.raised))
@@ -868,7 +865,6 @@ impl SessionTab {
                 .min_h(px(28.))
                 .pl_5()
                 .gap_2()
-                .cursor_pointer()
                 .text_size(self.small())
                 .text_color(ink.muted)
                 .hover(|style| style.text_color(ink.text))
@@ -973,7 +969,6 @@ impl SessionTab {
                 .ml_3()
                 .gap_2()
                 .rounded(corner(6.))
-                .cursor_pointer()
                 .text_size(self.small())
                 .text_color(ink.muted)
                 .hover(|style| style.text_color(ink.text).bg(ink.surface))
@@ -1086,7 +1081,6 @@ impl SessionTab {
                 .pressable(name, ink)
                 .text_size(small)
                 .text_color(ink.muted)
-                .cursor_pointer()
                 .hover(|style| style.text_color(ink.text).underline())
                 .child(words)
         };
@@ -1147,7 +1141,6 @@ impl SessionTab {
                                     .text_size(small)
                                     .font_family(mono(cx))
                                     .text_color(ink.muted)
-                                    .cursor_pointer()
                                     .hover(|style| style.text_color(ink.text).underline())
                                     .child(self.beside(&change.path))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1206,7 +1199,6 @@ impl SessionTab {
                 .id(("picture", Arc::as_ptr(&picture) as usize))
                 .pressable("Open picture", ink(cx))
                 .max_w_full()
-                .cursor_pointer()
                 .child(
                     img(image)
                         .max_w_full()

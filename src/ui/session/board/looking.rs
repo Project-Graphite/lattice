@@ -1,10 +1,10 @@
 use super::{BoardView, SessionTab};
 use crate::board::{Earlier, Kept};
 use crate::theme::ink;
+use crate::ui::buttons::Button;
 use crate::ui::parts::{quiet, small_button};
 use crate::ui::tool;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::{Disableable, h_flex, v_flex};
 use gpui_kit::*;
 

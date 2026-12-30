@@ -8,9 +8,11 @@ use crate::board::Comment;
 use crate::direct::claude::SAY_ONE_LINE;
 use crate::direct::{Offer, aside};
 use crate::files;
+use crate::frame::GRAB;
 use crate::live::Activity;
 use crate::standing::{Doing, Standing};
 use crate::theme::{Ink, corner, ink, mono};
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::ui::cast::model_name;
 use crate::ui::composer::{Adding, Beside, Composer, ComposerEvent, Situation, place, quoted};
 use crate::ui::context::{self, Fill};
@@ -30,7 +32,6 @@ use crate::worktime::dollars;
 use beacon_core::Request;
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -893,7 +894,7 @@ impl SessionTab {
                     );
                 let row = div().child(row.id(("waits", number)).when(can_move, |this| {
                     this.rounded(corner(6.))
-                        .cursor_grab()
+                        .cursor(GRAB)
                         .on_drag(carried, |carried, _, _, cx| cx.new(|_| carried.clone()))
                         .drag_over::<CarriedMessage>(move |style, _, _, _| style.bg(ink.overlay))
                         .on_drop(cx.listener(move |this, carried: &CarriedMessage, _, cx| {
@@ -1079,7 +1080,6 @@ impl SessionTab {
                 .pressable("Steps", ink)
                 .flex_shrink_0()
                 .gap_1p5()
-                .cursor_pointer()
                 .hover(|style| style.text_color(ink.text))
                 .child(icon(IconName::ListTodo, 13.))
                 .child(format!("{done} of {all}"))
@@ -1136,7 +1136,6 @@ impl SessionTab {
                     .when(is_cut, |this| this.child(self.leave_it(cx)))
                     .when(self.is_asleep(cx), |this| {
                         this.pressable("Wake session", ink)
-                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.wake(cx)))
                     }),
             )
@@ -1152,7 +1151,6 @@ impl SessionTab {
             .children(self.fill(cx).map(|fill| {
                 context::mark(fill, "status-context", cx)
                     .pressable("Context usage", ink)
-                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.turn_glance(Glance::Context, cx);
                     }))

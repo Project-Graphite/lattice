@@ -1,7 +1,7 @@
 mod connection;
 
 use super::connect::Connect;
-use super::controls::{Card, cards, switch, tracks};
+use super::controls::{Card, cards, stilled, switch, tracks};
 use super::motion::turned;
 use super::parts::{HubExt, button, confirm, grows, menu_item, picks, quiet, spawn_then};
 use super::parts::{Pressed, small_button, tip};
@@ -18,10 +18,10 @@ use crate::connecting::Who;
 use crate::files;
 use crate::setup::{self, Act, Form, Kind, Part, Place, Row, Setup};
 use crate::theme::{corner, ink};
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::ui::floating::DropdownMenu;
 use crate::wsl;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Sizable, h_flex, v_flex};
@@ -677,7 +677,6 @@ impl SetupPage {
                     .gap_2()
                     .border_t_1()
                     .border_color(ink.outline)
-                    .cursor_pointer()
                     .text_size(px(13.))
                     .hover(|style| style.bg(ink.raised))
                     .when(self.opened == Some(kind), |this| {
@@ -850,10 +849,13 @@ impl SetupPage {
                 }
             });
             controls.push(
-                switch(named("switch"), row.name.clone(), on, cx)
-                    .disabled(is_busy)
-                    .on_click(move |on, _, cx| turn(*on, cx))
-                    .into_any_element(),
+                stilled(
+                    is_busy,
+                    switch(named("switch"), row.name.clone(), on, cx)
+                        .disabled(is_busy)
+                        .on_click(move |on, _, cx| turn(*on, cx)),
+                )
+                .into_any_element(),
             );
         }
         let is_doing = self.doing.as_ref() == Some(&row.key);
@@ -1128,7 +1130,6 @@ impl SetupPage {
             .min_w_0()
             .py(px(7.))
             .gap_3()
-            .cursor_pointer()
             .child(mark.text_color(ink.muted))
             .child(agent_icon(Some(agent), 16.))
             .child(

@@ -149,7 +149,6 @@ pub fn elsewhere(count: usize, desk: &Entity<Desk>, cx: &App) -> Option<Stateful
             .gap_2()
             .text_size(px(11.5))
             .text_color(ink.muted)
-            .cursor_pointer()
             .hover(|style| style.text_color(ink.text))
             .child(one_line(format!("{count} more outside this workspace")))
             .child(div().flex_shrink_0().underline().child("Show all"))

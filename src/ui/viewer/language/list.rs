@@ -1,9 +1,9 @@
 pub use super::answers::Spot;
 use crate::theme::{corner, ink};
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::ui::parts::Pressed;
 use crate::ui::row;
 use crate::ui::scroll::Scrolls;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{self, Input, InputEvent, InputState};
 use gpui_kit::component::{Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;

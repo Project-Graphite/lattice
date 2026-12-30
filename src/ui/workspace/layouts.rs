@@ -8,12 +8,12 @@ use crate::live::Activity;
 use crate::panes::{Rect, Tree};
 use crate::scopes::lead;
 use crate::theme::{Ink, corner, ink};
+use crate::ui::buttons::Button;
 use crate::ui::palette::{Act, Glyph, PaletteEvent};
 use crate::ui::parts::{Pressed, one_line, plural};
 use crate::ui::scroll::Scrolls;
 use crate::ui::{Open, agent_icon, ago, heading, icon, state_mark};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::{Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -482,7 +482,6 @@ impl Workspace {
                                 .px_2()
                                 .gap_2()
                                 .rounded(corner(6.))
-                                .cursor_pointer()
                                 .hover(|style| style.bg(ink.raised).text_color(ink.text))
                                 .child(agent_icon(Some(agent), 14.))
                                 .child(one_line(title))

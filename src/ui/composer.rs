@@ -19,10 +19,10 @@ use crate::direct::{Model, Offers};
 use crate::files::{self, forget_older};
 use crate::setup::Place;
 use crate::theme::{corner, ink};
+use crate::ui::buttons::{Button, ButtonVariants};
 use crate::wsl;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Placement;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{
     IndentInline, InputEvent, MoveDown, MoveUp, OutdentInline, Textarea, TextareaState,
 };
@@ -1308,7 +1308,6 @@ impl Composer {
                 .px_2()
                 .gap_1p5()
                 .rounded(corner(7.))
-                .cursor_pointer()
                 .text_size(px(13.))
                 .text_color(if danger { ink.danger } else { ink.muted })
                 .relative()
@@ -1393,7 +1392,6 @@ impl Composer {
                     .id(("piece", at))
                     .pressable(piece.label.clone(), ink)
                     .gap_1p5()
-                    .cursor_pointer()
                     .hover(|style| style.text_color(ink.text))
                     .child(icon(IconName::ScrollText, 14.))
                     .child(piece.label.clone())
@@ -1431,7 +1429,6 @@ impl Composer {
                     .pressable(format!("Note on {label}: {words}"), ink)
                     .min_w_0()
                     .gap_1p5()
-                    .cursor_pointer()
                     .child(icon(IconName::MessageSquareText, 14.))
                     .child(div().flex_shrink_0().child(label))
                     .child(
@@ -1483,7 +1480,6 @@ impl Composer {
                 .px_2()
                 .gap_1p5()
                 .rounded(corner(7.))
-                .cursor_pointer()
                 .text_size(px(13.))
                 .text_color(if is_left_out { ink.faint } else { ink.muted })
                 .hover(|style| style.bg(ink.raised).text_color(ink.text))

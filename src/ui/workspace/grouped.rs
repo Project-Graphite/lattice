@@ -287,7 +287,6 @@ impl Workspace {
                 .pressable("Undo", ink(cx))
                 .flex_shrink_0()
                 .px_2()
-                .cursor_pointer()
                 .underline()
                 .child("Undo")
                 .on_click(cx.listener(move |this, _, _, cx| {

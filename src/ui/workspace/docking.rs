@@ -9,6 +9,7 @@ use crate::panes::Rect;
 use crate::settings::Shared;
 use crate::shared_mods::Part;
 use crate::theme::{corner, ink};
+use crate::ui::buttons::Button;
 use crate::ui::customised::{Item, ModPart};
 use crate::ui::drag::chip;
 use crate::ui::mod_panel::ModPanel;
@@ -17,7 +18,6 @@ use crate::ui::parts::{Pressed, dispatches, menu_item};
 use crate::ui::shared_panel::SharedPanel;
 use crate::ui::{empty, icon, tool};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Selectable, Sizable, h_flex, v_flex};
@@ -191,7 +191,7 @@ impl Workspace {
         cx.defer_in(window, Self::rearranged);
     }
 
-    fn sizes(&self, window: &Window, cx: &App) -> [Option<f32>; 3] {
+    pub(super) fn sizes(&self, window: &Window, cx: &App) -> [Option<f32>; 3] {
         self.places(window, cx).sizes
     }
 
@@ -899,7 +899,6 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .rounded(corner(7.))
-                    .cursor_pointer()
                     .text_color(if on { ink.text } else { ink.muted })
                     .when(on, |this| this.bg(ink.overlay))
                     .hover(|style| style.text_color(ink.text))

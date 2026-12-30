@@ -16,11 +16,11 @@ use crate::scopes::{Sight, homes, lead};
 use crate::settings::Shared;
 use crate::system::CHOOSE_FOLDER;
 use crate::theme::{corner, ink};
+use crate::ui::buttons::Button;
 use crate::ui::scroll::Scrolls;
 use crate::vscode_groups::{self, Found};
 use beacon_core::prompts::PromptPath;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Side, Sizable, StyledExt, h_flex, v_flex};
@@ -1015,7 +1015,6 @@ impl GroupsPanel {
             .rounded(corner(6.))
             .border_1()
             .border_color(transparent_black())
-            .cursor_pointer()
             .hover(|style| style.bg(ink.raised))
             .child(member_glyph(member).mark(13., Some(if gone { ink.faint } else { ink.muted })))
             .child(
@@ -1262,7 +1261,6 @@ impl GroupsPanel {
                         .border_1()
                         .border_dashed()
                         .border_color(ink.outline_strong)
-                        .cursor_pointer()
                         .text_size(px(11.5))
                         .text_color(ink.muted)
                         .hover(|style| style.text_color(ink.text))
@@ -1297,7 +1295,6 @@ impl Render for GroupsPanel {
             .border_1()
             .border_dashed()
             .border_color(ink.outline_strong)
-            .cursor_pointer()
             .text_size(px(12.5))
             .text_color(ink.muted)
             .hover(|style| style.text_color(ink.text))
@@ -1397,7 +1394,6 @@ pub fn cards(desk: &Entity<Desk>, cx: &App) -> Option<Div> {
                         .border_1()
                         .border_color(ink.outline_strong)
                         .bg(ink.background)
-                        .cursor_pointer()
                         .hover(|style| style.bg(ink.raised))
                         .child(
                             h_flex()

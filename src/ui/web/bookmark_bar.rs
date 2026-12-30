@@ -4,6 +4,7 @@ use crate::browsers::is_web;
 use crate::settings::BookmarkBar;
 use crate::theme::{Ink, corner, ink};
 use crate::ui::bring_in::bring_in;
+use crate::ui::buttons::Button;
 use crate::ui::dialogs::after_menu;
 use crate::ui::drag::chip;
 use crate::ui::floating::{GAP, beside, coming};
@@ -14,7 +15,6 @@ use crate::ui::workspace::linking::Destination;
 use crate::ui::{Open, icon, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Align, Placement};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ElementExt, Icon, Selectable, h_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -516,7 +516,6 @@ impl WebTab {
             .rounded(corner(6.))
             .border_1()
             .border_color(transparent_black())
-            .cursor_pointer()
             .hover(|style| style.bg(ink.raised))
             .when(is_open || landing_here == Some(Landing::Into), |this| {
                 this.bg(ink.overlay)

@@ -259,7 +259,6 @@ impl Gallery {
                                             true => ink.text,
                                             false => transparent_black(),
                                         })
-                                        .cursor_pointer()
                                         .hover(|style| style.bg(ink.raised))
                                         .child(
                                             img(image)

@@ -1,7 +1,7 @@
 use crate::mailbox::Mailbox;
 use gpui_kit::{
-    App, Application, Bounds, Pixels, PlatformDisplay, Point, Window, WindowingModes, platform,
-    point, px, size,
+    App, Application, Bounds, CursorStyle, Pixels, PlatformDisplay, Point, Window, WindowingModes,
+    platform, point, px, size,
 };
 use std::fs::File;
 use std::io;
@@ -20,6 +20,8 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 pub const ZOOMS_LIVE: bool = false;
+pub const GRAB: CursorStyle = CursorStyle::OpenHand;
+pub const GRABBING: CursorStyle = CursorStyle::ClosedHand;
 const MARK: &str = "_LATTICE_WINDOW";
 const SCALE: &str = "GPUI_X11_SCALE_FACTOR";
 

@@ -1469,7 +1469,6 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
             .child(
                 div()
                     .w(px(34.))

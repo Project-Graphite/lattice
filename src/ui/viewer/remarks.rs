@@ -181,7 +181,6 @@ impl FileTab {
                 .rounded(corner(5.))
                 .bg(ink.text)
                 .text_color(ink.background)
-                .cursor_pointer()
                 .child(icon(IconName::Plus, 13.))
                 .tooltip(tip("Write a note to the agent"))
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())
@@ -258,7 +257,6 @@ impl FileTab {
                 .rounded(corner(5.))
                 .bg(ink.raised)
                 .text_color(ink.text)
-                .cursor_pointer()
                 .child(icon(IconName::MessageSquareText, 12.).flex_shrink_0())
                 .when(is_unfinished, |this| {
                     this.child(quiet(11.5, UNFINISHED, cx).flex_shrink_0())

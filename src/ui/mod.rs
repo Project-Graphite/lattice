@@ -9,6 +9,7 @@ mod begun;
 mod bring_in;
 mod browser_links;
 mod browser_settings;
+pub mod buttons;
 pub mod cast;
 mod changelog;
 mod changes;
@@ -126,13 +127,13 @@ use crate::shared_mods::Brought;
 use crate::system;
 use crate::terminal::{Back, Launch, Terminal, TerminalEvent};
 use crate::theme::{self, DISPLAY_FONT, corner, ink};
+use crate::ui::buttons::{Button, ButtonVariants};
 use beacon_core::history::HistoryEntry;
 use beacon_core::prompts::{self, PromptPath};
 use beacon_core::{Decision, PendingDecision, PermissionKind, Request, redact};
 use changes::Proposal;
 use composer::Act;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -1534,7 +1535,6 @@ pub fn segments<T: Copy + PartialEq + 'static>(
                         .flex()
                         .items_center()
                         .rounded(corner(6.))
-                        .cursor_pointer()
                         .text_size(px(12.5))
                         .text_color(if on { ink.text } else { ink.muted })
                         .child(label)

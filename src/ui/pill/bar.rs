@@ -1,6 +1,7 @@
 use super::marks::{colour, mark};
 use super::order::{Bar, Mark, State};
 use super::{OPEN_WIDTH, Pill, Showing, label as named, order};
+use crate::frame::GRABBING;
 use crate::settings::{Edge, PillLook, PillSize, Settings};
 use crate::theme::{corner, ink};
 use crate::ui::motion::{calling, rise, turned};
@@ -159,7 +160,10 @@ impl Pill {
                     .bg(ink.surface.opacity(0.96))
                     .hover(|style| style.bg(ink.raised))
             })
-            .cursor_pointer()
+            .cursor(match &self.drag {
+                Some(drag) if drag.moved => GRABBING,
+                _ => CursorStyle::PointingHand,
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::take_hold))
             .on_mouse_down(
                 MouseButton::Right,
