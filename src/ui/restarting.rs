@@ -211,7 +211,7 @@ impl Restarting {
         let it = |count| verb(count, "it", "them");
         let first = if let Some(working) = self.still_working() {
             Some(format!(
-                "{working} Running commands and helper agents will stop. Interrupted sessions go on after the restart."
+                "{working} Running commands and helper agents will stop. Interrupted sessions resume after the restart."
             ))
         } else if let Some(running) = self.still_running() {
             let stopped = it(self.tasks() + self.commands());
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(held(false, &many).says(), None);
         assert_eq!(
             held(false, &many[..2]).stops().unwrap(),
-            "2 agents are still working. Running commands and helper agents will stop. Interrupted sessions go on after the restart."
+            "2 agents are still working. Running commands and helper agents will stop. Interrupted sessions resume after the restart."
         );
         assert_eq!(
             held(false, &[Holds::Command, Holds::Command])

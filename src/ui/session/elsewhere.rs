@@ -146,7 +146,7 @@ impl SessionTab {
 
     pub fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         match act {
-            Act::GoOn => self.pick_up(false, window, cx),
+            Act::Resume => self.pick_up(false, window, cx),
             Act::SignIn(agent) => window.dispatch_action(Box::new(SetUp(agent)), cx),
             Act::Show => {
                 let id = self.id.as_ref();
@@ -360,7 +360,7 @@ mod tests {
     ) {
         let mut told = Told::new("older-box", cx);
         let tab = opened(&mut told);
-        let says = Some("Write to go on where you left off");
+        let says = Some("Write to continue where you left off");
         assert_eq!(offered(&tab, told.cx), (says, Vec::new()));
         for keys in ["enter", "ctrl-enter"] {
             press(&mut told, &tab, keys);
@@ -397,9 +397,9 @@ mod tests {
             });
             told.cx.run_until_parked();
         };
-        let finishes = Some("Write something new, or let it finish");
+        let finishes = Some("Write something new, or resume");
         cut(&mut told);
-        assert_eq!(offered(&tab, told.cx), (finishes, vec![Act::GoOn]));
+        assert_eq!(offered(&tab, told.cx), (finishes, vec![Act::Resume]));
         let rests = |told: &Told| tab.read_with(told.cx, |tab, cx| tab.how_it_rests(cx).unwrap());
         assert_eq!(rests(&told), "Stopped in the middle of its work just now");
         hub.update(told.cx, |hub, cx| {
@@ -552,8 +552,8 @@ mod tests {
             hub.cannot_resume("gate", Cannot::Limit, cx);
         });
         told.cx.run_until_parked();
-        let first = Some("Let it finish before you write");
-        assert_eq!(offered(&tab, told.cx), (first, vec![Act::GoOn]));
+        let first = Some("Resume before you write");
+        assert_eq!(offered(&tab, told.cx), (first, vec![Act::Resume]));
         tab.read_with(told.cx, |tab, cx| {
             assert!(tab.situation(cx).unwrap().is_shut);
             assert!(

@@ -158,11 +158,11 @@ impl SessionTab {
         let signed_out = self
             .agent
             .filter(|agent| self.why_not(cx) == Some(Cannot::SignIn) && hub.is_signed_out(*agent));
-        signed_out.map_or(Act::GoOn, Act::SignIn)
+        signed_out.map_or(Act::Resume, Act::SignIn)
     }
 
     pub(super) fn leave_it(&self, cx: &mut Context<Self>) -> Button {
-        tool("leave-it", IconName::Close, "Don't go on with it")
+        tool("leave-it", IconName::Close, "Don't resume it")
             .on_click(cx.listener(|this, _, _, cx| this.forget_cut(cx)))
     }
 

@@ -582,14 +582,14 @@ impl SessionTab {
             Some((words, acts)) => (Some(words), acts),
             None if is_cut => (
                 Some(if goes_on {
-                    "Write something new, or let it finish"
+                    "Write something new, or resume"
                 } else {
-                    "Let it finish before you write"
+                    "Resume before you write"
                 }),
                 vec![self.way_on(cx)],
             ),
             None if goes_on && !self.is_asleep(cx) => {
-                (Some("Write to go on where you left off"), Vec::new())
+                (Some("Write to continue where you left off"), Vec::new())
             }
             None => (None, Vec::new()),
         };
@@ -621,9 +621,7 @@ impl SessionTab {
             hint: match () {
                 () if can_send_now => Some("Ctrl+Enter sends immediately"),
                 () if here && moves => Some("Sending moves the session here from its terminal"),
-                () if goes_on && !self.is_asleep(cx) => {
-                    Some("Sending goes on with the session here")
-                }
+                () if goes_on && !self.is_asleep(cx) => Some("Sending resumes the session here"),
                 () => None,
             },
             is_sending: self.sending || self.is_proving || self.direct.is_moving(),

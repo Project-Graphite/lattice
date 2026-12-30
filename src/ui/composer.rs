@@ -63,7 +63,7 @@ pub enum ComposerEvent {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act {
-    GoOn,
+    Resume,
     SignIn(Agent),
     Show,
     Bring,
@@ -74,7 +74,7 @@ pub enum Act {
 impl Act {
     pub fn label(self) -> &'static str {
         match self {
-            Self::GoOn => "Go on",
+            Self::Resume => "Resume",
             Self::SignIn(_) => "Sign in",
             Self::Show => "Show it",
             Self::Bring => "Bring it here",
@@ -85,8 +85,8 @@ impl Act {
 
     pub fn about(self) -> &'static str {
         match self {
-            Self::GoOn => "The agent finishes what it was doing. Ctrl+Enter",
-            Self::SignIn(_) => "Sign in to go on",
+            Self::Resume => "The agent finishes what it was doing. Ctrl+Enter",
+            Self::SignIn(_) => "Sign in to resume",
             Self::Show => "Show the window it is open in",
             Self::Bring => "Opens here once it is closed there",
             Self::Stay => "Leave it where it is",
@@ -1555,7 +1555,7 @@ impl Composer {
                     .when(at == 0, ButtonVariants::primary)
                     .label(act.label())
                     .tooltip(act.about())
-                    .loading(self.situation.is_sending && act == Act::GoOn)
+                    .loading(self.situation.is_sending && act == Act::Resume)
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ComposerEvent::Act(act))))
             });
             return h_flex().flex_shrink_0().gap_2().children(acts);
