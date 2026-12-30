@@ -29,19 +29,26 @@ impl Remarking for ChangesTab {
     }
 }
 
-fn only_line_of(files: &[DiffFile], place: &DiffLinePosition, quote: &str) -> Option<usize> {
-    let file = files.iter().find(|file| file.path() == place.path())?;
-    let lines = file.source_lines();
+fn lines_of(files: &[DiffFile], place: &DiffLinePosition, quote: &str) -> Vec<usize> {
+    let file = files.iter().find(|file| file.path() == place.path());
+    let lines = file.into_iter().flat_map(DiffFile::source_lines);
     let lines = lines.filter(|(at, _)| at.side() == place.side());
     let lines = lines
         .map(|(at, text)| (at.line(), text.trim_end()))
         .collect::<Vec<_>>();
     let quote = quote.split('\n').map(str::trim_end).collect::<Vec<_>>();
-    let mut found = lines
+    lines
         .windows(quote.len())
         .filter(|held| held.iter().map(|(_, text)| text).eq(&quote))
-        .map(|held| held[held.len() - 1].0);
-    found.next().filter(|_| found.next().is_none())
+        .map(|held| held[held.len() - 1].0)
+        .collect()
+}
+
+fn only_line_of(files: &[DiffFile], place: &DiffLinePosition, quote: &str) -> Option<usize> {
+    match lines_of(files, place, quote)[..] {
+        [line] => Some(line),
+        _ => None,
+    }
 }
 
 impl ChangesTab {
@@ -88,7 +95,8 @@ impl ChangesTab {
                 let (at, when) = self.place_of(file.path(), side)?;
                 let is_here = at == *path && when == *of;
                 let place = |line| DiffLinePosition::new(file.path().clone(), side, line);
-                let line = only_line_of(files, &place(lines.1), &kept.quote)?;
+                let found = lines_of(files, &place(lines.1), &kept.quote).into_iter();
+                let line = found.min_by_key(|line| line.abs_diff(lines.1))?;
                 is_here.then(|| place(line))
             });
             self.remarked

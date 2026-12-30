@@ -1463,11 +1463,24 @@ fn the_settings_and_mods_are_saved_by_hand_only(cx: &mut TestAppContext) {
         ("settings.json", true),
         ("mods/plums/mod.json", true),
         ("mods/plums/page/plums.js", true),
+        ("linked/plums/mod.json", true),
         ("package.json", false),
         ("other/settings.json", false),
     ] {
         let folder = std::env::temp_dir().join(format!("lattice-half-{}", std::process::id()));
         let path = folder.join(name);
+        if name.starts_with("linked") {
+            let (mods, link) = (folder.join("mods"), folder.join("linked"));
+            fs::create_dir_all(mods.join("plums")).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&mods, &link).unwrap();
+            #[cfg(windows)]
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([&link, &mods])
+                .output()
+                .unwrap();
+        }
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let opened = open_in(cx, folder, name, "{}", Settings::default());
         opened.cx.simulate_input("x");

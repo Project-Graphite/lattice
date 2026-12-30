@@ -134,6 +134,7 @@ pub struct FileTab {
     drafts: Drafts,
     body: Body,
     pub unsaved: bool,
+    is_saved_by_hand: bool,
     gone: bool,
     shown: Shown,
     conflict: Option<Conflict>,
@@ -272,6 +273,7 @@ impl FileTab {
             drafts,
             body: Body::Waiting,
             unsaved: false,
+            is_saved_by_hand: false,
             gone: false,
             shown: match Rich::of(&path) {
                 Some(_) => Shown::Preview,
@@ -299,15 +301,19 @@ impl FileTab {
         &self.hub.read(cx).settings.editor
     }
 
-    fn is_saved_by_hand(&self, cx: &App) -> bool {
+    fn by_hand_only(&self, cx: &App) -> impl FnOnce() -> bool + Send + use<> {
         let hub = self.hub.read(cx);
-        let plain = |path: &Path| PathBuf::from(folded(&path.to_string_lossy()));
-        let path = plain(&self.path);
-        path == plain(&hub.paths.settings) || path.starts_with(plain(&hub.mods_folder()))
+        let path = self.path.clone();
+        let (settings, mods) = (hub.paths.settings.clone(), hub.mods_folder());
+        move || {
+            let real = |path: &Path| PathBuf::from(folded(&files::real(path).to_string_lossy()));
+            let path = real(&path);
+            path == real(&settings) || path.starts_with(real(&mods))
+        }
     }
 
     fn autosave_here(&self, cx: &App) -> Autosave {
-        if self.is_saved_by_hand(cx) {
+        if self.is_saved_by_hand {
             Autosave::Off
         } else {
             self.settings(cx).autosave
@@ -381,11 +387,14 @@ impl FileTab {
                 help.update(cx, |help, cx| help.moved(path, cx));
             }
             let path = self.path.clone();
-            let reading = async move { (Rules::of(&path), path) };
-            spawn_then(cx, reading, |this, (rules, path), _| {
-                if this.path == path
-                    && let Some(code) = this.code_mut()
-                {
+            let by_hand_only = self.by_hand_only(cx);
+            let reading = async move { (Rules::of(&path), by_hand_only(), path) };
+            spawn_then(cx, reading, |this, (rules, is_saved_by_hand, path), _| {
+                if this.path != path {
+                    return;
+                }
+                this.is_saved_by_hand = is_saved_by_hand;
+                if let Some(code) = this.code_mut() {
                     code.rules = rules;
                 }
             })
@@ -480,15 +489,18 @@ impl FileTab {
     fn load(&mut self, drafted: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (path, drafts) = (self.path.clone(), self.drafts.clone());
         let data = self.hub.read(cx).paths.data.clone();
+        let by_hand_only = self.by_hand_only(cx);
         let reading = cx.background_spawn(async move {
             let found = read(&path, drafted.then(|| drafts.read()).flatten());
             let kept = match &found {
                 Ok(Read::Text(_)) => local_history::keep(&data, &path, Why::Opened),
                 _ => Ok(()),
             };
-            (found, kept)
+            (found, kept, by_hand_only())
         });
-        let opening = after_in(reading, window, cx, |this, (read, kept), window, cx| {
+        let opening = after_in(reading, window, cx, |this, read, window, cx| {
+            let (read, kept, is_saved_by_hand) = read;
+            this.is_saved_by_hand = is_saved_by_hand;
             this.not_copied(kept, cx);
             this.conflict = None;
             this.bar = None;

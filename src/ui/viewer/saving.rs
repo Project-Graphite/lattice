@@ -120,7 +120,7 @@ impl FileTab {
         };
         let this = cx.entity().downgrade();
         let autosave = self.settings(cx).autosave;
-        let title = if self.is_saved_by_hand(cx) {
+        let title = if self.is_saved_by_hand {
             "Autosave (not for this file)"
         } else {
             "Autosave"

@@ -1,8 +1,8 @@
 use super::parts::spawn_then;
 use super::remarks::{At, Remark};
 use super::{Hub, HubEvent};
-use crate::files;
 use crate::unfinished::{self, Note, On, Place, Unfinished};
+use crate::{files, local_history};
 use beacon_core::now_ms;
 use gpui_kit::*;
 use std::path::Path;
@@ -20,6 +20,7 @@ pub fn plan_key(text: &str) -> u64 {
 
 fn written(remark: &Remark, at_ms: u64) -> Option<Note> {
     let on = match &remark.at {
+        At::Lines { path, .. } if local_history::secret_name(path) => return None,
         At::Lines { path, lines, of } => On::Lines {
             path: path.clone(),
             lines: *lines,
@@ -253,5 +254,40 @@ impl Hub {
             cx.emit(HubEvent::NotesKept);
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::session::tests::Told;
+    use std::prelude::v1::test;
+
+    #[gpui_kit::test]
+    fn a_note_about_a_file_with_secrets_is_never_written_to_the_disk(cx: &mut TestAppContext) {
+        let told = Told::new("secret-notes", cx);
+        let hub = told.hub.clone();
+        let remarks = told.cx.update(|_, cx| {
+            ["gate.md", ".env", "secrets.json", "sub/.ssh/config"].map(|name| {
+                let at = At::Lines {
+                    path: Path::new("C:/work/orchard").join(name),
+                    lines: (1, 1),
+                    of: None,
+                };
+                let remark = cx.new(|_| Remark {
+                    words: "Oil it".to_owned(),
+                    is_unfinished: true,
+                    ..Remark::new(at, "PASSWORD=plum")
+                });
+                hub.update(cx, |hub, cx| hub.keep_note(&remark, cx));
+                remark
+            })
+        });
+        hub.read_with(told.cx, |hub, _| {
+            assert_eq!(hub.notes().count(), 4);
+            assert_eq!(hub.state.notes.len(), 1);
+        });
+        drop((remarks, hub));
+        told.end();
     }
 }

@@ -692,11 +692,12 @@ mod tests {
     #[gpui_kit::test]
     fn a_note_that_is_not_finished_comes_back_to_its_line_in_a_diff(cx: &mut TestAppContext) {
         let root = repository_with("noted-diff", &[("gate.md", "shut\npost\n")]);
-        fs::write(root.join("gate.md"), "fence\nopen\npost\n").unwrap();
+        fs::write(root.join("gate.md"), "fence\nopen\npost\nopen\n").unwrap();
         let mut told = Told::new("noted", cx);
         let hub = told.hub.clone();
         let notes = [
             ("open", None, 7),
+            ("open", None, 2),
             ("shut", Some("before the change"), 1),
             ("wall", None, 1),
         ];
@@ -728,7 +729,11 @@ mod tests {
             let places = places.map(|(_, place)| (place.side(), place.line()));
             assert_eq!(
                 places.collect::<Vec<_>>(),
-                [(DiffSide::Modified, 2), (DiffSide::Original, 1)]
+                [
+                    (DiffSide::Modified, 4),
+                    (DiffSide::Modified, 2),
+                    (DiffSide::Original, 1)
+                ]
             );
         });
         drop((tab, hub));

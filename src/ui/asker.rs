@@ -313,7 +313,12 @@ impl Asker {
             Some(path) if self.about.request.is_empty() => Place::File { path: path.clone() },
             _ => Place::Question {
                 folder: self.folder(cx),
-                about: format!("{}\n{}", self.about.label, self.about.request),
+                about: format!(
+                    "{}\n{}\n{:x}",
+                    self.about.label,
+                    self.about.request,
+                    files::hashed(&self.about.text)
+                ),
             },
         }
     }
@@ -1288,6 +1293,9 @@ mod tests {
                 cx.new(|cx| Asker::new(desk, about, Vec::new(), window, cx))
             })
         };
+        let written = |asker: &Entity<Asker>, told: &mut Told| {
+            asker.read_with(told.cx, |asker, cx| asker.written(cx))
+        };
         let first = opened(About::file(gate, Some((4, 9))), &mut told);
         told.show(&first);
         told.cx.simulate_input("Why so low?");
@@ -1297,10 +1305,22 @@ mod tests {
             &mut told,
         );
         let solving = opened(About::conflicts(gate, root), &mut told);
+        let several = |names: [&str; 2]| About::files(&names.map(|name| root.join(name)));
+        let pair = opened(several(["gate.md", "post.md"]), &mut told);
+        pair.update(told.cx, |asker, cx| {
+            let place = asker.place(cx);
+            asker.hub.update(cx, |hub, cx| {
+                hub.keep_unfinished(place, "Are they alike?", cx)
+            });
+        });
+        let same = opened(several(["gate.md", "post.md"]), &mut told);
+        let unlike = opened(several(["gate.md", "wall.md"]), &mut told);
+        assert_eq!(written(&same, &mut told), "Are they alike?");
+        assert_eq!(written(&unlike, &mut told), "");
+        hub.update(told.cx, |hub, cx| {
+            hub.forget_unfinished(|place| matches!(place, Place::Question { .. }), cx)
+        });
         let again = opened(About::file(gate, None), &mut told);
-        let written = |asker: &Entity<Asker>, told: &mut Told| {
-            asker.read_with(told.cx, |asker, cx| asker.written(cx))
-        };
         assert_eq!(written(&other, &mut told), "");
         assert!(written(&solving, &mut told).starts_with("Solve the conflicts"));
         assert_eq!(written(&again, &mut told), "Why so low?");
@@ -1317,7 +1337,7 @@ mod tests {
         let last = opened(About::file(gate, None), &mut told);
         assert_eq!(written(&last, &mut told), "");
         assert!(hub.read_with(told.cx, |hub, _| hub.state.unfinished.is_empty()));
-        drop((first, other, solving, again, last, hub));
+        drop((first, other, solving, pair, same, unlike, again, last, hub));
         told.end();
     }
 }

@@ -93,7 +93,7 @@ fn folder(data: &Path, path: &Path) -> PathBuf {
     store(data).join(format!("{name:016x}"))
 }
 
-fn secret_name(path: &Path) -> bool {
+pub fn secret_name(path: &Path) -> bool {
     let name = files::name(path).to_lowercase();
     SECRET_NAMES.contains(&name.as_str())
         || SECRET_ENDS.contains(&ending(path).as_str())
