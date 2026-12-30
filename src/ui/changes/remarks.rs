@@ -23,21 +23,32 @@ impl Remarking for ChangesTab {
         };
         self.hub.open(Open::Remark { remark, session }, cx);
     }
+
+    fn typed(&mut self, remark: &Entity<Remark>, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| hub.keep_note(remark, cx));
+    }
 }
 
-fn only_line_of(files: &[DiffFile], place: &DiffLinePosition, quote: &str) -> Option<usize> {
-    let file = files.iter().find(|file| file.path() == place.path())?;
-    let lines = file.source_lines();
+fn lines_of(files: &[DiffFile], place: &DiffLinePosition, quote: &str) -> Vec<usize> {
+    let file = files.iter().find(|file| file.path() == place.path());
+    let lines = file.into_iter().flat_map(DiffFile::source_lines);
     let lines = lines.filter(|(at, _)| at.side() == place.side());
     let lines = lines
         .map(|(at, text)| (at.line(), text.trim_end()))
         .collect::<Vec<_>>();
     let quote = quote.split('\n').map(str::trim_end).collect::<Vec<_>>();
-    let mut found = lines
+    lines
         .windows(quote.len())
         .filter(|held| held.iter().map(|(_, text)| text).eq(&quote))
-        .map(|held| held[held.len() - 1].0);
-    found.next().filter(|_| found.next().is_none())
+        .map(|held| held[held.len() - 1].0)
+        .collect()
+}
+
+fn only_line_of(files: &[DiffFile], place: &DiffLinePosition, quote: &str) -> Option<usize> {
+    match lines_of(files, place, quote)[..] {
+        [line] => Some(line),
+        _ => None,
+    }
 }
 
 impl ChangesTab {
@@ -65,6 +76,31 @@ impl ChangesTab {
                     *lines = (moved(lines.0), moved(lines.1));
                 }
             });
+        }
+    }
+
+    pub(super) fn bring_remarks(&mut self, files: &[DiffFile], cx: &App) {
+        for remark in self.hub.read(cx).notes() {
+            let kept = remark.read(cx);
+            let At::Lines { path, lines, of } = &kept.at else {
+                continue;
+            };
+            if !kept.is_unfinished || self.remarked.iter().any(|(known, _)| known == remark) {
+                continue;
+            }
+            let mut sides = files
+                .iter()
+                .flat_map(|file| [DiffSide::Modified, DiffSide::Original].map(|side| (file, side)));
+            let place = sides.find_map(|(file, side)| {
+                let (at, when) = self.place_of(file.path(), side)?;
+                let is_here = at == *path && when == *of;
+                let place = |line| DiffLinePosition::new(file.path().clone(), side, line);
+                let found = lines_of(files, &place(lines.1), &kept.quote).into_iter();
+                let line = found.min_by_key(|line| line.abs_diff(lines.1))?;
+                is_here.then(|| place(line))
+            });
+            self.remarked
+                .extend(place.map(|place| (remark.downgrade(), place)));
         }
     }
 

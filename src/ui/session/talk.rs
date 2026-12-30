@@ -145,7 +145,11 @@ impl SessionTab {
         if let Some(id) = &self.id {
             let composer = self.composer.read(cx);
             let (draft, pictures) = (composer.draft(cx), composer.pictures());
+            let notes = composer.notes();
             self.hub.update(cx, |hub, cx| {
+                for note in &notes {
+                    hub.forget_note(note, cx);
+                }
                 hub.keep_draft(id, draft, cx);
                 hub.keep_draft_pictures(id, pictures, cx);
             });

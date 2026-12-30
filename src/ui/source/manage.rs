@@ -5,7 +5,7 @@ use crate::git::manage::{self, Removal};
 use crate::system::REVEAL;
 use crate::ui::asker::About;
 use crate::ui::parts::{HubExt, confirm, plural};
-use crate::ui::{Open, dialogs, tool};
+use crate::ui::{Hub, Open, dialogs, tool};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
@@ -718,26 +718,59 @@ impl SourcePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (at, kept, given) = (root.clone(), root.clone(), message.clone());
+        let written = message.clone();
+        self.carry_out(
+            root,
+            (doing, done),
+            move |root| job(root, &message),
+            (
+                move |hub: &mut Hub, cx: &mut Context<Hub>| {
+                    let known = hub.state.commit_messages.get(&kept);
+                    if known.is_some_and(|known| known.trim() == written) {
+                        hub.keep_commit_message(&kept, "", cx);
+                    }
+                },
+                move |this: &mut Self, is_done, window: &mut Window, cx: &mut Context<Self>| {
+                    let is_used = is_done
+                        && this.root.as_ref() == Some(&at)
+                        && this.message.read(cx).value().trim() == given;
+                    if is_used {
+                        this.put_message(this.kept_message(cx), window, cx);
+                    }
+                },
+            ),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn carry_out(
+        &mut self,
+        root: PathBuf,
+        (doing, done): (&'static str, &'static str),
+        job: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+        (used, then): (
+            impl FnOnce(&mut Hub, &mut Context<Hub>) + 'static,
+            impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
+        ),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy.is_some() {
             return;
         }
         self.busy = Some(doing);
         cx.notify();
-        let (at, given) = (root.clone(), message.clone());
-        let working = cx.background_spawn(async move { job(&at, &given) });
+        let at = root.clone();
+        let working = cx.background_spawn(async move { job(&root) });
         let (this, window) = (cx.weak_entity(), window.window_handle());
-        let (at, given) = (root.clone(), message.clone());
         let then = move |is_done: bool, cx: &mut App| {
             window
                 .update(cx, |_, window, cx| {
                     this.update(cx, |this, cx| {
                         this.busy = None;
-                        let is_used = is_done
-                            && this.root.as_ref() == Some(&at)
-                            && this.message.read(cx).value().trim() == given;
-                        if is_used {
-                            this.put_message(this.kept_message(cx), window, cx);
-                        }
+                        then(this, is_done, window, cx);
                         this.read_again(&at, cx);
                         cx.notify();
                     })
@@ -746,7 +779,7 @@ impl SourcePanel {
                 .ok();
         };
         self.hub.update(cx, |hub, cx| {
-            hub.commit(root, message, done, working, then, cx);
+            hub.carry_out(done, working, used, then, cx);
         });
     }
 }

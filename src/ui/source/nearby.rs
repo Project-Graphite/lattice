@@ -335,10 +335,11 @@ mod tests {
     use crate::ui::desk::Desk;
     use crate::ui::source::has_moved;
     use crate::ui::{Hub, HubEvent, Open, Paths};
+    use crate::unfinished::Place;
     use crate::watch;
-    use gpui_kit::component::Root;
+    use gpui_kit::component::{Root, WindowExt};
     use gpui_kit::{TestAppContext, VisualTestContext};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::fs;
     use std::path::Path;
     use std::prelude::v1::test;
@@ -517,6 +518,84 @@ mod tests {
             assert!(desk.hub.read(cx).state.commit_messages.is_empty());
         });
         drop((desk, panel, again));
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+        remove(&folder);
+    }
+
+    #[gpui_kit::test]
+    fn what_was_written_for_a_pull_request_waits_for_its_branch(cx: &mut TestAppContext) {
+        let folder = git::tests::repository_with("pull-kept", &[("gate.rs", "hinge\n")]);
+        let (desk, panel, window) = open(&folder, cx);
+        let hub = desk.read_with(window, |desk, _| desk.hub.clone());
+        let branch = |name: &str, window: &mut VisualTestContext| {
+            let started = Instant::now();
+            while !panel.read_with(window, |panel, _| {
+                let repository = panel.repository.as_ref();
+                repository.is_some_and(|repository| repository.status.branch == name)
+            }) {
+                panel.update(window, |panel, cx| panel.look_again(cx));
+                window.executor().advance_clock(EVERY);
+                window.run_until_parked();
+                assert!(started.elapsed() < std::time::Duration::from_secs(20));
+            }
+        };
+        let kept = |name: &str, window: &mut VisualTestContext| {
+            let (root, branch) = (folder.clone(), name.to_owned());
+            hub.read_with(window, |hub, _| {
+                let title = Place::PullTitle {
+                    root: root.clone(),
+                    branch: branch.clone(),
+                };
+                let body = Place::PullBody { root, branch };
+                [title, body].map(|place| hub.unfinished(&place).map(str::to_owned))
+            })
+        };
+        let begins = |window: &mut VisualTestContext| {
+            panel.update_in(window, |panel, window, cx| panel.new_pull(window, cx));
+            window.run_until_parked();
+        };
+        branch("main", window);
+        begins(window);
+        assert_eq!(kept("main", window), [None, None]);
+        window.simulate_input("Mend");
+        window.simulate_keystrokes("tab");
+        window.simulate_input("Oil the hinge");
+        window.run_until_parked();
+        let written = kept("main", window);
+        assert!(written[0].as_ref().unwrap().contains("Mend"));
+        assert_eq!(written[1].as_deref(), Some("Oil the hinge"));
+        window.update(|window, cx| window.close_dialog(cx));
+        window.run_until_parked();
+        assert_eq!(kept("main", window), written);
+
+        let failed = Rc::new(Cell::new(0));
+        let heard = failed.clone();
+        let hearing = window.update(|_, cx| {
+            cx.subscribe(&hub, move |_, event, _| {
+                if let HubEvent::Said(_, true) = event {
+                    heard.set(heard.get() + 1);
+                }
+            })
+        });
+        begins(window);
+        window.simulate_keystrokes("enter");
+        let started = Instant::now();
+        while failed.get() == 0 {
+            window.run_until_parked();
+            assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        }
+        assert_eq!(kept("main", window), written);
+
+        git::run(&folder, &["switch", "-q", "-c", "fence"]).unwrap();
+        branch("fence", window);
+        begins(window);
+        window.simulate_input("Fence");
+        window.run_until_parked();
+        let [title, body] = kept("fence", window);
+        assert!(!title.unwrap().contains("Mend") && body.is_none());
+        assert_eq!(kept("main", window), written);
+        drop((desk, panel, hub, hearing));
         window.update(|window, _| window.remove_window());
         window.run_until_parked();
         remove(&folder);

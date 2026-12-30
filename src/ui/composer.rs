@@ -175,7 +175,7 @@ pub struct Composer {
     recalled: Option<usize>,
     proposed: Option<SharedString>,
     prepared: Option<(SharedString, bool)>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -377,7 +377,7 @@ impl Composer {
             recalled: None,
             proposed: None,
             prepared: None,
-            _subscriptions: [writing, finding],
+            _subscriptions: [writing, finding, cx.on_release(Self::return_notes)],
         }
     }
 
@@ -394,6 +394,17 @@ impl Composer {
 
     pub fn has_notes(&self) -> bool {
         !self.remarks.is_empty()
+    }
+
+    pub fn notes(&self) -> Vec<Entity<Remark>> {
+        let remarks = self.remarks.iter();
+        remarks.map(|(remark, _)| remark.clone()).collect()
+    }
+
+    pub fn loses_notes(&self, cx: &App) -> bool {
+        let hub = self.hub.read(cx);
+        let mut remarks = self.remarks.iter();
+        remarks.any(|(remark, _)| !hub.keeps_note(remark))
     }
 
     pub fn pictures(&self) -> Vec<PathBuf> {
@@ -509,6 +520,17 @@ impl Composer {
             input.set_selected_range(end..end, cx);
             input.insert(typed.to_owned(), window, cx);
         });
+    }
+
+    fn return_notes(&mut self, cx: &mut App) {
+        for (remark, _) in self.remarks.drain(..) {
+            self.hub.update(cx, |hub, cx| {
+                if hub.keeps_note(&remark) {
+                    remark.update(cx, |remark, _| remark.is_unfinished = true);
+                    hub.keep_note(&remark, cx);
+                }
+            });
+        }
     }
 
     pub fn take_remarks(&mut self) -> Vec<Entity<Remark>> {

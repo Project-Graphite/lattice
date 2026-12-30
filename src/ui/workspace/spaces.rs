@@ -1169,7 +1169,7 @@ pub(super) mod tests {
                         paths,
                         Settings {
                             strata_url: "none".to_owned(),
-                            ..Settings::default()
+                            ..Settings::saved_by_hand()
                         },
                         state,
                         false,

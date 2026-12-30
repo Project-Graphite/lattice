@@ -1,5 +1,5 @@
 use super::composer::quoted;
-use super::parts::small_button;
+use super::parts::{quiet, small_button};
 use super::saying::Piece;
 use super::{icon, tool};
 use crate::board::OnBoard;
@@ -14,6 +14,7 @@ use gpui_kit::*;
 use std::path::{Path, PathBuf};
 
 const LINES_QUOTED: usize = 20;
+pub const UNFINISHED: &str = "Unfinished note";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum At {
@@ -28,9 +29,11 @@ pub enum At {
 
 pub struct Remark {
     pub at: At,
-    quote: String,
+    pub plan: Option<u64>,
+    pub quote: String,
     pub words: String,
     pub is_dropped: bool,
+    pub is_unfinished: bool,
 }
 
 fn numbers((first, last): (usize, usize)) -> String {
@@ -50,9 +53,11 @@ impl Remark {
         }
         Self {
             at,
+            plan: None,
             quote: kept.join("\n"),
             words: String::new(),
             is_dropped: false,
+            is_unfinished: false,
         }
     }
 
@@ -109,21 +114,26 @@ pub struct Finished {
     keeps: bool,
 }
 
+pub struct Typed;
+
 pub struct RemarkBox {
     remark: Entity<Remark>,
     input: Entity<TextareaState>,
     is_new: bool,
     is_sent: bool,
-    _pressed: Subscription,
+    can_go: bool,
+    heard: Option<Subscription>,
 }
 
 impl EventEmitter<Finished> for RemarkBox {}
+impl EventEmitter<Typed> for RemarkBox {}
 
 impl RemarkBox {
     fn new(remark: Entity<Remark>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let words = remark.read(cx).words.clone();
         let is_sent = matches!(remark.read(cx).at, At::Board(..));
-        let is_new = is_sent || words.is_empty();
+        let is_new = is_sent || words.is_empty() || remark.read(cx).is_unfinished;
+        let can_go = !is_sent && !words.is_empty();
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(2, 10)
@@ -139,11 +149,12 @@ impl RemarkBox {
             remark,
             is_new,
             is_sent,
-            _pressed: cx.subscribe(&input, |this, _, event, cx| {
-                if matches!(event, InputEvent::PressEnter { shift: false, .. }) {
-                    this.finish(cx);
-                }
-            }),
+            can_go,
+            heard: Some(cx.subscribe(&input, |this, _, event, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => this.finish(cx),
+                InputEvent::Change if this.is_new && !this.is_sent => this.typed(cx),
+                _ => {}
+            })),
             input,
         }
     }
@@ -156,12 +167,23 @@ impl RemarkBox {
         self.remark.read(cx).quote()
     }
 
+    fn typed(&self, cx: &mut Context<Self>) {
+        let words = self.input.read(cx).value().to_string();
+        self.remark.update(cx, |remark, _| {
+            remark.is_unfinished = true;
+            remark.words = words;
+        });
+        cx.emit(Typed);
+    }
+
     fn keep(&mut self, cx: &mut Context<Self>) {
+        self.heard = None;
         let words = self.input.read(cx).value().trim().to_owned();
         let remark = self.remark.read(cx);
         self.is_new |= remark.is_dropped && remark.words != words;
         self.remark.update(cx, |remark, cx| {
             remark.is_dropped = words.is_empty();
+            remark.is_unfinished = false;
             remark.words = words;
             cx.notify();
         });
@@ -204,7 +226,7 @@ impl Render for RemarkBox {
                     .pb_2()
                     .gap_2()
                     .justify_end()
-                    .when(!self.is_new, |this| {
+                    .when(self.can_go, |this| {
                         this.child(small_button("remove-remark", "Remove").ghost().on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.remark.update(cx, Remark::drop_it);
@@ -235,7 +257,7 @@ impl Render for RemarkBox {
 
 #[derive(Default)]
 pub struct Remarks {
-    writing: Option<(Entity<RemarkBox>, Subscription)>,
+    writing: Option<(Entity<RemarkBox>, [Subscription; 2])>,
     written: Vec<(WeakEntity<Remark>, [Subscription; 2])>,
 }
 
@@ -269,11 +291,13 @@ pub trait Remarking: Sized + 'static {
         self.collect(remark, cx);
     }
     fn come_back(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    fn typed(&mut self, _: &Entity<Remark>, _: &mut Context<Self>) {}
 }
 
 fn settle<V: Remarking>(this: &mut V, made: &Entity<RemarkBox>, keeps: bool, cx: &mut Context<V>) {
     let (remark, is_new) = (made.read(cx).remark.clone(), made.read(cx).is_new);
-    if is_new && !remark.read(cx).words.is_empty() {
+    let known = remark.read(cx);
+    if is_new && !known.is_unfinished && !known.words.is_empty() {
         let changed = cx.observe(&remark, |_, _, cx| cx.notify());
         let gone = cx.observe_release(&remark, |this, _, cx| {
             let written = &mut this.remarks().written;
@@ -316,7 +340,11 @@ pub fn write<V: Remarking>(
             cx.notify();
         },
     );
-    this.remarks().writing = Some((made, heard));
+    let typed = cx.subscribe(&made, |this, made, _: &Typed, cx| {
+        let remark = made.read(cx).remark.clone();
+        this.typed(&remark, cx);
+    });
+    this.remarks().writing = Some((made, [heard, typed]));
     cx.notify();
 }
 
@@ -347,6 +375,9 @@ pub fn card<V: Remarking>(remark: &Entity<Remark>, view: &WeakEntity<V>, cx: &Ap
                 .flex_1()
                 .min_w_0()
                 .py(px(2.))
+                .when(remark.read(cx).is_unfinished, |this| {
+                    this.child(quiet(12., UNFINISHED, cx))
+                })
                 .child(remark.read(cx).words.clone()),
         )
         .child(

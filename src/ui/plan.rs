@@ -3,8 +3,9 @@ use super::parts::{button, confirm, plural, small_button};
 use super::remarks::{At, Remark, Remarking, Remarks, card, write};
 use super::requests::RequestCard;
 use super::session::SessionTab;
+use super::unfinished::plan_key;
 use super::viewer::media::linked;
-use super::{Hub, icon, tool};
+use super::{Hub, HubEvent, icon, tool};
 use crate::agents::Agent;
 use crate::theme::ink;
 use crate::ui::scroll::{Scrolled, Scrolls};
@@ -125,6 +126,7 @@ pub struct PlanTab {
     width: f32,
     scroll: ScrollHandle,
     page: Rc<Cell<Bounds<Pixels>>>,
+    _kept: Subscription,
     _seen: Option<[Subscription; 2]>,
 }
 
@@ -138,19 +140,43 @@ impl Remarking for PlanTab {
     fn collect(&mut self, remark: Entity<Remark>, cx: &mut Context<Self>) {
         self.plan.update(cx, |plan, cx| plan.note(remark, cx)).ok();
     }
+
+    fn typed(&mut self, remark: &Entity<Remark>, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| hub.keep_note(remark, cx));
+    }
 }
 
 impl PlanTab {
     pub fn new(hub: Entity<Hub>, plan: WeakEntity<Plan>, cx: &mut Context<Self>) -> Self {
         let known = plan.upgrade();
+        if let Some(plan) = &known {
+            let kept = Self::kept_for(&hub, &plan.read(cx).text, cx);
+            plan.update(cx, |plan, cx| {
+                for remark in kept {
+                    if !remark.read(cx).is_unfinished && !plan.notes.contains(&remark) {
+                        plan.note(remark, cx);
+                    }
+                }
+            });
+        }
         Self {
             title: known
                 .as_ref()
                 .map(|plan| plan.read(cx).title())
                 .unwrap_or_default(),
+            _kept: cx.subscribe(&hub, |_, _, event, cx| {
+                if matches!(event, HubEvent::NotesKept) {
+                    cx.notify();
+                }
+            }),
             _seen: known.map(|plan| {
+                let mut key = plan_key(&plan.read(cx).text);
                 [
-                    cx.observe(&plan, |this, plan, cx| {
+                    cx.observe(&plan, move |this, plan, cx| {
+                        let now = plan_key(&plan.read(cx).text);
+                        let before = std::mem::replace(&mut key, now);
+                        this.hub
+                            .update(cx, |hub, cx| hub.follow_plan(before, now, cx));
                         this.title = plan.read(cx).title();
                         cx.notify();
                     }),
@@ -167,24 +193,44 @@ impl PlanTab {
         }
     }
 
+    fn kept_for(hub: &Entity<Hub>, text: &str, cx: &App) -> Vec<Entity<Remark>> {
+        let key = Some(plan_key(text));
+        let notes = hub.read(cx).notes();
+        notes
+            .filter(|remark| remark.read(cx).plan == key)
+            .cloned()
+            .collect()
+    }
+
+    fn forget(&self, notes: &[Entity<Remark>], cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, cx| {
+            for note in notes {
+                hub.forget_note(note, cx);
+            }
+        });
+    }
+
     fn send_notes(&self, cx: &mut Context<Self>) {
         let Some(plan) = self.plan.upgrade() else {
             return;
         };
         let plan = plan.read(cx);
+        let sent = plan.notes.clone();
         let notes = plan.notes.iter();
         let notes = notes.map(|remark| remark.read(cx).told(None));
         let notes = notes.collect::<Vec<_>>().join("\n\n");
         let words = format!("Change the plan. These are my notes on it.\n\n{notes}");
-        match plan.by.clone() {
+        let is_sent = match plan.by.clone() {
             By::Cards(cards) => {
-                if let Some(card) = cards.iter().find_map(WeakEntity::upgrade) {
-                    card.update(cx, |card, cx| card.keep_planning(words, cx));
-                }
+                let card = cards.iter().find_map(WeakEntity::upgrade);
+                card.is_some_and(|card| card.update(cx, |card, cx| card.keep_planning(words, cx)))
             }
-            By::Terminal(tab) => {
-                tab.update(cx, |tab, cx| tab.keep_planning(words, cx)).ok();
-            }
+            By::Terminal(tab) => tab
+                .update(cx, |tab, cx| tab.keep_planning(words, cx))
+                .unwrap_or_default(),
+        };
+        if is_sent {
+            self.forget(&sent, cx);
         }
     }
 
@@ -241,7 +287,12 @@ impl PlanTab {
 
     fn write_on(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.chosen = None;
-        let remark = cx.new(|_| Remark::new(At::Plan, words));
+        let plan = self.plan.upgrade();
+        let plan = plan.map(|plan| plan_key(&plan.read(cx).text));
+        let remark = cx.new(|_| Remark {
+            plan,
+            ..Remark::new(At::Plan, words)
+        });
         write(self, remark, window, cx);
     }
 
@@ -315,7 +366,11 @@ impl PlanTab {
     fn margin(&self, plan: &Plan, cx: &mut Context<Self>) -> Option<Scrolled<Stateful<Div>>> {
         let ink = ink(cx);
         let (view, writing) = (cx.weak_entity(), self.remarks.writing());
-        let written = plan.notes.iter();
+        let unfinished = Self::kept_for(&self.hub, &plan.text, cx);
+        let unfinished = unfinished
+            .iter()
+            .filter(|remark| remark.read(cx).is_unfinished);
+        let written = plan.notes.iter().chain(unfinished);
         let about =
             |remark: &Entity<Remark>| writing.filter(|writing| writing.read(cx).is_about(remark));
         let new = writing.filter(|_| written.clone().all(|remark| about(remark).is_none()));
@@ -536,6 +591,65 @@ mod tests {
         told.cx.run_until_parked();
         assert!(is_judged.get());
         drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn notes_wait_for_their_plan_until_they_are_sent(cx: &mut TestAppContext) {
+        let mut told = Told::new("noted-plan", cx);
+        let hub = told.hub.clone();
+        let asked = |text: &str, told: &mut Told| {
+            let hub = hub.clone();
+            told.cx.update(|_, cx| {
+                let plan = cx.new(|_| Plan::asked(text.to_owned(), Agent::Codex, None));
+                let tab = cx.new(|cx| PlanTab::new(hub, plan.downgrade(), cx));
+                (plan, tab)
+            })
+        };
+        let counted = |plan: &Entity<Plan>, told: &mut Told| {
+            told.cx.read(|cx| {
+                let plan = plan.read(cx);
+                let kept = PlanTab::kept_for(&hub, &plan.text, cx);
+                (plan.notes.len(), kept.len())
+            })
+        };
+        let text = "# Mend the gate\n\nOil the hinge\n";
+        let (plan, tab) = asked(text, &mut told);
+        told.show(&tab);
+        for (on, words, key) in [
+            ("Oil the hinge", "Both", "escape"),
+            ("", "Paint it last", "enter"),
+        ] {
+            told.cx
+                .update(|window, cx| tab.update(cx, |tab, cx| tab.write_on(on, window, cx)));
+            told.cx.run_until_parked();
+            told.cx.simulate_input(words);
+            told.cx.run_until_parked();
+            told.cx.simulate_keystrokes(key);
+            told.cx.run_until_parked();
+        }
+        assert_eq!(counted(&plan, &mut told), (1, 2));
+        tab.update(told.cx, |tab, cx| tab.send_notes(cx));
+        told.cx.run_until_parked();
+        assert_eq!(counted(&plan, &mut told), (1, 2));
+        drop((plan, tab));
+        let (other, empty) = asked("# Mend the fence", &mut told);
+        told.show(&empty);
+        assert_eq!(counted(&other, &mut told), (0, 0));
+        hub.update(told.cx, |hub, cx| {
+            hub.notes.clear();
+            hub.bring_notes(cx);
+        });
+        let (plan, tab) = asked(text, &mut told);
+        assert_eq!(counted(&plan, &mut told), (1, 2));
+        told.show(&tab);
+        plan.update(told.cx, |plan, cx| plan.say("# Mend it".to_owned(), cx));
+        told.cx.run_until_parked();
+        assert_eq!(counted(&plan, &mut told), (1, 2));
+        let notes = plan.read_with(told.cx, |plan, _| plan.notes.clone());
+        tab.update(told.cx, |tab, cx| tab.forget(&notes, cx));
+        assert_eq!(counted(&plan, &mut told), (1, 1));
+        drop((plan, tab, other, empty, notes, hub));
         told.end();
     }
 }
