@@ -149,6 +149,7 @@ pub struct Ink {
     pub yours_quiet: Hsla,
     pub yours_inset: Hsla,
     pub yours_line: Hsla,
+    pub yours_edge: Hsla,
     pub yours_selection: Hsla,
     pub positive: Hsla,
     pub warning: Hsla,
@@ -252,6 +253,7 @@ impl Colours {
             ("yours_quiet", yours.quiet),
             ("yours_inset", yours.inset),
             ("yours_line", yours.line),
+            ("yours_edge", yours.edge),
         ] {
             self.set(name, colour);
         }
@@ -369,6 +371,7 @@ impl Colours {
             yours_quiet: self.colour("$yours_quiet"),
             yours_inset: self.colour("$yours_inset"),
             yours_line: self.colour("$yours_line"),
+            yours_edge: self.colour("$yours_edge"),
             yours_selection: self.colour("$yours_selection"),
             positive: self.colour("$positive"),
             warning: self.colour("$warning"),
@@ -1176,6 +1179,24 @@ mod tests {
             }
         }
         faults
+    }
+
+    #[test]
+    fn your_messages_are_pale_with_dark_words_in_every_light_theme() {
+        for theme in ThemeName::ALL
+            .into_iter()
+            .filter(|theme| *theme != ThemeName::Own)
+        {
+            for (_, accent) in Accent::CHOICES {
+                let mut look = Look::default();
+                tint(&mut look, accent);
+                let [_, (name, side)] = sides(theme, &look);
+                let [band, words, edge] =
+                    [side.ink.yours, side.ink.yours_text, side.ink.yours_edge].map(number_of);
+                assert!(light_of(band) > light_of(words), "{name} {accent:?}");
+                assert!(light_of(band) > light_of(edge), "{name} {accent:?}");
+            }
+        }
     }
 
     #[test]

@@ -178,6 +178,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowGit", "Show Git", &["ctrl-shift-g"]),
     shortcut("lattice::ShowScripts", "Show scripts", &["ctrl-shift-r"]),
     shortcut("lattice::Save", "Save the open file", &["ctrl-s"]),
+    shortcut("lattice::SaveAll", "Save all files", &["ctrl-alt-s"]),
     shortcut(
         "lattice::SplitRight",
         "Split right, or down in a tall window",

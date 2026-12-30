@@ -4,10 +4,11 @@ use crate::mailbox::locked;
 use crate::system::folded;
 use gpui_kit::{App, AppContext as _};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -141,6 +142,20 @@ impl Drafts {
 
 pub type Disk = Arc<Mutex<Option<Stamp>>>;
 
+static TURNS: Mutex<BTreeMap<String, Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+fn turn(path: &Path) -> Arc<Mutex<()>> {
+    let whole = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let mut turns = locked(&TURNS);
+    turns.retain(|_, turn| turn.strong_count() > 0);
+    let known = turns.entry(folded(&whole.to_string_lossy())).or_default();
+    known.upgrade().unwrap_or_else(|| {
+        let turn = Arc::default();
+        *known = Arc::downgrade(&turn);
+        turn
+    })
+}
+
 pub fn save(
     disk: &Disk,
     path: &Path,
@@ -150,6 +165,8 @@ pub fn save(
     after_own: bool,
     brings_back: bool,
 ) -> io::Result<Option<Stamp>> {
+    let turn = turn(path);
+    let _turn = locked(&turn);
     let mut last = locked(disk);
     let held = fs::read(path);
     let changed = match fs::metadata(path) {
@@ -183,8 +200,37 @@ pub fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn of_two_saves_at_once_the_second_sees_what_the_first_wrote() {
+        let folder = std::env::temp_dir().join(format!("lattice-at-once-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("gate.rs");
+        for _ in 0..40 {
+            fs::write(&path, "one").unwrap();
+            let known = Stamp::at(&path).unwrap();
+            let start = Barrier::new(2);
+            let texts = ["mine, longer", "yours"];
+            let written = thread::scope(|scope| {
+                texts
+                    .map(|text| {
+                        let (path, start) = (&path, &start);
+                        scope.spawn(move || {
+                            start.wait();
+                            let disk = Disk::default();
+                            save(&disk, path, text.as_bytes(), known, None, false, false)
+                        })
+                    })
+                    .map(|save| save.join().unwrap().unwrap().is_some())
+            });
+            let left = fs::read_to_string(&path).unwrap();
+            assert_eq!(written, texts.map(|text| text == left));
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn a_save_that_comes_too_late_leaves_the_file_as_it_is() {

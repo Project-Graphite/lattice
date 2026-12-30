@@ -1500,6 +1500,8 @@ fn said(text: Div, ink: &Ink) -> Div {
         .px_3()
         .py_2()
         .rounded(corner(10.))
+        .border_1()
+        .border_color(ink.yours_edge)
         .bg(ink.yours)
         .text_color(ink.yours_text)
         .child(text)

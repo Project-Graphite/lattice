@@ -718,24 +718,35 @@ impl SourcePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let given = message.clone();
-        let recorded = root.clone();
-        self.attempt(
-            root,
-            doing,
-            move |root| job(&root, &given),
-            move |this, (), window, cx| {
-                this.messages
-                    .retain(|root, kept| *root != recorded || kept.trim() != message);
-                this.message.update(cx, |state, cx| {
-                    if state.value().trim() == message {
-                        state.set_value("", window, cx);
-                    }
-                });
-                this.hub.say(done, cx);
-            },
-            window,
-            cx,
-        );
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some(doing);
+        cx.notify();
+        let (at, given) = (root.clone(), message.clone());
+        let working = cx.background_spawn(async move { job(&at, &given) });
+        let (this, window) = (cx.weak_entity(), window.window_handle());
+        let (at, given) = (root.clone(), message.clone());
+        let then = move |is_done: bool, cx: &mut App| {
+            window
+                .update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.busy = None;
+                        let is_used = is_done
+                            && this.root.as_ref() == Some(&at)
+                            && this.message.read(cx).value().trim() == given;
+                        if is_used {
+                            this.put_message(this.kept_message(cx), window, cx);
+                        }
+                        this.read_again(&at, cx);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .ok();
+        };
+        self.hub.update(cx, |hub, cx| {
+            hub.commit(root, message, done, working, then, cx);
+        });
     }
 }

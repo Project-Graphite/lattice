@@ -141,6 +141,8 @@ const SHIFT: f32 = 18.;
 const RAIL_BUTTON: f32 = 34.;
 const RAIL_STEP: f32 = 38.;
 const RAIL_EDGE: f32 = 8.;
+const SAVING_LOOKS: Duration = Duration::from_millis(50);
+const NOTHING_TO_SAVE: &str = "Nothing to save";
 const BOTTOM: u64 = 0;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 const SETUP_WAITS: Duration = Duration::from_millis(1_500);
@@ -190,6 +192,7 @@ actions!(
         ToggleNotes,
         SendToStrata,
         Save,
+        SaveAll,
         SplitRight,
         SplitDown,
         MoveAcross,
@@ -307,6 +310,7 @@ const COMMANDS: [(IconName, &dyn Action); 74] = [
     (IconName::ArrowLeft, &GoBack),
     (IconName::ArrowRight, &GoForward),
     (IconName::Save, &Save),
+    (IconName::SaveAll, &SaveAll),
     (IconName::Columns2, &EvenPanes),
     (IconName::ArrowLeft, &FocusLeft),
     (IconName::ArrowRight, &FocusRight),
@@ -477,6 +481,7 @@ const DEEDS: [(&dyn Action, Deed); 57] = [
             view.update(cx, |view, cx| view.save(cx));
         }
     }),
+    (&SaveAll, |this, _, cx| this.save_all(cx)),
     (&TurnSession, |this, window, cx| {
         if let Some(View::Session(view)) = this.active_view() {
             view.update(cx, |view, cx| view.turn(window, cx));
@@ -1322,6 +1327,7 @@ impl Workspace {
                 }
                 HubEvent::Staged
                 | HubEvent::Reviewed(_)
+                | HubEvent::MessageKept(_)
                 | HubEvent::PagesKept
                 | HubEvent::Save(..)
                 | HubEvent::Typed(..)
@@ -3127,14 +3133,71 @@ impl Workspace {
         (!lost.is_empty()).then_some(lost)
     }
 
-    fn says_unsaved(&self, cx: &App) -> Option<String> {
+    fn unsaved_everywhere(&self, cx: &App) -> Vec<Entity<FileTab>> {
         let others = self.other_screens(cx).into_iter();
         let others = others.filter_map(|other| other.workspace.upgrade());
-        let files = others
+        others
             .flat_map(|other| other.read(cx).unsaved_files(cx).collect::<Vec<_>>())
             .chain(self.unsaved_files(cx))
-            .map(|file| file.read(cx).path.clone())
-            .collect::<BTreeSet<_>>();
+            .collect()
+    }
+
+    fn save_all(&mut self, cx: &mut Context<Self>) {
+        let files = self.unsaved_everywhere(cx);
+        if files.is_empty() {
+            return self.say(NOTHING_TO_SAVE.into(), false, cx);
+        }
+        let mut waiting = files
+            .into_iter()
+            .map(|file| {
+                let before = file.read(cx).saves;
+                file.update(cx, FileTab::save_quietly);
+                (file.downgrade(), before)
+            })
+            .collect::<Vec<_>>();
+        cx.spawn(async move |this, cx| {
+            let (mut saved, mut left) = (0, Vec::new());
+            loop {
+                waiting.retain(|(file, before)| {
+                    let Some(file) = file.upgrade() else {
+                        return false;
+                    };
+                    file.read_with(cx, |file, _| {
+                        if file.is_saving() {
+                            return true;
+                        }
+                        match file.why_unsaved() {
+                            Some(why) => left.push(format!("{} ({why})", files::name(&file.path))),
+                            None => saved += usize::from(file.saves != *before),
+                        }
+                        false
+                    })
+                });
+                if waiting.is_empty() {
+                    break;
+                }
+                cx.background_executor().timer(SAVING_LOOKS).await;
+            }
+            this.update(cx, |this, cx| {
+                let told = (saved > 0).then(|| format!("Saved {}", plural(saved, "file")));
+                let has_left = !left.is_empty();
+                let left = has_left.then(|| format!("Not saved: {}", left.join(", ")));
+                let told = told.into_iter().chain(left).collect::<Vec<_>>();
+                let told = match told.is_empty() {
+                    true => NOTHING_TO_SAVE.into(),
+                    false => told.join(". ").into(),
+                };
+                this.say(told, has_left, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn says_unsaved(&self, cx: &App) -> Option<String> {
+        let files = self.unsaved_everywhere(cx).into_iter();
+        let files = files.map(|file| file.read(cx).path.clone());
+        let files = files.collect::<BTreeSet<_>>();
         let verb = if files.len() == 1 { "has" } else { "have" };
         let count = plural(files.len(), "file");
         (!files.is_empty())
