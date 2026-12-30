@@ -1,13 +1,26 @@
 use super::commenting::Shown;
 use super::{BoardView, SessionTab, copying};
-use crate::board::{Choice, Comment, OnBoard, Question, Section, Spot, Went};
+use crate::board::{Choice, Comment, Holds, Kept, OnBoard, Question, Section, Spot, Went};
 use crate::theme::{corner, ink};
-use crate::ui::parts::{Pressed, chip, quiet};
+use crate::ui::parts::{Pressed, chip, plural, quiet, small_button};
 use crate::ui::{icon, now_ms, tool};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+
+#[derive(Default)]
+pub(super) struct Answers {
+    pub(super) chosen: Vec<Comment>,
+    open: usize,
+}
+
+impl Answers {
+    fn are_together(&self) -> bool {
+        self.chosen.len() + self.open > 1
+    }
+}
 
 impl SessionTab {
     pub(super) fn choose(&mut self, choice: &Spot, window: &mut Window, cx: &mut Context<Self>) {
@@ -38,13 +51,44 @@ impl SessionTab {
             if known.went != Went::Unsent || is_away {
                 return;
             }
-            let is_same = known.words == answer.words;
-            if is_same && self.is_on_its_way(known.at_ms, cx) {
+            if self.is_on_its_way(known.at_ms, cx) {
+                self.keep_comment(answer.clone(), cx);
+                if let Some(id) = &self.id {
+                    self.hub.update(cx, |hub, cx| {
+                        hub.know_comments(id, &[answer]);
+                        cx.notify();
+                    });
+                }
                 return;
             }
-            self.remove_comment(known.at_ms, cx);
         }
-        self.say_comment(answer, window, cx);
+        let together = self.answers_in(&board.read(cx).kept, cx).are_together();
+        match together {
+            true => self.keep_comment(answer, cx),
+            false => self.say_comment(answer, window, cx),
+        }
+    }
+
+    pub(super) fn answers_in(&self, kept: &Kept, cx: &App) -> Answers {
+        let mut answers = Answers::default();
+        for section in kept.board.sections() {
+            if !matches!(section.holds, Holds::Question(_)) {
+                continue;
+            }
+            match kept.answer_to(&section.spot) {
+                None => answers.open += 1,
+                Some(given) if given.went != Went::Unsent => {}
+                Some(given) if self.is_on_its_way(given.at_ms, cx) => {}
+                Some(given) => answers.chosen.push(given.clone()),
+            }
+        }
+        answers
+    }
+
+    pub(super) fn send_answers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let board = self.board.as_ref();
+        let answers = board.map(|board| self.answers_in(&board.read(cx).kept, cx));
+        self.say_comments(answers.unwrap_or_default().chosen, window, cx);
     }
 }
 
@@ -66,7 +110,9 @@ impl BoardView {
     ) -> Stateful<Div> {
         let ink = ink(cx);
         let given = self.commented.answer_to(&section.spot);
+        let kept = given.filter(|given| given.fails() && self.answers.are_together());
         let (label, color, line) = match given {
+            Some(_) if kept.is_some() => ("Not sent yet", ink.muted, ink.outline),
             Some(_) => ("Your answer", ink.muted, ink.outline),
             None => ("Waiting for your answer", ink.mark, ink.mark.opacity(0.6)),
         };
@@ -80,9 +126,11 @@ impl BoardView {
             .border_color(line)
             .child(
                 h_flex()
+                    .min_h(px(20.))
                     .gap_1p5()
                     .child(icon(IconName::MessageCircleQuestionMark, 13.).text_color(color))
-                    .child(quiet(11.5, label, cx)),
+                    .child(quiet(11.5, label, cx))
+                    .children(kept.map(|kept| self.take_back(kept))),
             )
             .child(
                 div()
@@ -91,7 +139,11 @@ impl BoardView {
                     .child(question.text.clone()),
             )
             .child(v_flex().gap_1p5().children(choices))
-            .children(given.map(|given| self.standing_of(given, cx)));
+            .children(
+                given
+                    .filter(|_| kept.is_none())
+                    .map(|given| self.standing_of(given, cx)),
+            );
         self.reached(&section.spot, body, window, cx)
     }
 
@@ -169,16 +221,43 @@ impl BoardView {
             }))
     }
 
-    fn standing_of(&self, given: &Shown, cx: &Context<Self>) -> Div {
-        let at_ms = given.comment.at_ms;
-        let told = [Some(given.state), given.why];
-        let told = told.into_iter().flatten().collect::<Vec<_>>().join(". ");
+    pub(super) fn send_answers(&self, window: &Window, cx: &mut App) {
         let tab = self.tab.clone();
-        let taken_back = given.can_change().then(|| {
-            tool(("take-back", at_ms), IconName::Close, "Take back").on_click(move |_, _, cx| {
-                tab.update(cx, |tab, cx| tab.remove_comment(at_ms, cx)).ok();
-            })
+        window.defer(cx, move |window, cx| {
+            tab.update(cx, |tab, cx| tab.send_answers(window, cx)).ok();
         });
+    }
+
+    pub(super) fn answers_bar(&self, cx: &Context<Self>) -> Option<Div> {
+        let chosen = self.answers.chosen.len();
+        if chosen == 0 || !self.answers.are_together() {
+            return None;
+        }
+        let told = format!("{chosen} of {} answered", chosen + self.answers.open);
+        let send = || {
+            let label = format!("Send {}", plural(chosen, "answer"));
+            small_button("send-answers", label)
+                .primary()
+                .tooltip("Ctrl+Enter")
+                .on_click(cx.listener(|this, _, window, cx| this.send_answers(window, cx)))
+        };
+        let row = h_flex()
+            .flex_shrink_0()
+            .min_h(px(40.))
+            .px_3()
+            .py_1p5()
+            .gap_2()
+            .border_t_1()
+            .border_color(ink(cx).outline)
+            .child(quiet(11.5, told, cx).flex_1().min_w_0());
+        Some(match self.commented.no_agent {
+            Some(why) => row.child(quiet(11.5, why, cx)),
+            None => row.child(send()),
+        })
+    }
+
+    fn standing_of(&self, given: &Shown, cx: &Context<Self>) -> Div {
+        let told = [Some(given.state), given.why].into_iter().flatten();
         h_flex()
             .min_h(px(20.))
             .gap_1p5()
@@ -188,11 +267,18 @@ impl BoardView {
                     .flex_1()
                     .min_w_0()
                     .text_color(ink(cx).muted)
-                    .child(told),
+                    .child(told.collect::<Vec<_>>().join(". ")),
             )
             .children(self.try_again(given, cx))
             .children(self.send_now(given))
-            .children(taken_back)
+            .children(given.can_change().then(|| self.take_back(given)))
+    }
+
+    fn take_back(&self, given: &Shown) -> Button {
+        let (tab, at_ms) = (self.tab.clone(), given.comment.at_ms);
+        tool(("take-back", at_ms), IconName::Close, "Take back").on_click(move |_, _, cx| {
+            tab.update(cx, |tab, cx| tab.remove_comment(at_ms, cx)).ok();
+        })
     }
 }
 
@@ -200,7 +286,7 @@ impl BoardView {
 mod tests {
     use super::*;
     use crate::agents::steps::Ending;
-    use crate::board::{self, Kept};
+    use crate::board;
     use crate::direct::{Command, Event};
     use crate::keeper::Program;
     use crate::live::Activity;
@@ -492,6 +578,124 @@ mod tests {
         }
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, terminal));
+        told.end();
+    }
+
+    fn several(questions: &[&str]) -> Value {
+        let questions = questions.iter().map(|text| {
+            let choices = ["yes", "no"].map(|choice| json!({"text": format!("{text}, {choice}")}));
+            json!({"question": {"text": text, "choices": choices}})
+        });
+        json!({"action": "show", "title": "Harvest", "parts": questions.collect::<Vec<_>>()})
+    }
+
+    fn chosen(tab: &Entity<SessionTab>, told: &mut Told) -> (Vec<String>, usize) {
+        let board = board_of(tab, told);
+        board.read_with(told.cx, |board, _| {
+            let words = board.answers.chosen.iter().map(|one| one.words.clone());
+            (words.collect(), board.answers.open)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn several_answers_are_collected_changed_and_sent_as_one_message(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-together", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        asks(
+            &wire,
+            &mut told,
+            several(&["Pick", "Sort", "Sell", "Store"]),
+        );
+        let board = board_of(&wire.tab, &mut told);
+        let last = place_of(&board, "Store, yes", &mut told);
+        for choice in ["Sort, no", "Pick, yes", "Sell, yes", "Pick, no"] {
+            press(&wire.tab, choice, &mut told);
+            assert_eq!(place_of(&board, "Store, yes", &mut told), last);
+        }
+        drop(board);
+        let all = ["Pick, no", "Sort, no", "Sell, yes"].map(str::to_owned);
+        assert_eq!(chosen(&wire.tab, &mut told), (all.to_vec(), 1));
+        assert!(wire.sent().is_empty());
+        let now = given(&wire.tab, &mut told);
+        assert_eq!(now, answered("Pick, no", Went::Unsent, "Not sent"));
+        let read = asks(&wire, &mut told, json!({"action": "read"}));
+        let read = serde_json::from_str::<Value>(&read).unwrap();
+        assert_eq!(read["waiting"], json!(["Pick", "Sort", "Sell", "Store"]));
+
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| tab.go_to_board(window, cx));
+        });
+        told.cx.simulate_keystrokes("ctrl-enter");
+        told.until(|_| wire.sent().len() == 1);
+        let sent = wire.sent().remove(0);
+        let parts = sent.split("<board_comment on=").skip(1).collect::<Vec<_>>();
+        assert_eq!(parts.len(), 3, "{sent}");
+        for (part, words) in parts.iter().zip(&all) {
+            let name = words.split(',').next().unwrap();
+            assert!(part.starts_with(&format!("\"{name}\"")), "{part}");
+            assert!(part.trim_end().ends_with(words.as_str()), "{part}");
+        }
+        let id = locked(&wire.commands)
+            .iter()
+            .find_map(|command| match command {
+                Command::Send { id, .. } => Some(id.clone()),
+                _ => None,
+            });
+        let over = || Event::Over(Ending::Done);
+        wire.say(&mut told, [Event::Taken(id.unwrap()), Event::Began, over()]);
+        assert_eq!(given(&wire.tab, &mut told).unwrap().2, "Sent");
+        let read = asks(&wire, &mut told, json!({"action": "read"}));
+        let read = serde_json::from_str::<Value>(&read).unwrap();
+        assert_eq!(read["waiting"], json!(["Store"]));
+        press(&wire.tab, "Store, yes", &mut told);
+        told.until(|_| wire.sent().len() == 1);
+        assert!(wire.sent()[0].ends_with("Store, yes"));
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn one_of_the_answers_that_wait_together_is_changed_or_taken_back(cx: &mut TestAppContext) {
+        let mut told = Told::new("board-together-waits", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        asks(&wire, &mut told, several(&["Pick", "Sort", "Sell"]));
+        wire.say(&mut told, [Event::Began]);
+        for choice in ["Pick, yes", "Sort, yes", "Sell, yes"] {
+            press(&wire.tab, choice, &mut told);
+        }
+        told.cx.update(|window, cx| {
+            wire.tab.update(cx, |tab, cx| tab.send_answers(window, cx));
+        });
+        told.cx.run_until_parked();
+        let held = |told: &mut Told| {
+            told.hub.read_with(told.cx, |hub, _| {
+                let held = hub.held_for("gate");
+                held.map(|message| (message.number, message.shown()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = held(&mut told);
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].1, "Pick, yes\n\nSort, yes\n\nSell, yes");
+        press(&wire.tab, "Pick, no", &mut told);
+        let at_ms = wire.tab.read_with(told.cx, |tab, cx| {
+            let kept = &tab.board.as_ref().unwrap().read(cx).kept;
+            let sort = kept.comments.iter().find(|one| one.words == "Sort, yes");
+            sort.unwrap().at_ms
+        });
+        wire.tab
+            .update(told.cx, |tab, cx| tab.remove_comment(at_ms, cx));
+        told.cx.run_until_parked();
+        let left = "Pick, no\n\nSell, yes".to_owned();
+        assert_eq!(held(&mut told), [(before[0].0, left)]);
+        assert_eq!(chosen(&wire.tab, &mut told), (Vec::new(), 1));
+        wire.say(&mut told, [Event::Over(Ending::Done)]);
+        told.until(|_| wire.sent().len() == 1);
+        let sent = wire.sent().remove(0);
+        assert!(!sent.contains("Sort, yes") && sent.ends_with("Sell, yes"));
+        drop(wire);
         told.end();
     }
 }

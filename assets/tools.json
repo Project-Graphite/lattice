@@ -311,7 +311,7 @@
             "read",
             "remove"
           ],
-          "description": "show puts this board in place of the last one, change alters only what is in changes, read returns what stands on it, remove takes it away"
+          "description": "show puts this board in place of the last one, change alters only what is in changes, read returns what stands on it, with answers and the questions still waiting, remove takes it away"
         },
         "title": {
           "type": "string",
@@ -360,15 +360,39 @@
                           },
                           "follows": {
                             "type": "object",
-                            "description": "Lets Lattice keep the state of this card by itself: from the last command of a terminal you opened, by its number, or from the checks of a pull request of this project, by its number",
+                            "description": "Lattice then keeps its state by itself, from one of these",
                             "properties": {
                               "terminal": {
-                                "type": "integer"
+                                "type": "integer",
+                                "description": "The last command of a terminal you opened, by its number"
                               },
                               "pull": {
-                                "type": "integer"
+                                "type": "integer",
+                                "description": "The checks of a pull request of this project, by its number"
+                              },
+                              "task": {
+                                "type": "string",
+                                "description": "A helper or background command you started: the id you got back, or the helper's name or description as you gave it"
                               }
                             }
+                          },
+                          "opens": {
+                            "type": "object",
+                            "description": "A press on it opens this file, at a line, or what changed in it",
+                            "properties": {
+                              "file": {
+                                "type": "string"
+                              },
+                              "line": {
+                                "type": "integer"
+                              },
+                              "changes": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "file"
+                            ]
                           }
                         },
                         "required": [
@@ -385,7 +409,7 @@
               },
               "timeline": {
                 "type": "array",
-                "description": "Steps or dates in order",
+                "description": "Steps or dates in order, otherwise like cards",
                 "items": {
                   "type": "object",
                   "properties": {
@@ -394,12 +418,10 @@
                       "description": "A date, a time or a phase"
                     },
                     "text": {
-                      "type": "string",
-                      "description": "A few words, Markdown"
+                      "type": "string"
                     },
                     "note": {
-                      "type": "string",
-                      "description": "One quiet line below it, Markdown"
+                      "type": "string"
                     },
                     "state": {
                       "enum": [
@@ -407,20 +429,15 @@
                         "doing",
                         "waiting",
                         "stuck"
-                      ],
-                      "description": "Shown as a mark in its colour"
+                      ]
                     },
                     "follows": {
                       "type": "object",
-                      "description": "Lets Lattice keep the state of this card by itself: from the last command of a terminal you opened, by its number, or from the checks of a pull request of this project, by its number",
-                      "properties": {
-                        "terminal": {
-                          "type": "integer"
-                        },
-                        "pull": {
-                          "type": "integer"
-                        }
-                      }
+                      "description": "As on a card in columns"
+                    },
+                    "opens": {
+                      "type": "object",
+                      "description": "As on a card in columns"
                     }
                   },
                   "required": [
@@ -447,6 +464,10 @@
                     "of": {
                       "type": "number",
                       "description": "100 when left out"
+                    },
+                    "opens": {
+                      "type": "object",
+                      "description": "As on a card in columns"
                     }
                   },
                   "required": [
@@ -496,7 +517,7 @@
               },
               "question": {
                 "type": "object",
-                "description": "A decision for the person: one short question with two to four choices. The choice they press reaches you as a message, and read shows it, so go on or end your turn. It is no permission to run anything.",
+                "description": "A decision for the person: one short question with two to four choices. The choice they press reaches you as a message, those of several questions as one, so go on or end your turn. It is no permission to run anything.",
                 "properties": {
                   "text": {
                     "type": "string",
@@ -582,8 +603,7 @@
                   "doing",
                   "waiting",
                   "stuck"
-                ],
-                "description": "Shown as a mark in its colour"
+                ]
               },
               "done": {
                 "type": "number",
@@ -591,15 +611,11 @@
               },
               "follows": {
                 "type": "object",
-                "description": "Lets Lattice keep the state of this card by itself: from the last command of a terminal you opened, by its number, or from the checks of a pull request of this project, by its number",
-                "properties": {
-                  "terminal": {
-                    "type": "integer"
-                  },
-                  "pull": {
-                    "type": "integer"
-                  }
-                }
+                "description": "As on a card in columns"
+              },
+              "opens": {
+                "type": "object",
+                "description": "As on a card. An empty file removes it."
               },
               "question": {
                 "type": "object",

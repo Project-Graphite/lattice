@@ -1288,6 +1288,10 @@ impl Codex {
                 .iter()
                 .map(|(key, label, _)| (key.clone(), label.clone()))
                 .collect(),
+            helper: params["threadId"]
+                .as_str()
+                .filter(|thread| *thread != self.id)
+                .map(str::to_owned),
             ..Asked::new(&id.to_string(), kind, &tool, input)
         }));
         self.open.insert(id.to_string(), (id.clone(), reply));

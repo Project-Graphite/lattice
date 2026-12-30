@@ -217,6 +217,7 @@ pub struct Asked {
     pub lasting: Vec<(String, String)>,
     pub offers: Value,
     pub kept: Option<&'static str>,
+    pub helper: Option<String>,
 }
 
 impl Asked {
@@ -232,6 +233,7 @@ impl Asked {
             lasting: Vec::new(),
             offers: Value::Null,
             kept: None,
+            helper: None,
         }
     }
 }

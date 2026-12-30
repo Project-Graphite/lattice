@@ -1573,6 +1573,7 @@ mod tests {
                 lasting: Vec::new(),
                 offers: Value::Null,
                 kept: None,
+                helper: None,
             }
         );
         assert_eq!(talk.obey(answer("\"1\"", Answer::Allow)), []);

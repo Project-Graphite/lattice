@@ -33,6 +33,7 @@ pub struct Helper {
     pub id: String,
     pub name: String,
     pub task: String,
+    pub place: String,
     pub ended: Option<Ending>,
     pub doing: Option<Step>,
     pub transcript: PathBuf,
@@ -47,6 +48,15 @@ pub struct Parent {
     pub transcript: PathBuf,
     pub runs_since: Option<u64>,
     pub tells_steps: bool,
+}
+
+impl Helper {
+    pub fn is_called(&self, name: &str) -> bool {
+        let last = |place: &str| place.rsplit('/').next().unwrap_or_default().to_owned();
+        self.id == name
+            || self.task == name
+            || !self.place.is_empty() && last(&self.place) == last(name)
+    }
 }
 
 fn written(path: &Path) -> Option<(u64, u64)> {
@@ -117,6 +127,7 @@ impl Parent {
                 let helper = Helper {
                     name: text::of(&about["agentType"]).to_owned(),
                     task: text::of(&about["description"]).to_owned(),
+                    place: String::new(),
                     ended: (about["finished"] == true).then_some(Ending::Done),
                     doing: None,
                     transcript: folder.join(format!("agent-{id}.jsonl")),
@@ -156,6 +167,7 @@ impl Parent {
                     .collect::<Vec<_>>()
                     .join(", "),
                 task: text::title(&task).unwrap_or_else(|| steps::codex_task(&place)),
+                place,
                 ended: None,
                 doing: None,
                 transcript: match &distro {
@@ -182,6 +194,7 @@ impl Parent {
             Ok(Helper {
                 name: row.get(1)?,
                 task: text::titled(Agent::Antigravity, [&title, &preview]),
+                place: String::new(),
                 ended: match (is_running, is_killed) {
                     (true, _) => None,
                     (_, true) => Some(Ending::Stopped),

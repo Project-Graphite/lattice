@@ -7,6 +7,7 @@ use crate::agents::helpers::{Helper, Parent};
 use crate::agents::steps::{Ending, Step};
 use crate::agents::transcript::{self, Entry};
 use crate::agents::work::{Settled, Todo};
+use crate::board::Standing;
 use crate::direct::Command;
 use crate::log_text::plain;
 use crate::theme::{Ink, corner, ink, mono};
@@ -156,6 +157,66 @@ impl SessionTab {
     pub(super) fn end_task(&mut self, id: &str, cx: &mut Context<Self>) {
         self.tell_agent(Command::StopTask(id.to_owned()));
         cx.notify();
+    }
+
+    pub(super) fn look_behind(&mut self, cx: &mut Context<Self>) {
+        let is_read = self._keeping_up.is_some() && self.is_watched(cx);
+        let is_known = self.read_to.is_some() && !self.is_alive(cx);
+        let transcript = self.transcript(cx);
+        if is_read || is_known || transcript.is_some_and(|(_, path, _)| wsl::asleep(&path)) {
+            return;
+        }
+        self.look_at_helpers(cx);
+        if self._reading.is_none() {
+            self.read_again(cx);
+        }
+    }
+
+    pub(super) fn stands_of(&self, task: &str, cx: &App) -> Option<Standing> {
+        let mut helpers = self.work.helpers.iter().rev();
+        let helper = helpers.find(|helper| helper.is_called(task));
+        let is_it = |step: &&Step| {
+            let id = step.background().map(|known| known.id.as_str());
+            let is_the_helper = |helper: &Helper| match id {
+                Some(id) => id == helper.id,
+                None => step.detail == helper.task,
+            };
+            id == Some(task)
+                || step.is_helper() && (step.detail == task || helper.is_some_and(is_the_helper))
+        };
+        let step = self.conversation.steps().filter(is_it).last();
+        let step = step.filter(|step| self.agent == Some(Agent::Claude) || !step.is_helper());
+        let is_alive = self.is_alive(cx);
+        let ended = match (step, helper) {
+            (Some(step), _) => match &step.outcome {
+                Some(outcome) if !step.is_in_background() => {
+                    let is_told =
+                        outcome.background.is_none() || outcome.at_ms.is_some() || outcome.is_final;
+                    Some((outcome.ending, is_told))
+                }
+                _ => step
+                    .at_ms
+                    .filter(|at| *at < self.work.since_ms)
+                    .map(|_| (Ending::Stopped, is_alive)),
+            },
+            (None, helper) => helper?.ended.map(|ending| (ending, is_alive)),
+        };
+        let asks = |id: &String| self.asks_for(id);
+        match ended {
+            Some((Ending::Done, _)) => Some(Standing::Done),
+            Some((Ending::Stopped, false)) => None,
+            Some(_) => Some(Standing::Stuck),
+            None if !is_alive => None,
+            None => {
+                let started = step.and_then(Step::background).map(|known| &known.id);
+                let is_asking =
+                    started.is_some_and(asks) || helper.is_some_and(|one| asks(&one.id));
+                Some(match is_asking {
+                    true => Standing::Waiting,
+                    false => Standing::Doing,
+                })
+            }
+        }
     }
 
     pub(super) fn has_ended(&mut self, id: &str) {
@@ -703,11 +764,14 @@ impl SessionTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::steps::Outcome;
+    use crate::agents::work::Background;
     use crate::direct::Event;
     use crate::live::Activity;
     use crate::mailbox::locked;
     use crate::terminal::Terminal;
     use crate::ui::saying::tests::{echoing, live};
+    use crate::ui::session::board::tests::{asks, board_of};
     use crate::ui::session::link::tests::Wire;
     use crate::ui::session::tests::Told;
     use gpui_kit::TestAppContext;
@@ -882,6 +946,161 @@ mod tests {
         });
         terminal.update(told.cx, |terminal, cx| terminal.stop(cx));
         drop((wire, tab, terminal));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_card_that_follows_a_task_tells_only_what_is_known(cx: &mut TestAppContext) {
+        let mut told = Told::new("task-standing", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        let step = |id: &str, name: &str, detail: &str, outcome: Option<Outcome>| {
+            Event::Step(Step {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                detail: detail.to_owned(),
+                at_ms: Some(50),
+                outcome,
+                ..Step::default()
+            })
+        };
+        let behind = |id: &str| Outcome {
+            background: Some(Background::new(id, None)),
+            ..Outcome::default()
+        };
+        let over = |ending: Ending| Outcome {
+            ending,
+            ..Outcome::default()
+        };
+        let stands = |tab: &Entity<SessionTab>, task: &str, told: &mut Told| {
+            tab.read_with(told.cx, |tab, cx| tab.stands_of(task, cx))
+        };
+        wire.tab.update(told.cx, |tab, _| {
+            tab.agent = Some(Agent::Claude);
+            tab.work.since_ms = 10;
+        });
+        wire.say(
+            &mut told,
+            [
+                Event::Began,
+                step("t1", "Bash", "npm test", Some(behind("b1"))),
+                step("t2", "Agent", "Find the hinges", Some(behind("h1"))),
+                step("t3", "Agent", "Plan the gate", None),
+                step("t4", "Agent", "Oil it", Some(over(Ending::Done))),
+                step("t5", "Agent", "Paint it", Some(over(Ending::Failed))),
+            ],
+        );
+        for (task, standing) in [
+            ("b1", Some(Standing::Doing)),
+            ("npm test", None),
+            ("h1", Some(Standing::Doing)),
+            ("Find the hinges", Some(Standing::Doing)),
+            ("Plan the gate", Some(Standing::Doing)),
+            ("Oil it", Some(Standing::Done)),
+            ("Paint it", Some(Standing::Stuck)),
+            ("b2", None),
+        ] {
+            assert_eq!(stands(&wire.tab, task, &mut told), standing, "{task}");
+        }
+        let mut asked = crate::direct::claude::asked(&json!({"tool": "Bash", "helper": "h1"}));
+        asked.key = "7".to_owned();
+        wire.say(&mut told, [Event::Asks(asked)]);
+        for (task, standing) in [
+            ("Find the hinges", Standing::Waiting),
+            ("b1", Standing::Doing),
+        ] {
+            assert_eq!(stands(&wire.tab, task, &mut told), Some(standing));
+        }
+        wire.say(&mut told, [Event::Settled("7".to_owned())]);
+        assert_eq!(stands(&wire.tab, "h1", &mut told), Some(Standing::Doing));
+        let mut settle = |id: &str, ending: Ending, at_ms: Option<u64>| {
+            let id = Some(id.to_owned());
+            wire.tab.update(told.cx, |tab, _| {
+                let settled = Settled { id, ending, at_ms };
+                tab.conversation.settled(&settled, NOT_SAVED);
+            });
+        };
+        settle("b1", Ending::Done, Some(60));
+        settle("h1", Ending::Stopped, None);
+        assert_eq!(stands(&wire.tab, "b1", &mut told), Some(Standing::Done));
+        assert_eq!(stands(&wire.tab, "h1", &mut told), None);
+        wire.tab.update(told.cx, |tab, _| tab.work.since_ms = 55);
+        let cut_off = stands(&wire.tab, "Plan the gate", &mut told);
+        assert_eq!(cut_off, Some(Standing::Stuck));
+
+        wire.tab.update(told.cx, |tab, _| {
+            tab.agent = Some(Agent::Codex);
+            tab.work.helpers = vec![Helper {
+                id: "0199".to_owned(),
+                name: "Ada".to_owned(),
+                task: "Look for hinges".to_owned(),
+                place: "/root/find_hinges".to_owned(),
+                ended: None,
+                doing: None,
+                transcript: PathBuf::new(),
+                size: 0,
+                written_ms: 0,
+            }];
+        });
+        for name in ["0199", "find_hinges", "/root/find_hinges"] {
+            assert_eq!(stands(&wire.tab, name, &mut told), Some(Standing::Doing));
+        }
+        assert_eq!(stands(&wire.tab, "find_posts", &mut told), None);
+        wire.tab.update(told.cx, |tab, _| {
+            tab.work.helpers[0].ended = Some(Ending::Done);
+        });
+        let ended = stands(&wire.tab, "find_hinges", &mut told);
+        assert_eq!(ended, Some(Standing::Done));
+        drop(wire);
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn a_card_follows_a_command_to_its_end_and_through_a_restart(cx: &mut TestAppContext) {
+        let mut told = Told::new("task-followed", cx);
+        let wire = Wire::new(&mut told, None);
+        wire.say(&mut told, [Event::Ready]);
+        let board = json!({"action": "show", "title": "Gate", "parts": [
+            {"timeline": [{"text": "Test", "state": "waiting", "follows": {"task": "7"}}]},
+        ]});
+        asks(&wire, &mut told, board);
+        let state = |tab: &Entity<SessionTab>, told: &mut Told| {
+            told.cx
+                .executor()
+                .advance_clock(std::time::Duration::from_secs(3));
+            told.cx.run_until_parked();
+            let board = board_of(tab, told);
+            let kept = board.read_with(told.cx, |board, _| board.kept.board.clone());
+            kept.parts[0].timeline[0].state
+        };
+        assert_eq!(state(&wire.tab, &mut told), Some(Standing::Waiting));
+        let runs = |outcome: Option<Outcome>| {
+            Event::Step(Step {
+                id: "c1".to_owned(),
+                name: "Shell".to_owned(),
+                detail: "npm test".to_owned(),
+                outcome,
+                ..Step::default()
+            })
+        };
+        let running = vec![("c1".to_owned(), "7".to_owned())];
+        wire.say(
+            &mut told,
+            [Event::Began, runs(None), Event::Background(running)],
+        );
+        assert_eq!(state(&wire.tab, &mut told), Some(Standing::Doing));
+        let ended = Outcome {
+            output: "All passed".to_owned(),
+            ..Outcome::default()
+        };
+        wire.say(&mut told, [runs(Some(ended))]);
+        assert_eq!(state(&wire.tab, &mut told), Some(Standing::Done));
+        let hub = told.hub.clone();
+        let again = told
+            .cx
+            .update(|window, cx| cx.new(|cx| SessionTab::past(hub, "gate".to_owned(), window, cx)));
+        assert_eq!(state(&again, &mut told), Some(Standing::Done));
+        drop((again, wire));
         told.end();
     }
 }

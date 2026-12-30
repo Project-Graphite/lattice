@@ -9,13 +9,14 @@ use std::{fs, io};
 pub mod pictures;
 mod spots;
 
-pub use spots::{Comment, Fold, Holds, Moves, OnBoard, Section, Spot, Went, mark};
+pub use spots::{Comment, Fold, Holds, Kind, Moves, OnBoard, Section, Spot, Went, mark};
 
 const LONGEST: usize = 64 << 10;
 const POINTS: RangeInclusive<usize> = 2..=12;
 const CHOICES: RangeInclusive<usize> = 2..=4;
 const LINE: usize = 200;
 const PICTURES: usize = 6;
+const PATH: usize = 1024;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -37,14 +38,51 @@ pub struct Card {
     pub state: Option<Standing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follows: Option<Follows>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens: Option<Opens>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Opens {
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changes: bool,
+}
+
+impl Opens {
+    fn check(&self) -> Result<(), &'static str> {
+        let is_a_path = !self.file.trim().is_empty()
+            && self.file.chars().count() <= PATH
+            && !self.file.contains(char::is_control);
+        let problem = "What a card opens is the path of a file";
+        is_a_path.then_some(()).ok_or(problem)
+    }
+
+    fn write(new: Option<Self>, old: &mut Option<Self>) {
+        if new.is_some() {
+            *old = new.filter(|new| !new.file.is_empty());
+        }
+    }
+
+    pub fn place(&self) -> String {
+        match self.line.filter(|_| !self.changes) {
+            Some(line) => format!("{}:{line}", self.file),
+            None if self.changes => format!("changes in {}", self.file),
+            None => self.file.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct Follows {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -53,6 +91,8 @@ pub struct Bar {
     pub done: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub of: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens: Option<Opens>,
 }
 
 impl Bar {
@@ -146,6 +186,7 @@ struct Alteration {
     state: Option<Standing>,
     done: Option<f64>,
     follows: Option<Follows>,
+    opens: Option<Opens>,
     question: Option<Question>,
     picture: Option<Picture>,
     remove: bool,
@@ -208,6 +249,11 @@ impl Board {
     }
 
     fn fits(self) -> Result<Self, String> {
+        let bars = self.parts.iter().flat_map(|part| &part.progress);
+        let opens = self.cards().filter_map(|card| card.opens.as_ref());
+        for opens in opens.chain(bars.filter_map(|bar| bar.opens.as_ref())) {
+            opens.check()?;
+        }
         for question in self.questions() {
             question.check()?;
         }
@@ -286,6 +332,7 @@ impl Board {
                 note: None,
                 state: None,
                 follows: None,
+                opens: None,
             };
             let to = change.to.clone();
             change.write(&mut card);
@@ -319,6 +366,7 @@ impl Board {
                     let bar = &mut part.progress[at];
                     bar.done = change.done.unwrap_or(bar.done);
                     bar.text = change.text.unwrap_or_else(|| bar.text.clone());
+                    Opens::write(change.opens, &mut bar.opens);
                 }
                 self.parts.retain(|part| *part != Part::default());
                 return Ok(());
@@ -375,18 +423,41 @@ impl Board {
         })
     }
 
-    pub fn followed(&self) -> HashSet<Follows> {
-        let cards = self.parts.iter().flat_map(|part| {
+    fn cards(&self) -> impl Iterator<Item = &Card> {
+        self.parts.iter().flat_map(|part| {
             let columns = part.columns.iter().flat_map(|column| &column.cards);
             columns.chain(&part.timeline)
-        });
-        cards.filter_map(|card| card.follows).collect()
+        })
+    }
+
+    pub fn followed(&self) -> HashSet<Follows> {
+        self.cards()
+            .filter_map(|card| card.follows.clone())
+            .collect()
+    }
+
+    pub fn open_tasks(&self) -> HashSet<String> {
+        let open = self.cards().filter(|card| !card.is_over());
+        open.filter_map(|card| card.follows.as_ref()?.task.clone())
+            .collect()
+    }
+
+    fn keep_tasks_of(&mut self, old: &Self) {
+        for card in self.cards_mut().filter(|card| card.state.is_none()) {
+            let task = card
+                .follows
+                .as_ref()
+                .filter(|follows| follows.task.is_some());
+            let mut known = old.cards().filter(|_| task.is_some());
+            let same = known.find(|known| known.follows.as_ref() == task);
+            card.state = same.and_then(|same| same.state);
+        }
     }
 
     pub fn follow(&mut self, stands: impl Fn(Follows) -> Option<Standing>) -> bool {
         let mut has_changed = false;
-        for card in self.cards_mut() {
-            let state = card.follows.and_then(&stands);
+        for card in self.cards_mut().filter(|card| !card.is_over()) {
+            let state = card.follows.clone().and_then(&stands);
             if state.is_some() && state != card.state {
                 card.state = state;
                 has_changed = true;
@@ -430,6 +501,13 @@ impl Board {
     }
 }
 
+impl Card {
+    fn is_over(&self) -> bool {
+        let follows = self.follows.as_ref();
+        self.state == Some(Standing::Done) && follows.is_some_and(|follows| follows.task.is_some())
+    }
+}
+
 impl Alteration {
     fn write(self, card: &mut Card) {
         let kept = |new: Option<String>, old: &mut Option<String>| {
@@ -445,8 +523,12 @@ impl Alteration {
         if self.state.is_some() {
             card.follows = None;
         }
+        if self.follows.is_some() && self.follows != card.follows {
+            card.state = card.state.filter(|state| *state != Standing::Done);
+        }
         card.state = self.state.or(card.state);
-        card.follows = self.follows.or(card.follows);
+        card.follows = self.follows.or(card.follows.take());
+        Opens::write(self.opens, &mut card.opens);
     }
 }
 
@@ -495,11 +577,21 @@ impl Kept {
 
     fn read(&self) -> String {
         let mut told = json!(self.board);
+        let mut waiting = Vec::new();
         for section in self.board.sections() {
-            if let Some(given) = self.answer_to(&section.spot) {
+            let given = self.answer_to(&section.spot);
+            if let Some(given) = given {
                 told["parts"][section.part]["question"]["answer"] =
                     json!({"choice": given.on.answer, "sent": given.went != Went::Unsent});
             }
+            if let Holds::Question(question) = section.holds
+                && given.is_none_or(|given| given.went == Went::Unsent)
+            {
+                waiting.push(&question.text);
+            }
+        }
+        if !waiting.is_empty() {
+            told["waiting"] = json!(waiting);
         }
         told.to_string()
     }
@@ -530,8 +622,13 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
     Ok(match said["action"].as_str() {
         Some("change") if kept.is_none() => none(),
         Some(what @ ("show" | "change")) => {
-            let board = match kept.as_ref().filter(|_| what == "change") {
-                Some(kept) => kept.board.clone().altered(said)?,
+            let board = match &kept {
+                Some(kept) if what == "change" => kept.board.clone().altered(said)?,
+                Some(kept) => {
+                    let mut board = Board::of(said)?;
+                    board.keep_tasks_of(&kept.board);
+                    board
+                }
                 None => Board::of(said)?,
             };
             let is_closed = kept.as_ref().is_some_and(|kept| kept.is_closed);
@@ -881,7 +978,7 @@ mod tests {
         let mut board = Board::of(&said).unwrap();
         let four = Follows {
             terminal: Some(4),
-            pull: None,
+            ..Follows::default()
         };
         assert!(board.followed().contains(&four) && board.followed().len() == 2);
         let runs = |follows: Follows| (follows == four).then_some(Standing::Doing);
@@ -940,6 +1037,123 @@ mod tests {
         let spelled = shown("Spelled")["parts"].to_string();
         says(&with(json!(spelled))).unwrap();
         assert_eq!(Kept::of(&data, "gate").unwrap().board.parts.len(), 4);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn what_a_card_opens_is_kept_changed_and_taken_away() {
+        let gate = json!({"file": "src/gate.rs", "line": 12});
+        let hinge = json!({"file": "src/hinge.rs", "changes": true});
+        let parts = json!([
+            {"columns": [{"name": "Now", "cards": [{"text": "Hang", "opens": gate}]}]},
+            {"timeline": [{"text": "Oil", "opens": hinge}, {"text": "Paint"}]},
+            {"progress": [{"text": "Doors", "done": 40.0, "opens": gate}]},
+        ]);
+        let board = Board::of(&json!({"title": "Gate", "parts": parts})).unwrap();
+        assert_eq!(json!(board)["parts"], parts);
+        let opens = |board: &Board, name: &str| {
+            let sections = board.sections();
+            let mut spots = sections.iter().flat_map(Section::spots);
+            let spot = spots.find(|spot| spot.label() == name).unwrap();
+            board.opens(&spot).map(Opens::place)
+        };
+        for (name, place) in [
+            ("Hang", Some("src/gate.rs:12")),
+            ("Oil", Some("changes in src/hinge.rs")),
+            ("Paint", None),
+            ("Doors", Some("src/gate.rs:12")),
+        ] {
+            assert_eq!(opens(&board, name).as_deref(), place, "{name}");
+        }
+        let none = json!({"file": ""});
+        let changes = json!({"changes": [
+            {"card": "Hang", "state": "done"},
+            {"card": "Oil", "opens": none},
+            {"card": "Paint", "opens": {"file": "paint.md"}},
+            {"card": "Doors", "done": 60, "opens": none},
+        ]});
+        let board = board.altered(&changes).unwrap();
+        for (name, place) in [
+            ("Hang", Some("src/gate.rs:12")),
+            ("Oil", None),
+            ("Paint", Some("paint.md")),
+            ("Doors", None),
+        ] {
+            assert_eq!(opens(&board, name).as_deref(), place, "{name}");
+        }
+        for file in ["", " ", "a\nb", &"x".repeat(PATH + 1)] {
+            let cards = json!([{"timeline": [{"text": "Hang", "opens": {"file": file}}]}]);
+            let problem = Board::of(&json!({"title": "Gate", "parts": cards})).unwrap_err();
+            assert!(problem.contains("path of a file"), "{problem}");
+        }
+    }
+
+    #[test]
+    fn a_task_that_has_ended_stays_ended_also_when_the_board_is_drawn_again() {
+        let data = folder("board-tasks");
+        let says = |said: Value| answer(&said, &data, "gate", 9).unwrap();
+        let drawn = |task: &str| {
+            json!({"action": "show", "title": "Gate", "parts": [
+                {"timeline": [{"text": "Test", "follows": {"task": task}}]},
+            ]})
+        };
+        let state = |board: &Board| board.parts[0].timeline[0].state;
+        let follow = |standing: Option<Standing>| {
+            let mut kept = Kept::of(&data, "gate").unwrap();
+            let has_changed = kept.board.follow(|follows| {
+                assert_eq!(follows.task.as_deref(), Some("b1"));
+                standing
+            });
+            kept.keep(&data, "gate").unwrap();
+            (has_changed, state(&Kept::of(&data, "gate").unwrap().board))
+        };
+        says(drawn("b1"));
+        assert_eq!(follow(None), (false, None));
+        for standing in [
+            Standing::Doing,
+            Standing::Waiting,
+            Standing::Stuck,
+            Standing::Done,
+        ] {
+            assert_eq!(follow(Some(standing)), (true, Some(standing)));
+        }
+        for standing in [Some(Standing::Doing), Some(Standing::Stuck), None] {
+            assert_eq!(follow(standing), (false, Some(Standing::Done)));
+        }
+        says(drawn("b1"));
+        let kept = Kept::of(&data, "gate").unwrap();
+        assert_eq!(state(&kept.board), Some(Standing::Done));
+        assert!(kept.board.open_tasks().is_empty() && kept.board.followed().len() == 1);
+        let next = json!({"card": "Test", "follows": {"task": "b2"}});
+        says(json!({"action": "change", "changes": [next]}));
+        let kept = Kept::of(&data, "gate").unwrap();
+        assert_eq!(state(&kept.board), None);
+        assert!(kept.board.open_tasks().contains("b2"));
+        says(drawn("b3"));
+        assert_eq!(state(&Kept::of(&data, "gate").unwrap().board), None);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_reader_learns_which_questions_still_wait() {
+        let data = folder("board-waits");
+        let says = |said: Value| answer(&said, &data, "gate", 9).unwrap();
+        let waiting = || {
+            let read = serde_json::from_str::<Value>(&says(json!({"action": "read"}))).unwrap();
+            read.get("waiting").cloned()
+        };
+        let last = json!({"text": "Which last?", "choices": [{"text": "Pears"}, {"text": "Figs"}]});
+        says(json!({"action": "show", "title": "Harvest", "parts": [
+            {"question": asked(&["Plums", "Figs"])}, {"question": last},
+        ]}));
+        let first = asked(&["Plums", "Figs"])["text"].clone();
+        assert_eq!(waiting(), Some(json!([first, "Which last?"])));
+        pressed(&data, "Figs", Went::Unsent);
+        assert_eq!(waiting(), Some(json!([first, "Which last?"])));
+        pressed(&data, "Figs", Went::Sent);
+        assert_eq!(waiting(), Some(json!(["Which last?"])));
+        says(json!({"action": "change", "changes": [{"card": "Which last?", "remove": true}]}));
+        assert_eq!(waiting(), None);
         fs::remove_dir_all(data).unwrap();
     }
 }

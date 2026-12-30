@@ -569,7 +569,7 @@ export function register(on) {
     check.stop = stop
     next.signal.addEventListener('abort', () => stop.abort())
     const asked = { tool, input, offers: e.permission_suggestions, why: TOOLS.find(({ name }) => tool === `mcp__lattice__${name}`)?.why ?? check.why }
-    shown.set(at, { k: 'asks', at, ...asked })
+    shown.set(at, { k: 'asks', at, ...asked, helper: e.agent_id })
     tell(shown.get(at))
     try {
       const beneath = await next(e)

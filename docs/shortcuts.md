@@ -94,7 +94,8 @@ On a session's board, after `Ctrl+Shift+D`:
 |---|---|
 | `Up`, `Down`, `Home`, `End` | Move through the parts and cards |
 | `Left`, `Right` | Fold or open a part. On a card, `Left` goes to its heading |
-| `Enter`, `Space` | Fold or open a part or a long note, or answer with the selected choice |
+| `Enter`, `Space` | Fold or open a part or a long note, or answer with the selected choice. `Enter` on a card that names a file opens the file |
+| `Ctrl+Enter` | Send the answers you chose |
 | `Shift+Alt+K` | Comment on it (`Enter` sends, `Shift+Enter` starts a new line, `Esc` leaves) |
 | `Shift+F10` or the menu key | Open the menu |
 | `Esc` | Go back to the session |

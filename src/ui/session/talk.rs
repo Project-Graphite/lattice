@@ -4,6 +4,7 @@ use super::link::Notice;
 use super::{SessionEvent, SessionTab};
 use crate::agents::steps::Ending;
 use crate::agents::{Agent, launch};
+use crate::board::Comment;
 use crate::direct::claude::SAY_ONE_LINE;
 use crate::direct::{Offer, aside};
 use crate::files;
@@ -382,13 +383,19 @@ impl SessionTab {
 
     fn say_again(&mut self, at_once: bool, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.direct.failed_with.clone();
-        let about = message.as_ref().and_then(|message| message.about.clone());
-        if let Some(about) = about {
+        if let Some(message) = &message
+            && let Some(about) = &message.about
+        {
             self.direct.failed_with = None;
-            return match at_once {
-                true => self.say_comment(about, window, cx),
-                false => self.change_comment(about, window, cx),
-            };
+            let comments = message.comments().into_iter().cloned();
+            if at_once {
+                return self.say_comments(comments.collect(), window, cx);
+            }
+            let is_changed = |one: &Comment| one.on.answer.is_some() || one.at_ms == about.at_ms;
+            for comment in comments.filter(is_changed) {
+                self.change_comment(comment, window, cx);
+            }
+            return;
         }
         self.put_in_box(message.into_iter().collect(), window, cx);
         self.composer

@@ -22,6 +22,7 @@ use crate::agents::conversation::Conversation;
 use crate::agents::options::Picks;
 use crate::agents::transcript::{self, Transcript};
 use crate::agents::{Agent, Origin, SessionRecord, antigravity, launch};
+use crate::board::Opens;
 use crate::files;
 use crate::live::{self, Activity, InBeacon, LiveSession};
 use crate::scripts::Script;
@@ -837,6 +838,13 @@ impl SessionTab {
         let folder = self.cwd.as_deref();
         self.hub
             .update(cx, |hub, cx| hub.follow_link(link, folder, cx));
+    }
+
+    fn open_place(&self, opens: Opens, cx: &mut Context<Self>) {
+        let (folder, id) = (self.cwd.as_deref(), self.id.as_deref());
+        self.hub.update(cx, |hub, cx| {
+            hub.open_place(opens, folder, id.unwrap_or_default(), cx);
+        });
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {

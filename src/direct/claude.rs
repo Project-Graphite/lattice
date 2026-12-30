@@ -437,6 +437,10 @@ pub fn asked(said: &Value) -> Asked {
             _ => lasting("same", "Always allow exactly this"),
         },
         offers: said["offers"].clone(),
+        helper: said["agent"]
+            .as_str()
+            .or(said["helper"].as_str())
+            .map(str::to_owned),
         ..Asked::new(&key, kind, tool, said["input"].clone())
     }
 }
@@ -856,5 +860,15 @@ mod tests {
         assert_eq!(fs::read_to_string(&module).unwrap(), FILES[2].1);
         assert!(launch.env["WSLENV"].ends_with("CLAUDE_CODE_PLUGIN_DIRS"));
         fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_request_names_the_helper_that_asks() {
+        let helper = |said: Value| asked(&said).helper;
+        assert_eq!(helper(json!({"tool": "Bash", "input": {}})), None);
+        for name in ["agent", "helper"] {
+            let said = json!({"tool": "Bash", "input": {}, name: "h1"});
+            assert_eq!(helper(said).as_deref(), Some("h1"));
+        }
     }
 }

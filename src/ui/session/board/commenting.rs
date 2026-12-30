@@ -33,7 +33,7 @@ pub(super) struct Shown {
 }
 
 impl Shown {
-    fn fails(&self) -> bool {
+    pub(super) fn fails(&self) -> bool {
         self.comment.went == Went::Unsent && self.waits.is_none() && !self.is_going
     }
 
@@ -46,7 +46,7 @@ impl Shown {
 pub(super) struct Commented {
     shown: Vec<Shown>,
     writing: Option<(OnBoard, WeakEntity<RemarkBox>)>,
-    no_agent: Option<&'static str>,
+    pub(super) no_agent: Option<&'static str>,
 }
 
 impl Commented {
@@ -141,7 +141,10 @@ impl SessionTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let written = comment.clone();
+        self.say_comments(vec![comment], window, cx);
+    }
+
+    pub(super) fn keep_comment(&self, written: Comment, cx: &mut Context<Self>) {
         self.change_board(
             |kept| {
                 kept.comments.retain(|known| known.at_ms != written.at_ms);
@@ -149,21 +152,34 @@ impl SessionTab {
             },
             cx,
         );
+    }
+
+    pub(in crate::ui::session) fn say_comments(
+        &mut self,
+        comments: Vec<Comment>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for comment in &comments {
+            self.keep_comment(comment.clone(), cx);
+        }
         if !self.can_comment(cx) {
             return;
         }
         let is_closed = !self.is_running(cx) && !self.is_asleep(cx);
         if is_closed && self.needs_proof(cx) {
-            let at_ms = comment.at_ms;
             return self.once_proven(window, cx, move |this, window, cx| {
-                let mut known = this.comments(cx).iter();
-                let is_it = |known: &&Comment| known.at_ms == at_ms && known.went == Went::Unsent;
-                if let Some(comment) = known.find(is_it).cloned() {
-                    this.say_comment(comment, window, cx);
-                }
+                let left = this.comments(cx).iter().filter(|known| {
+                    let mut said = comments.iter();
+                    known.went == Went::Unsent && said.any(|said| said.at_ms == known.at_ms)
+                });
+                let left = left.cloned().collect::<Vec<_>>();
+                this.say_comments(left, window, cx);
             });
         }
-        let message = Message::comment(comment);
+        let Some(message) = Message::comments_on(comments) else {
+            return;
+        };
         if is_closed && self.can_take_over(cx) {
             return self.take_over(message, window, cx);
         }
@@ -289,13 +305,8 @@ impl SessionTab {
 
     pub(super) fn remove_comment(&self, at_ms: u64, cx: &mut Context<Self>) {
         if let Some(id) = &self.id {
-            self.hub.update(cx, |hub, cx| {
-                let held = hub.held_for(id).find(|message| message.is_about(at_ms));
-                let number = held.map(|message| message.number);
-                if let Some(number) = number {
-                    hub.unsay(id, number, cx);
-                }
-            });
+            self.hub
+                .update(cx, |hub, cx| hub.unsay_comment(id, at_ms, cx));
         }
         self.change_board(
             |kept| kept.comments.retain(|known| known.at_ms != at_ms),

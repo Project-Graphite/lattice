@@ -1,4 +1,4 @@
-use super::{Bar, Board, Card, Chart, Column, Kept, Picture, Question};
+use super::{Bar, Board, Card, Chart, Column, Kept, Opens, Picture, Question};
 use crate::files;
 use crate::live::first_line;
 use serde::{Deserialize, Serialize};
@@ -122,7 +122,7 @@ impl Spot {
 
     pub fn takes_comments(&self) -> Self {
         match self.kind {
-            Kind::Question => self.section(),
+            Kind::Question | Kind::Progress => self.section(),
             _ => self.clone(),
         }
     }
@@ -228,32 +228,42 @@ impl<'a> Section<'a> {
     }
 
     pub fn spots(&self) -> Vec<Spot> {
-        let cards = self.cards();
-        let spot = |(at, card): (usize, &Card)| Spot {
+        let names = self.names();
+        let spot = |(at, name): (usize, &&str)| Spot {
             card: Some(Named {
-                text: card.text.clone(),
-                nth: cards[..at]
-                    .iter()
-                    .filter(|before| before.text == card.text)
-                    .count(),
+                text: (*name).to_owned(),
+                nth: names[..at].iter().filter(|before| *before == name).count(),
             }),
             ..self.spot.clone()
         };
-        cards.iter().enumerate().map(spot).collect()
+        names.iter().enumerate().map(spot).collect()
     }
 
     pub fn choices(&self) -> Vec<Spot> {
-        let Holds::Question(question) = self.holds else {
-            return Vec::new();
-        };
-        let choices = question.choices.iter().map(|choice| Spot {
-            card: Some(Named {
-                text: choice.text.clone(),
-                nth: 0,
-            }),
-            ..self.spot.clone()
-        });
-        choices.collect()
+        match self.holds {
+            Holds::Question(_) => self.spots(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn stops(&self) -> Vec<Spot> {
+        let mut spots = self.spots();
+        if let Holds::Progress(bars) = self.holds {
+            let mut bars = bars.iter();
+            spots.retain(|_| bars.next().is_some_and(|bar| bar.opens.is_some()));
+        }
+        spots
+    }
+
+    fn names(&self) -> Vec<&'a str> {
+        match self.holds {
+            Holds::Question(question) => {
+                let choices = question.choices.iter();
+                choices.map(|choice| choice.text.as_str()).collect()
+            }
+            Holds::Progress(_) | Holds::Column(_) | Holds::Timeline(_) => self.lines(),
+            _ => Vec::new(),
+        }
     }
 
     pub fn marks(&self) -> Vec<u64> {
@@ -314,8 +324,8 @@ impl<'a> Section<'a> {
     }
 
     fn row(&self, card: &Named) -> Option<usize> {
-        let cards = self.cards().iter().enumerate();
-        let mut rows = cards.filter(|(_, known)| known.text == card.text);
+        let names = self.names().into_iter().enumerate();
+        let mut rows = names.filter(|(_, known)| *known == card.text);
         rows.nth(card.nth).map(|(row, _)| row)
     }
 }
@@ -388,6 +398,18 @@ impl Board {
             .iter()
             .find(|section| section.spot == spot.section())?;
         own.cards().get(own.row(spot.card.as_ref()?)?)
+    }
+
+    pub fn opens(&self, spot: &Spot) -> Option<&Opens> {
+        let sections = self.sections();
+        let own = sections
+            .iter()
+            .find(|section| section.spot == spot.section())?;
+        let row = own.row(spot.card.as_ref()?)?;
+        match own.holds {
+            Holds::Progress(bars) => bars[row].opens.as_ref(),
+            _ => own.cards().get(row)?.opens.as_ref(),
+        }
     }
 }
 
@@ -467,6 +489,9 @@ impl<'a> Moves<'a> {
         let stayed = self.to[from].and_then(within);
         let went = || {
             (0..self.new.len())
+                .filter(|&at| {
+                    !self.old[from].cards().is_empty() && !self.new[at].cards().is_empty()
+                })
                 .filter(|&at| came_in(at))
                 .find_map(within)
         };
@@ -775,5 +800,31 @@ mod tests {
         assert_eq!(kept.unfold_all().len(), 2);
         assert_eq!(kept.opened, [spot(Kind::Column, "To pick", Some("Plums"))]);
         assert!(!kept.is_folded());
+    }
+
+    #[test]
+    fn a_choice_and_a_bar_are_found_again_and_no_card_is_mistaken_for_one() {
+        let bars = |done: u64| json!([{"text": "Doors", "done": done, "opens": {"file": "a"}}, {"text": "Plums", "done": 1}]);
+        let asked =
+            json!({"text": "Which first?", "choices": [{"text": "Plums"}, {"text": "Figs"}]});
+        let old = kept(json!([
+            {"question": asked}, {"progress": bars(1)}, {"columns": [column("To pick", &["Plums", "Pears"])]},
+        ]))
+        .board;
+        let new = kept(json!([
+            {"columns": [column("To pick", &["Pears"])]}, {"progress": bars(2)}, {"question": asked},
+        ]))
+        .board;
+        let moves = Moves::between(&old, &new);
+        let figs = spot(Kind::Question, "Which first?", Some("Figs"));
+        let doors = spot(Kind::Progress, "", Some("Doors"));
+        for same in [figs, doors] {
+            assert_eq!(moves.moved(&same).as_ref(), Some(&same));
+        }
+        let plums = spot(Kind::Column, "To pick", Some("Plums"));
+        assert_eq!(moves.moved(&plums), None);
+        let sections = new.sections();
+        let stops = sections.iter().map(|section| section.stops().len());
+        assert_eq!(stops.collect::<Vec<_>>(), [1, 1, 2]);
     }
 }
