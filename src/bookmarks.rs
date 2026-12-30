@@ -155,7 +155,12 @@ impl Bookmarks {
         names.join(" / ")
     }
 
+    fn standing(&self, folder: Option<u64>) -> Option<u64> {
+        folder.filter(|id| self.get(*id).is_some_and(|entry| entry.url.is_none()))
+    }
+
     pub fn add(&mut self, parent: Option<u64>, name: &str, url: Option<String>) -> u64 {
+        let parent = self.standing(parent);
         let id = self.next;
         self.next += 1;
         self.entries.push(Entry {
@@ -186,6 +191,7 @@ impl Bookmarks {
     }
 
     pub fn place(&mut self, id: u64, parent: Option<u64>, before: Option<u64>) -> bool {
+        let parent = self.standing(parent);
         if before == Some(id) || parent.is_some_and(|parent| self.is_within(parent, id)) {
             return false;
         }

@@ -275,6 +275,29 @@ fn moves_lose_nothing_and_no_folder_lands_in_itself() {
 }
 
 #[test]
+fn nothing_is_lost_in_a_folder_that_is_gone() {
+    each(|random, nodes| {
+        let mut all = Bookmarks::default();
+        all.bring_in(PROFILE, &found(&nodes));
+        let known = all.entries.iter().map(|entry| entry.id);
+        let known = known.collect::<Vec<_>>();
+        for _ in 0..10 {
+            if known.is_empty() {
+                return;
+            }
+            let into = Some(known[random.below(known.len())]);
+            if random.below(3) == 0 {
+                all.remove(known[random.below(known.len())]);
+            }
+            all.place(known[random.below(known.len())], into, None);
+            all.add(into, "new", None);
+            assert_eq!(shape(&all, None, 0).len(), all.entries.len());
+            assert_eq!(all.clone().sound(), all);
+        }
+    });
+}
+
+#[test]
 fn a_bookmark_steps_past_its_neighbour_and_stops_at_the_ends() {
     let mut all = Bookmarks::default();
     let [a, folder, b] = [

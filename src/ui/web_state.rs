@@ -60,6 +60,7 @@ pub struct Browsing {
     icons: HashMap<String, Arc<Image>>,
     asked: BTreeSet<String>,
     _settings: Subscription,
+    _quit: Subscription,
 }
 
 pub struct Shared(Entity<Browsing>);
@@ -134,6 +135,10 @@ impl Browsing {
                     this.read_chosen(cx);
                     this.keep_extensions(cx);
                 }
+            }),
+            _quit: cx.on_app_quit(|this, cx| {
+                this.save_last_marks(cx);
+                async {}
             }),
             hub,
             found: Vec::new(),

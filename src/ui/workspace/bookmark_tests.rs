@@ -587,3 +587,65 @@ fn a_damaged_file_is_put_aside_and_what_is_saved_comes_back(cx: &mut TestAppCont
     assert!(!file.exists());
     bench.done();
 }
+
+#[gpui_kit::test]
+fn bookmarks_that_could_not_be_read_are_never_written_over(cx: &mut TestAppContext) {
+    let rig = Rig::new("marks-unread", cx);
+    let data = rig.paths.data.clone();
+    let file = data.join("bookmarks.json");
+    std::fs::create_dir_all(&file).unwrap();
+    std::fs::write(data.join("bookmark-icons.json"), r#"{"docs.test": "R0lG"}"#).unwrap();
+    let (workspace, mut window) = rig.open(State::default(), cx);
+    let browsing = workspace.update(&mut window, |this, cx| browsing(&this.hub, cx));
+    let known = browsing.clone();
+    wait(&mut window, |window| {
+        known.read_with(window, |browsing, _| {
+            browsing.icon("https://docs.test/").is_some()
+        })
+    });
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, "kept").unwrap();
+    drop((workspace, known));
+    shut(&mut window);
+    window.cx.update(|cx| {
+        browsing.update(cx, |browsing, cx| {
+            assert!(!browsing.marks.is_loaded);
+            browsing.change_marks(|_| (), cx);
+        });
+    });
+    window.run_until_parked();
+    window.quit();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "kept");
+    drop(browsing);
+    window.cx.update(|_| ());
+    rig.remove();
+}
+
+#[gpui_kit::test]
+fn closing_saves_what_is_still_on_its_way_or_failed_before(cx: &mut TestAppContext) {
+    let mut bench = Bench::new("marks-closing", false, cx);
+    let file = bench.rig.paths.data.join("bookmarks.json");
+    std::fs::create_dir_all(&file).unwrap();
+    bench.seed(seeded);
+    wait(&mut bench.window, |window| {
+        bench
+            .browsing
+            .read_with(window, |browsing, _| browsing.marks.is_unsaved())
+    });
+    drop(bench.workspace);
+    shut(&mut bench.window);
+    std::fs::remove_dir(&file).unwrap();
+    let wanted = bench.window.cx.update(|cx| {
+        bench.browsing.update(cx, |browsing, cx| {
+            for at in 0..3 {
+                browsing.change_marks(|all| all.add(None, &format!("Late {at}"), None), cx);
+            }
+            browsing.marks.all.clone()
+        })
+    });
+    bench.window.quit();
+    assert_eq!(crate::bookmarks::load(&file).unwrap(), wanted);
+    drop(bench.browsing);
+    bench.window.cx.update(|_| ());
+    bench.rig.remove();
+}

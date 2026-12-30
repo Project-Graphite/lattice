@@ -12,7 +12,7 @@ use gpui_kit::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const FILE: &str = "bookmarks.json";
 const ICONS: &str = "bookmark-icons.json";
@@ -26,6 +26,16 @@ pub struct Marks {
     pictured: BTreeSet<String>,
     is_saving: bool,
     is_changed: bool,
+    saves: u64,
+    saved: Arc<Mutex<u64>>,
+}
+
+struct Saving {
+    all: Bookmarks,
+    icons: Option<BTreeMap<String, Arc<Image>>>,
+    data: PathBuf,
+    turn: u64,
+    saved: Arc<Mutex<u64>>,
 }
 
 pub struct Kept {
@@ -67,6 +77,25 @@ impl Kept {
     }
 }
 
+impl Saving {
+    fn save(self) -> io::Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        if *saved > self.turn {
+            return Ok(());
+        }
+        settings::save(&self.data.join(FILE), &self.all)?;
+        if let Some(icons) = &self.icons {
+            let icons = icons
+                .iter()
+                .map(|(host, icon)| (host, base64::encode(icon.bytes())))
+                .collect::<BTreeMap<_, _>>();
+            settings::save(&self.data.join(ICONS), &icons)?;
+        }
+        *saved = self.turn;
+        Ok(())
+    }
+}
+
 impl Marks {
     pub fn suggested(&self) -> &[Saved] {
         &self.suggested
@@ -75,6 +104,11 @@ impl Marks {
     #[cfg(test)]
     pub fn is_busy(&self) -> bool {
         self.is_saving || self.is_changed
+    }
+
+    #[cfg(test)]
+    pub fn is_unsaved(&self) -> bool {
+        !self.is_saving && self.is_changed
     }
 
     pub fn can_take_back(&self) -> bool {
@@ -125,9 +159,41 @@ impl Browsing {
     }
 
     pub(super) fn keep_marks(&mut self, cx: &mut Context<Self>) {
-        if self.marks.is_saving {
+        if self.marks.is_saving || !self.marks.is_loaded {
             return;
         }
+        let Some(saving) = self.next_save(cx) else {
+            return;
+        };
+        self.marks.is_saving = true;
+        self.marks.is_changed = false;
+        spawn_then(cx, async move { saving.save() }, |this, saved, cx| {
+            this.marks.is_saving = false;
+            if let Err(error) = saved {
+                this.marks.is_changed = true;
+                this.marks.pictured.clear();
+                this.hub
+                    .fail(format!("Couldn't save bookmarks: {error}"), cx);
+            } else {
+                this.keep_marks(cx);
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn save_last_marks(&mut self, cx: &App) {
+        let is_open = self.marks.is_saving || self.marks.is_changed;
+        if !self.marks.is_loaded || !is_open {
+            return;
+        }
+        self.marks.is_changed = true;
+        self.marks.pictured.clear();
+        if let Some(Err(error)) = self.next_save(cx).map(Saving::save) {
+            eprintln!("Couldn't save bookmarks: {error}");
+        }
+    }
+
+    fn next_save(&mut self, cx: &App) -> Option<Saving> {
         let icons = self
             .marks
             .all
@@ -136,32 +202,17 @@ impl Browsing {
             .collect::<BTreeMap<_, _>>();
         let has_new_icons = !icons.keys().eq(&self.marks.pictured);
         if !self.marks.is_changed && !has_new_icons {
-            return;
+            return None;
         }
-        self.marks.is_saving = true;
-        self.marks.is_changed = false;
         self.marks.pictured = icons.keys().cloned().collect();
-        let (all, data) = (self.marks.all.clone(), self.scratch(cx));
-        let saving = async move {
-            settings::save(&data.join(FILE), &all)?;
-            if has_new_icons {
-                let icons = icons
-                    .iter()
-                    .map(|(host, icon)| (host, base64::encode(icon.bytes())))
-                    .collect::<BTreeMap<_, _>>();
-                settings::save(&data.join(ICONS), &icons)?;
-            }
-            io::Result::Ok(())
-        };
-        spawn_then(cx, saving, |this, saved, cx| {
-            this.marks.is_saving = false;
-            if let Err(error) = saved {
-                this.hub
-                    .fail(format!("Couldn't save bookmarks: {error}"), cx);
-            }
-            this.keep_marks(cx);
+        self.marks.saves += 1;
+        Some(Saving {
+            all: self.marks.all.clone(),
+            icons: has_new_icons.then_some(icons),
+            data: self.scratch(cx),
+            turn: self.marks.saves,
+            saved: self.marks.saved.clone(),
         })
-        .detach();
     }
 
     pub fn bring_in(&mut self, source: &Source, reading: Reading, cx: &mut Context<Self>) {
