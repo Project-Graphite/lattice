@@ -150,6 +150,8 @@ fn sample(ink: &Ink, cx: &App) -> Div {
                         .gap(px(3.))
                         .rounded(corner(5.))
                         .overflow_hidden()
+                        .border_1()
+                        .border_color(ink.yours_edge)
                         .bg(ink.yours)
                         .text_color(ink.yours_text)
                         .child("Mend the")
@@ -192,6 +194,8 @@ fn said(cx: &App) -> Div {
         .px_4()
         .py_3()
         .rounded(corner(10.))
+        .border_1()
+        .border_color(ink.yours_edge)
         .bg(ink.yours)
         .text_size(px(14.))
         .child(

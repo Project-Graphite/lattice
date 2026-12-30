@@ -74,7 +74,7 @@ Linux, and reads them when it starts. If the file doesn't exist, create it with 
 | `editor.whitespace` | `false` | Shows spaces and tabs |
 | `editor.blame` | `false` | Shows who last changed the current line |
 | `editor.minimap` | `false` | Shows a small overview of the file beside the text |
-| `editor.autosave` | `"off"` | Saves files automatically: `"off"`, `"after_pause"` or `"on_leave"` |
+| `editor.autosave` | `"off"` | Saves files automatically: `"off"`, `"after_pause"` or `"on_leave"`. The word beside **Save** at the top of a file opens the same choice |
 | `editor.save_before_claude` | `true` | Saves unsaved files before a Claude Code session started in Lattice reads or changes them, and all unsaved files in its folder before it searches or runs a command. Requires `live_view` |
 | `language.format_on_save` | `false` | Formats files when you save |
 | `language.organise_on_save` | `false` | Sorts imports and removes unused ones when you save |

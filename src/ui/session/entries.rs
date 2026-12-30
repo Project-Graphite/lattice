@@ -713,6 +713,8 @@ impl SessionTab {
                             .px_4()
                             .py_3()
                             .rounded(corner(10.))
+                            .border_1()
+                            .border_color(ink.yours_edge)
                             .bg(ink.yours)
                             .child(
                                 YourText::markdown(("entry", index), text.clone())
