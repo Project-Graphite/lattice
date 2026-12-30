@@ -1474,7 +1474,8 @@ impl SessionTab {
     }
 
     pub(super) fn hand_over(&mut self, message: Message) {
-        let about = self.direct.began.is_none().then(|| message.on_cards());
+        let is_plain = !message.shown().starts_with(['/', '!']);
+        let about = (self.direct.began.is_none() && is_plain).then(|| message.on_cards());
         let text = match about {
             Some(_) => message.shown(),
             None => message.whole(),

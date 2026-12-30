@@ -1,4 +1,4 @@
-use super::{Bar, Board, Card, Chart, Column, Kept};
+use super::{Bar, Board, Card, Chart, Column, Kept, Picture, Question};
 use crate::files;
 use crate::live::first_line;
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,8 @@ pub enum Kind {
     Chart,
     Column,
     Timeline,
+    Question,
+    Picture,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -44,6 +46,8 @@ pub struct OnBoard {
     pub title: String,
     pub spot: Spot,
     pub is_gone: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -71,6 +75,8 @@ pub enum Holds<'a> {
     Chart(&'a Chart),
     Column(&'a Column),
     Timeline(&'a [Card]),
+    Question(&'a Question),
+    Picture(&'a Picture),
 }
 
 pub struct Section<'a> {
@@ -100,6 +106,8 @@ impl Kind {
             Self::Chart => "Chart",
             Self::Column => "Column",
             Self::Timeline => "Timeline",
+            Self::Question => "Question",
+            Self::Picture => "Picture",
         }
     }
 }
@@ -112,8 +120,18 @@ impl Spot {
         }
     }
 
+    pub fn takes_comments(&self) -> Self {
+        match self.kind {
+            Kind::Question => self.section(),
+            _ => self.clone(),
+        }
+    }
+
     pub fn title(&self) -> String {
         match self.name.as_str() {
+            file if self.kind == Kind::Picture => {
+                file.rsplit(['/', '\\']).next().unwrap_or(file).to_owned()
+            }
             "" => self.kind.title().to_owned(),
             name => name.to_owned(),
         }
@@ -143,6 +161,8 @@ impl Spot {
             Kind::Chart => "the chart".to_owned(),
             Kind::Column => format!("the column \"{name}\""),
             Kind::Timeline => "the timeline".to_owned(),
+            Kind::Question => format!("the question \"{name}\""),
+            Kind::Picture => format!("the picture \"{name}\""),
         } + &which;
         match &self.card {
             Some(card) => {
@@ -161,8 +181,12 @@ impl OnBoard {
         } else {
             " of"
         };
+        let what = match self.answer {
+            Some(_) => "The answer to",
+            None => "On",
+        };
         format!(
-            "On {}{gone} your board \"{}\":",
+            "{what} {}{gone} your board \"{}\":",
             self.spot.told(),
             self.title
         )
@@ -183,6 +207,7 @@ impl OnBoard {
         if let (Some(spot), Some(board)) = (to, board) {
             self.spot = spot;
             self.title.clone_from(&board.title);
+            self.is_gone = !board.offers(&self.spot, self.answer.as_ref());
         }
     }
 }
@@ -217,8 +242,24 @@ impl<'a> Section<'a> {
         cards.iter().enumerate().map(spot).collect()
     }
 
+    pub fn choices(&self) -> Vec<Spot> {
+        let Holds::Question(question) = self.holds else {
+            return Vec::new();
+        };
+        let choices = question.choices.iter().map(|choice| Spot {
+            card: Some(Named {
+                text: choice.text.clone(),
+                nth: 0,
+            }),
+            ..self.spot.clone()
+        });
+        choices.collect()
+    }
+
     pub fn marks(&self) -> Vec<u64> {
         match self.holds {
+            Holds::Question(question) => vec![mark(question)],
+            Holds::Picture(picture) => vec![mark(picture)],
             Holds::Text(text) | Holds::Diagram(text) => vec![mark(&text)],
             Holds::Progress(bars) => bars.iter().map(mark).collect(),
             Holds::Chart(chart) => vec![mark(chart)],
@@ -240,6 +281,7 @@ impl<'a> Section<'a> {
                 text.trim().lines().nth(1).is_some() || text.chars().count() > LONG
             }
             Holds::Column(column) => !column.cards.is_empty(),
+            Holds::Question(_) => false,
             _ => true,
         }
     }
@@ -250,6 +292,8 @@ impl<'a> Section<'a> {
             lines.filter(|line| !line.is_empty()).collect()
         };
         match self.holds {
+            Holds::Question(question) => vec![question.text.as_str()],
+            Holds::Picture(picture) => vec![picture.file.as_str()],
             Holds::Text(text) | Holds::Diagram(text) => trimmed(text),
             Holds::Progress(bars) => bars.iter().map(|bar| bar.text.as_str()).collect(),
             Holds::Chart(chart) => {
@@ -285,10 +329,12 @@ impl Board {
             let bars = Some(part.progress.as_slice()).filter(|bars| !bars.is_empty());
             let cards = Some(part.timeline.as_slice()).filter(|cards| !cards.is_empty());
             [
+                part.question.as_ref().map(Holds::Question),
                 text,
                 diagram,
                 bars.map(Holds::Progress),
                 part.chart.as_ref().map(Holds::Chart),
+                part.picture.as_ref().map(Holds::Picture),
             ]
             .into_iter()
             .flatten()
@@ -303,6 +349,8 @@ impl Board {
                 Holds::Chart(_) => (Kind::Chart, String::new()),
                 Holds::Column(column) => (Kind::Column, column.name.clone()),
                 Holds::Timeline(_) => (Kind::Timeline, String::new()),
+                Holds::Question(question) => (Kind::Question, question.text.clone()),
+                Holds::Picture(picture) => (Kind::Picture, picture.file.clone()),
             };
             let same = |known: &&Section| known.spot.kind == kind && known.spot.name == name;
             let spot = Spot {
@@ -324,6 +372,13 @@ impl Board {
         own.is_some_and(|section| {
             let card = spot.card.as_ref();
             card.is_none_or(|card| section.row(card).is_some())
+        })
+    }
+
+    fn offers(&self, spot: &Spot, answer: Option<&String>) -> bool {
+        answer.is_none_or(|answer| {
+            let mut asked = self.questions().filter(|asked| asked.text == spot.name);
+            asked.any(|asked| asked.choices.iter().any(|choice| choice.text == *answer))
         })
     }
 
@@ -661,6 +716,7 @@ mod tests {
             title: old.title.clone(),
             spot: spot(Kind::Column, "To pick", Some("Plums")),
             is_gone: false,
+            answer: None,
         };
         assert_eq!(
             on.told(),
@@ -676,6 +732,30 @@ mod tests {
         assert!(!on.is_gone);
         on.follow(None, None);
         assert!(on.is_gone);
+    }
+
+    #[test]
+    fn an_answer_and_a_note_on_a_question_are_told_apart() {
+        let asked = json!([{"question": {"text": "Which first?", "choices": [
+            {"text": "Plums"}, {"text": "Figs"},
+        ]}}]);
+        let mut kept = kept(asked);
+        let question = kept.board.sections()[0].spot.clone();
+        let mut on = OnBoard {
+            title: "Harvest".to_owned(),
+            spot: question.clone(),
+            is_gone: false,
+            answer: None,
+        };
+        let told = "the question \"Which first?\" of your board \"Harvest\":";
+        assert_eq!(on.told(), format!("On {told}"));
+        on.answer = Some("Plums".to_owned());
+        assert_eq!(on.told(), format!("The answer to {told}"));
+        kept.fold_all();
+        assert!(kept.folds.is_empty());
+        let choices = kept.board.sections()[0].choices();
+        assert_eq!(choices.len(), 2);
+        assert!(choices.iter().all(|one| one.takes_comments() == question));
     }
 
     #[test]
