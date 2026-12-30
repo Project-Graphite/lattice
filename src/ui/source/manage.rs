@@ -725,8 +725,12 @@ impl SourcePanel {
             doing,
             move |root| job(&root, &given),
             move |this, (), window, cx| {
-                this.messages
-                    .retain(|root, kept| *root != recorded || kept.trim() != message);
+                this.hub.update(cx, |hub, cx| {
+                    let kept = hub.state.commit_messages.get(&recorded);
+                    if kept.is_some_and(|kept| kept.trim() == message) {
+                        hub.keep_commit_message(&recorded, "", cx);
+                    }
+                });
                 this.message.update(cx, |state, cx| {
                     if state.value().trim() == message {
                         state.set_value("", window, cx);

@@ -65,6 +65,7 @@ In the Git panel, `Ctrl+Enter` commits. In a file:
 | Keys | Action |
 |---|---|
 | `Ctrl+S` | Save |
+| `Ctrl+Alt+S` | Save all files with unsaved changes, in every window |
 | `Ctrl+F`, `Ctrl+H`, `F3`, `Shift+F3` | Find, replace, next, previous |
 | `Ctrl+G` | Go to a line |
 | `Ctrl+D`, `Ctrl+Shift+L` | Select the next match, every match |

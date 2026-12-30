@@ -28,7 +28,7 @@ use gpui_kit::component::{Disableable, ElementExt, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -93,7 +93,6 @@ pub struct SourcePanel {
     problem: Option<String>,
     message: Entity<TextareaState>,
     writer: Entity<Writer>,
-    messages: HashMap<PathBuf, SharedString>,
     lines: Vec<Line>,
     graph: Vec<Row>,
     lanes: usize,
@@ -160,16 +159,12 @@ impl SourcePanel {
         });
         let mut this = Self {
             _subscriptions: [
-                cx.subscribe_in(&message, window, |this, _, event, window, cx| {
-                    if matches!(
-                        event,
-                        InputEvent::PressEnter {
-                            secondary: true,
-                            ..
-                        }
-                    ) {
-                        this.commit(window, cx);
-                    }
+                cx.subscribe_in(&message, window, |this, _, event, window, cx| match event {
+                    InputEvent::PressEnter {
+                        secondary: true, ..
+                    } => this.commit(window, cx),
+                    InputEvent::Change => this.keep_message(cx),
+                    _ => {}
                 }),
                 cx.subscribe_in(&hub, window, |this, _, event, window, cx| match event {
                     HubEvent::Customised => this.show_folder(window, cx),
@@ -193,7 +188,6 @@ impl SourcePanel {
             repository: None,
             problem: None,
             message,
-            messages: HashMap::new(),
             lines: Vec::new(),
             graph: Vec::new(),
             lanes: 0,
@@ -234,17 +228,23 @@ impl SourcePanel {
         }
     }
 
+    fn keep_message(&self, cx: &mut Context<Self>) {
+        if let Some(root) = &self.root {
+            let typed = self.message.read(cx).value();
+            self.hub
+                .update(cx, |hub, cx| hub.keep_commit_message(root, &typed, cx));
+        }
+    }
+
     fn show(&mut self, root: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.writer.update(cx, |writer, _| writer.stop());
-        let typed = self.message.read(cx).value();
-        if let Some(left) = self.root.take()
-            && !typed.trim().is_empty()
-        {
-            self.messages.insert(left, typed);
+        if !self.message.read(cx).value().trim().is_empty() {
+            self.keep_message(cx);
         }
+        let messages = &self.hub.read(cx).state.commit_messages;
         let message = root
             .as_ref()
-            .and_then(|root| self.messages.remove(root))
+            .and_then(|root| messages.get(root).cloned())
             .unwrap_or_default();
         self.message
             .update(cx, |state, cx| state.set_value(message, window, cx));

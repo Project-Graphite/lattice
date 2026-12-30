@@ -102,6 +102,7 @@ pub struct Band {
     pub quiet: u32,
     pub inset: u32,
     pub line: u32,
+    pub edge: u32,
     pub selection: (u32, f32),
 }
 
@@ -157,6 +158,10 @@ impl Band {
             quiet,
             inset,
             line: mix(band, words, 0.3),
+            edge: match away {
+                WHITE => mix(band, words, 0.16),
+                _ => band,
+            },
             selection,
         }
     }

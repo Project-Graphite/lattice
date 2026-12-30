@@ -1086,6 +1086,20 @@ impl Hub {
         self.drafts_changed(cx);
     }
 
+    fn keep_commit_message(&mut self, root: &Path, text: &str, cx: &mut Context<Self>) {
+        let messages = &mut self.state.commit_messages;
+        let known = messages.get(root).map_or("", String::as_str);
+        if known == text {
+            return;
+        }
+        if text.trim().is_empty() {
+            messages.remove(root);
+        } else {
+            messages.insert(root.to_owned(), text.to_owned());
+        }
+        self.drafts_changed(cx);
+    }
+
     fn drafts_changed(&mut self, cx: &mut Context<Self>) {
         self.keep_held();
         if self.screens.leaving {

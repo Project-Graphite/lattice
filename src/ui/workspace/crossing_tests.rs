@@ -1246,3 +1246,57 @@ fn a_large_picture_covers_the_whole_window_and_keeps_what_is_behind_it_still(
     assert_eq!(pulls(&mut window), [true, true]);
     close(rig, vec![(workspace, window)]);
 }
+
+#[gpui_kit::test]
+fn saving_all_reaches_every_window_and_names_a_file_that_changed_on_disk(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-saved", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    let rules = "root = true\n[*]\ninsert_final_newline = true\n";
+    std::fs::write(rig.at("one/.editorconfig"), rules).unwrap();
+    let [mine, theirs, changed] = ["one/d.txt", "one/e.txt", "two/f.txt"].map(|name| rig.at(name));
+    let hidden = types_into(&workspace, mine.clone(), "mine", &mut window);
+    let beneath = types_into(&other, theirs.clone(), "yours", &mut beside);
+    let left = types_into(&other, changed.clone(), "late", &mut beside);
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.open(Open::File(rig.at("one/a.md")), window, cx);
+    });
+    window.run_until_parked();
+    std::fs::write(&changed, "changed").unwrap();
+    let saves = |window: &mut VisualTestContext, told_after: &str| {
+        workspace.update_in(window, |_, window, cx| {
+            window.dispatch_action(Box::new(SaveAll), cx);
+        });
+        for _ in 0..3 {
+            window.executor().advance_clock(SAVING_LOOKS);
+            window.run_until_parked();
+        }
+        workspace.read_with(window, |this, _| assert_eq!(told(this), told_after));
+    };
+    saves(
+        &mut window,
+        "Saved 2 files. Not saved: f.txt (changed on disk)",
+    );
+    for (path, text) in [
+        (&mine, "mine\n"),
+        (&theirs, "yours\n"),
+        (&changed, "changed"),
+    ] {
+        assert_eq!(&std::fs::read_to_string(path).unwrap(), text);
+    }
+    workspace.read_with(cx, |this, cx| assert!(!is_unsaved(this, hidden, cx)));
+    other.read_with(cx, |this, cx| {
+        assert!(!is_unsaved(this, beneath, cx));
+        assert!(is_unsaved(this, left, cx));
+    });
+    saves(&mut window, "Not saved: f.txt (changed on disk)");
+    beside.executor().advance_clock(Duration::from_secs(3));
+    beside.run_until_parked();
+    let late = other.read_with(cx, |this, _| file(this, left));
+    late.read_with(cx, |file, _| {
+        assert_eq!(file.why_unsaved().as_deref(), Some("changed on disk"));
+    });
+    late.update(cx, |file, cx| file.close(cx));
+    saves(&mut window, "Nothing to save");
+    drop(late);
+    close(rig, vec![(workspace, window), (other, beside)]);
+}

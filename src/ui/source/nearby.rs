@@ -487,6 +487,42 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_commit_message_being_written_comes_back_until_it_is_used(cx: &mut TestAppContext) {
+        let folder = std::env::temp_dir().join(format!("lattice-typed-{}", std::process::id()));
+        begin(&folder);
+        let (desk, panel, window) = open(&folder, cx);
+        panel.update_in(window, |panel, window, cx| {
+            panel
+                .message
+                .update(cx, |message, cx| message.focus(window, cx));
+        });
+        window.simulate_input("Oil the hinge");
+        window.executor().advance_clock(EVERY);
+        window.run_until_parked();
+        let kept = fs::read(folder.join("state.json")).unwrap();
+        let kept: State = serde_json::from_slice(&kept).unwrap();
+        assert_eq!(kept.commit_messages[&folder], "Oil the hinge");
+        let again =
+            window.update(|window, cx| cx.new(|cx| SourcePanel::new(desk.clone(), window, cx)));
+        again.read_with(window, |panel, cx| {
+            assert_eq!(panel.message.read(cx).value(), "Oil the hinge");
+        });
+        panel.update_in(window, |panel, window, cx| {
+            let done = ("Committing", "Committed");
+            let message = "Oil the hinge".to_owned();
+            panel.record(folder.clone(), message, done, |_, _| Ok(()), window, cx);
+        });
+        window.run_until_parked();
+        desk.read_with(window, |desk, cx| {
+            assert!(desk.hub.read(cx).state.commit_messages.is_empty());
+        });
+        drop((desk, panel, again));
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+        remove(&folder);
+    }
+
+    #[gpui_kit::test]
     fn a_commit_takes_only_its_own_message_and_a_git_problem_is_told(cx: &mut TestAppContext) {
         let folder = std::env::temp_dir().join(format!("lattice-newer-{}", std::process::id()));
         let [first, second] = ["first", "second"].map(|name| folder.join(name));

@@ -62,6 +62,7 @@ icon_assets!(
         Brackets,
         CornerUpLeft,
         Save,
+        SaveAll,
         TextCursor,
         Type,
         Bookmark,

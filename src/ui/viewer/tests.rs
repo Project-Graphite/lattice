@@ -1,4 +1,5 @@
 use super::format::Encoding;
+use super::saving::Saving;
 use super::{By, Drafts, FileEvent, FileTab, commands, text};
 use crate::direct::Until;
 use crate::features::FEATURES;
@@ -1551,5 +1552,109 @@ fn the_find_box_stays_inside_a_narrow_pane(cx: &mut TestAppContext) {
             "{over:?} in {width}"
         );
     }
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn the_bar_says_whether_a_file_is_saved(cx: &mut TestAppContext) {
+    let opened = open(cx, "said.txt", "one\n");
+    let path = opened.folder.join("said.txt");
+    let file = opened.file.clone();
+    let is = |cx: &mut VisualTestContext, saving: Saving, offers_save: bool| {
+        file.read_with(cx, |file, cx| {
+            assert_eq!((file.saving(), file.offers_save(cx)), (saving, offers_save));
+        });
+    };
+    let waits = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+        }
+    };
+    is(opened.cx, Saving::Saved, false);
+    opened.cx.simulate_input("two ");
+    is(opened.cx, Saving::Unsaved, true);
+    file.update(opened.cx, |file, cx| {
+        file.save(cx);
+        assert_eq!(file.saving(), Saving::Busy);
+        assert!(!file.offers_save(cx));
+    });
+    opened.cx.run_until_parked();
+    is(opened.cx, Saving::Saved, false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "two one\n");
+
+    fs::remove_file(&path).unwrap();
+    waits(opened.cx);
+    is(opened.cx, Saving::Gone, true);
+    file.update(opened.cx, |file, cx| file.save(cx));
+    opened.cx.run_until_parked();
+    is(opened.cx, Saving::Saved, false);
+
+    opened.cx.simulate_input("mine ");
+    fs::write(&path, "theirs\n").unwrap();
+    waits(opened.cx);
+    is(opened.cx, Saving::Changed, false);
+    opened.cx.update(|window, cx| {
+        file.update(cx, |file, cx| {
+            assert!(file.focus.is_focused(window));
+            file.take_theirs(window, cx);
+            assert!(!file.focus.is_focused(window));
+        });
+    });
+    opened.cx.run_until_parked();
+    is(opened.cx, Saving::Saved, false);
+
+    file.update(opened.cx, |file, _| {
+        let code = file.code_mut().unwrap();
+        code.shape.encoding = Encoding::Windows1252;
+        code.chosen = true;
+    });
+    opened.cx.simulate_input("\u{6728} ");
+    file.update(opened.cx, |file, cx| file.save(cx));
+    opened.cx.run_until_parked();
+    file.read_with(opened.cx, |file, cx| {
+        assert!(matches!(file.saving(), Saving::Failed(_)));
+        assert!(file.offers_save(cx));
+    });
+    opened.cx.simulate_input("more ");
+    is(opened.cx, Saving::Unsaved, true);
+    opened.done();
+}
+
+#[gpui_kit::test]
+fn autosave_is_chosen_from_the_bar_and_takes_the_place_of_the_button(cx: &mut TestAppContext) {
+    let opened = open(cx, "autosave-choice.txt", "one\n");
+    let path = opened.folder.join("autosave-choice.txt");
+    let file = opened.file.clone();
+    let offers_save =
+        |cx: &mut VisualTestContext| file.read_with(cx, |file, cx| file.offers_save(cx));
+    opened.cx.simulate_input("two ");
+    assert!(offers_save(opened.cx));
+    for (steps, autosave) in [
+        ("down down enter", Autosave::AfterPause),
+        ("down down down enter", Autosave::OnLeave),
+        ("down enter", Autosave::Off),
+        ("down down enter", Autosave::AfterPause),
+    ] {
+        let place = opened.cx.debug_bounds("saving").unwrap().center();
+        opened.cx.simulate_click(place, Modifiers::none());
+        opened.cx.run_until_parked();
+        opened.cx.simulate_keystrokes(steps);
+        opened.cx.run_until_parked();
+        file.read_with(opened.cx, |file, cx| {
+            assert_eq!(file.hub.read(cx).settings.editor.autosave, autosave);
+        });
+        let kept = fs::read_to_string(opened.folder.join("settings.json")).unwrap();
+        let kept: Settings = serde_json::from_str(&kept).unwrap();
+        assert_eq!(kept.editor.autosave, autosave);
+    }
+    opened.cx.simulate_input("three ");
+    assert!(!offers_save(opened.cx));
+    opened.cx.executor().advance_clock(Duration::from_secs(2));
+    opened.cx.run_until_parked();
+    assert!(fs::read_to_string(&path).unwrap().contains("three"));
+    file.read_with(opened.cx, |file, _| {
+        assert_eq!(file.saving(), Saving::Saved)
+    });
     opened.done();
 }
