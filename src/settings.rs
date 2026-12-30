@@ -164,35 +164,35 @@ impl Accent {
             Self::OfTheTheme => return None,
             Self::Graphite => (
                 [0xCE_CED3, 0xE2_E2E5, 0xAC_ACB5, 0x64_646A],
-                [0x15_1518, 0x2A_2A30, 0x4A_4A55, 0x64_646A],
+                [0x15_1518, 0x2A_2A30, 0x4A_4A55, 0xB2_B2B9],
             ),
             Self::Frost => (
                 [0x77_C0CC, 0x96_CED7, 0x50_A7B5, 0x4C_6B6F],
-                [0x24_5C65, 0x1F_4E56, 0x29_6871, 0x4C_6B6F],
+                [0x24_5C65, 0x1F_4E56, 0x29_6871, 0x98_B9BE],
             ),
             Self::Sage => (
                 [0x85_C1A5, 0xA1_D0BA, 0x61_AA88, 0x51_6B5E],
-                [0x2D_5D47, 0x27_503D, 0x33_6950, 0x51_6B5E],
+                [0x2D_5D47, 0x27_503D, 0x33_6950, 0x9D_BAAB],
             ),
             Self::Steel => (
                 [0x92_B7E5, 0xAB_C8EB, 0x71_9ED7, 0x50_6682],
-                [0x29_568C, 0x23_4979, 0x2E_609E, 0x50_6682],
+                [0x29_568C, 0x23_4979, 0x2E_609E, 0xA0_B5D0],
             ),
             Self::Iris => (
                 [0xBE_ABEA, 0xCD_BEEF, 0xA6_8FDD, 0x6D_5C95],
-                [0x60_37BF, 0x52_2FA4, 0x6B_44C9, 0x6D_5C95],
+                [0x60_37BF, 0x52_2FA4, 0x6B_44C9, 0xB7_AFCF],
             ),
             Self::Rose => (
                 [0xE1_A5B3, 0xE8_BAC4, 0xD1_8798, 0x86_5863],
-                [0x96_2F47, 0x80_283D, 0xA9_3450, 0x86_5863],
+                [0x96_2F47, 0x80_283D, 0xA9_3450, 0xCF_AAB2],
             ),
             Self::Clay => (
                 [0xE0_A893, 0xE7_BCAC, 0xCF_8C71, 0x80_5E50],
-                [0x85_4127, 0x72_3821, 0x96_4A2B, 0x80_5E50],
+                [0x85_4127, 0x72_3821, 0x96_4A2B, 0xCF_AC9E],
             ),
             Self::Amber => (
                 [0xD7_AE69, 0xE0_C18C, 0xC3_9341, 0x73_6346],
-                [0x6C_501F, 0x5D_441B, 0x7A_5A23, 0x73_6346],
+                [0x6C_501F, 0x5D_441B, 0x7A_5A23, 0xC2_B194],
             ),
         })
     }
@@ -1069,6 +1069,7 @@ pub struct State {
     pub prompt_picks: BTreeMap<String, Picks>,
     pub drafts: BTreeMap<String, String>,
     pub draft_pictures: BTreeMap<String, Vec<PathBuf>>,
+    pub commit_messages: BTreeMap<PathBuf, String>,
     pub names: BTreeMap<String, Named>,
     pub unread: BTreeSet<String>,
     pub copies: BTreeMap<String, Copied>,

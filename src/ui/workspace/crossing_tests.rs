@@ -1246,3 +1246,133 @@ fn a_large_picture_covers_the_whole_window_and_keeps_what_is_behind_it_still(
     assert_eq!(pulls(&mut window), [true, true]);
     close(rig, vec![(workspace, window)]);
 }
+
+#[gpui_kit::test]
+fn saving_all_reaches_every_window_and_names_a_file_that_changed_on_disk(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-saved", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    let rules = "root = true\n[*]\ninsert_final_newline = true\n";
+    std::fs::write(rig.at("one/.editorconfig"), rules).unwrap();
+    let [mine, theirs, changed] = ["one/d.txt", "one/e.txt", "two/f.txt"].map(|name| rig.at(name));
+    let hidden = types_into(&workspace, mine.clone(), "mine", &mut window);
+    let beneath = types_into(&other, theirs.clone(), "yours", &mut beside);
+    let left = types_into(&other, changed.clone(), "late", &mut beside);
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.open(Open::File(rig.at("one/a.md")), window, cx);
+    });
+    window.run_until_parked();
+    std::fs::write(&changed, "changed").unwrap();
+    let saves = |window: &mut VisualTestContext, told_after: &str| {
+        workspace.update_in(window, |_, window, cx| {
+            window.dispatch_action(Box::new(SaveAll), cx);
+        });
+        for _ in 0..3 {
+            window.executor().advance_clock(SAVING_LOOKS);
+            window.run_until_parked();
+        }
+        workspace.read_with(window, |this, _| assert_eq!(told(this), told_after));
+    };
+    saves(
+        &mut window,
+        "Saved 2 files. Not saved: f.txt (changed on disk)",
+    );
+    for (path, text) in [
+        (&mine, "mine\n"),
+        (&theirs, "yours\n"),
+        (&changed, "changed"),
+    ] {
+        assert_eq!(&std::fs::read_to_string(path).unwrap(), text);
+    }
+    workspace.read_with(cx, |this, cx| assert!(!is_unsaved(this, hidden, cx)));
+    other.read_with(cx, |this, cx| {
+        assert!(!is_unsaved(this, beneath, cx));
+        assert!(is_unsaved(this, left, cx));
+    });
+    saves(&mut window, "Not saved: f.txt (changed on disk)");
+    beside.executor().advance_clock(Duration::from_secs(3));
+    beside.run_until_parked();
+    let late = other.read_with(cx, |this, _| file(this, left));
+    late.read_with(cx, |file, _| {
+        assert_eq!(file.why_unsaved().as_deref(), Some("changed on disk"));
+    });
+    late.update(cx, |file, cx| file.close(cx));
+    saves(&mut window, "Nothing to save");
+    drop(late);
+    close(rig, vec![(workspace, window), (other, beside)]);
+}
+
+#[gpui_kit::test]
+fn saving_all_counts_only_what_was_written(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-counted", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    let [twice, once, dropped] = ["one/d.txt", "one/e.txt", "one/f.txt"].map(|name| rig.at(name));
+    let mine = types_into(&workspace, twice.clone(), "mine", &mut window);
+    let yours = types_into(&other, twice.clone(), "yours", &mut beside);
+    types_into(&workspace, once.clone(), "once", &mut window);
+    let closed = types_into(&workspace, dropped.clone(), "dropped", &mut window);
+    workspace.update_in(&mut window, |this, window, cx| {
+        this.save_all(cx);
+        this.drop_tab(closed, window, cx);
+    });
+    for _ in 0..3 {
+        window.executor().advance_clock(SAVING_LOOKS);
+        window.run_until_parked();
+    }
+    workspace.read_with(cx, |this, _| {
+        assert_eq!(
+            told(this),
+            "Saved 2 files. Not saved: d.txt (changed on disk)"
+        );
+    });
+    let mine = workspace.read_with(cx, |this, cx| is_unsaved(this, mine, cx));
+    let yours = other.read_with(cx, |this, cx| is_unsaved(this, yours, cx));
+    assert_ne!(mine, yours);
+    let kept = if mine { "yours" } else { "mine" };
+    for (path, text) in [(&twice, kept), (&once, "once"), (&dropped, "")] {
+        assert_eq!(&std::fs::read_to_string(path).unwrap(), text);
+    }
+    close(rig, vec![(workspace, window), (other, beside)]);
+}
+
+#[gpui_kit::test]
+fn choosing_autosave_saves_what_is_already_unsaved_in_every_window(cx: &mut TestAppContext) {
+    let rig = Rig::new("crossing-chosen", cx);
+    let ((workspace, mut window), (other, mut beside)) = two_windows(&rig, cx);
+    let hub = workspace.read_with(cx, |this, _| this.hub.clone());
+    for (autosave, waits) in [
+        (Autosave::AfterPause, Duration::from_secs(2)),
+        (Autosave::OnLeave, Duration::ZERO),
+    ] {
+        let name = |at: &str| rig.at(&format!("one/{at}-{}.txt", waits.as_secs()));
+        let paths = [name("d"), name("e")];
+        types_into(&workspace, paths[0].clone(), "mine", &mut window);
+        types_into(&other, paths[1].clone(), "yours", &mut beside);
+        for (screen, window, back) in [
+            (&workspace, &mut window, "one/a.md"),
+            (&other, &mut beside, "two/c.md"),
+        ] {
+            screen.update_in(window, |this, window, cx| {
+                this.open(Open::File(rig.at(back)), window, cx);
+            });
+            window.run_until_parked();
+        }
+        for path in &paths {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "");
+        }
+        hub.update(cx, |hub, cx| {
+            hub.change_settings(|settings| settings.editor.autosave = autosave, cx);
+        });
+        window.run_until_parked();
+        window.executor().advance_clock(waits);
+        window.run_until_parked();
+        for (path, text) in paths.iter().zip(["mine", "yours"]) {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), text, "{autosave:?}");
+        }
+        hub.update(cx, |hub, cx| {
+            hub.change_settings(|settings| settings.editor.autosave = Autosave::Off, cx);
+        });
+        window.run_until_parked();
+    }
+    drop(hub);
+    close(rig, vec![(workspace, window), (other, beside)]);
+}

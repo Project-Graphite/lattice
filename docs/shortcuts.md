@@ -8,6 +8,7 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+K`, `Ctrl+Shift+K` | Search open tabs, sessions, actions, files and folders |
 | `Ctrl+I`, `Ctrl+Alt+I` | Ask an agent about the open file or selection (`Alt+M` picks the model, `Alt+P` picks permissions) |
 | `Alt+K` | Add the open file or selection to the message box of your last used session |
+| `Ctrl+Alt+G` | Open the selected text in the browser, or search the web for it |
 | `Ctrl+Shift+I` | Switch a session between terminal and conversation view |
 | `Ctrl+Shift+D` | Go to the session's board and back |
 | `Alt+M`, `Alt+E`, `Alt+P` | In conversation view, choose the model, effort and permissions (`Shift+Tab` cycles permission modes) |
@@ -65,6 +66,7 @@ In the Git panel, `Ctrl+Enter` commits. In a file:
 | Keys | Action |
 |---|---|
 | `Ctrl+S` | Save |
+| `Ctrl+Alt+S` | Save all files with unsaved changes, in every window |
 | `Ctrl+F`, `Ctrl+H`, `F3`, `Shift+F3` | Find, replace, next, previous |
 | `Ctrl+G` | Go to a line |
 | `Ctrl+D`, `Ctrl+Shift+L` | Select the next match, every match |

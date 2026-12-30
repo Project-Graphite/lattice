@@ -327,6 +327,7 @@ pub enum HubEvent {
     Customised,
     Staged,
     Reviewed(String),
+    MessageKept(PathBuf),
     PagesKept,
     Restart,
     Close,
@@ -1089,6 +1090,47 @@ impl Hub {
             self.state.draft_pictures.insert(id.to_owned(), pictures);
         }
         self.drafts_changed(cx);
+    }
+
+    fn keep_commit_message(&mut self, root: &Path, text: &str, cx: &mut Context<Self>) {
+        let messages = &mut self.state.commit_messages;
+        let known = messages.get(root).map_or("", String::as_str);
+        if known == text {
+            return;
+        }
+        if text.trim().is_empty() {
+            messages.remove(root);
+        } else {
+            messages.insert(root.to_owned(), text.to_owned());
+        }
+        self.drafts_changed(cx);
+        cx.emit(HubEvent::MessageKept(root.to_owned()));
+    }
+
+    fn commit(
+        &mut self,
+        root: PathBuf,
+        message: String,
+        done: &'static str,
+        working: Task<Result<(), String>>,
+        then: impl FnOnce(bool, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        after(working, cx, move |this, worked, cx| {
+            let is_done = worked.is_ok();
+            match worked {
+                Ok(()) => {
+                    let kept = this.state.commit_messages.get(&root);
+                    if kept.is_some_and(|kept| kept.trim() == message) {
+                        this.keep_commit_message(&root, "", cx);
+                    }
+                    this.say(done, cx);
+                }
+                Err(problem) => this.fail(problem, cx),
+            }
+            cx.defer(move |cx| then(is_done, cx));
+        })
+        .detach();
     }
 
     fn drafts_changed(&mut self, cx: &mut Context<Self>) {

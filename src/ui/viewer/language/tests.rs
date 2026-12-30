@@ -7,8 +7,10 @@ use crate::theme;
 use crate::ui::viewer::FileTab;
 use crate::ui::{Paths, bind_keys};
 use gpui_kit::component::Root;
+use std::cell::Cell;
 use std::fs;
 use std::prelude::v1::test;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -778,6 +780,65 @@ fn imports_are_organised_before_formatting_and_saving(cx: &mut TestAppContext) {
     until(desktop.cx, |_| {
         fs::read_to_string(&main).unwrap() == "// tidy\nuse tidy;\nfn ba() {}\n/* 😀 */old();\n"
     });
+    desktop.done();
+}
+
+#[gpui_kit::test]
+fn a_file_closed_while_it_is_formatted_is_not_saved(cx: &mut TestAppContext) {
+    let mut desktop = desktop(cx, "closed", b"old();\n");
+    let (file, editor) = desktop.open();
+    let hub = desktop.cx.read(|cx| desktop.desk.read(cx).hub.clone());
+    hub.update(desktop.cx, |hub, cx| {
+        hub.change_settings(|settings| settings.language.format_on_save = true, cx);
+    });
+    desktop.write(&editor, 3, "b");
+    let main = desktop.main.clone();
+    let before = fs::read_to_string(&main).unwrap();
+    file.update(desktop.cx, |file, cx| {
+        file.save_quietly(cx);
+        assert!(file.is_saving());
+        assert!(file.close(cx));
+        assert!(!file.is_saving());
+    });
+    let heard = desktop.heard.clone();
+    until(desktop.cx, |_| {
+        let heard = heard.lock().unwrap();
+        heard
+            .iter()
+            .any(|message| message["method"] == "textDocument/formatting")
+    });
+    thread::sleep(Duration::from_millis(100));
+    desktop.cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&main).unwrap(), before);
+    file.read_with(desktop.cx, |file, _| {
+        assert_eq!((file.saves, file.unsaved), (0, false));
+    });
+    desktop.done();
+}
+
+#[gpui_kit::test]
+fn an_answer_to_stopped_formatting_changes_nothing(cx: &mut TestAppContext) {
+    let mut desktop = desktop(cx, "stopped", b"old();\n");
+    let (file, editor) = desktop.open();
+    let help = desktop.cx.read(|cx| file.read(cx).help().unwrap());
+    for stops in [true, false] {
+        let formatted = Rc::new(Cell::new(false));
+        let done = formatted.clone();
+        help.update(desktop.cx, |help, cx| {
+            let formatting = help.format(Indent::detect(""), cx).unwrap();
+            if stops {
+                help.stop_formatting();
+            }
+            cx.spawn(async move |_, _| {
+                formatting.await;
+                done.set(true);
+            })
+            .detach();
+        });
+        until(desktop.cx, |_| formatted.get());
+        let text = desktop.cx.read(|cx| editor.read(cx).value().to_string());
+        assert_eq!(text.starts_with("// tidy"), !stops);
+    }
     desktop.done();
 }
 

@@ -18,13 +18,14 @@ mod remarks;
 mod review;
 pub mod safety;
 pub mod sample;
+mod saving;
 mod status;
 mod text;
 
 use super::asker::About;
 use super::composer::{Adding, Beside};
 use super::desk::Desk;
-use super::parts::{HubExt, after, after_in, spawn_then};
+use super::parts::{HubExt, after, after_in, follow_width, spawn_then};
 use super::remarks::Remarks;
 use super::saying::Piece;
 use super::{Hub, HubEvent, Open, empty, icon, tool};
@@ -55,9 +56,11 @@ use paged::Paged;
 use preview::Rich;
 use safety::{Draft, Drafts, Stamp};
 use status::item;
+use std::cell::Cell;
 use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use text::Code;
@@ -67,6 +70,7 @@ const EDIT_LIMIT: u64 = 16 * 1024 * 1024;
 const PICTURES: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 const LONGEST_QUOTE: usize = 4_000;
+const WORDS_FIT: Pixels = px(480.);
 const CHANGED: &str = "the file changed on disk";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -137,6 +141,9 @@ pub struct FileTab {
     bar: Option<Bar>,
     going_to: Option<(u32, u32)>,
     hidden: bool,
+    is_wide: Rc<Cell<bool>>,
+    autosave: Autosave,
+    pub saves: usize,
     _working: Option<Task<()>>,
     _formatting: Option<Task<()>>,
     _watching: Option<Task<()>>,
@@ -256,6 +263,8 @@ impl FileTab {
             }),
         ];
         let mut this = Self {
+            autosave: hub.read(cx).settings.editor.autosave,
+            saves: 0,
             hub,
             desk,
             focus: cx.focus_handle(),
@@ -272,6 +281,7 @@ impl FileTab {
             bar: None,
             going_to: None,
             hidden: false,
+            is_wide: Rc::new(Cell::new(true)),
             path,
             _working: None,
             _formatting: None,
@@ -509,7 +519,7 @@ impl FileTab {
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.body {
-            Body::Text(code) if self.shown != Shown::Preview => {
+            Body::Text(code) if self.shown != Shown::Preview && self.conflict.is_none() => {
                 code.editor
                     .update(cx, |editor, cx| editor.focus(window, cx));
             }
@@ -691,6 +701,7 @@ impl FileTab {
             code.shape = shape;
             code.converted = false;
             code.saved = Rope::from(theirs);
+            code.tidied = None;
             let editor = code.editor.clone();
             text::replace_text(&editor, theirs, window, cx);
             self.settle(cx);
@@ -705,7 +716,7 @@ impl FileTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let unsaved = self.unsaved;
+        let (unsaved, had_conflict) = (self.unsaved, self.conflict.is_some());
         let Some(code) = self.code_mut() else {
             return;
         };
@@ -728,6 +739,9 @@ impl FileTab {
                 shape,
                 stamp,
             });
+        }
+        if had_conflict != self.conflict.is_some() && self.focus.contains_focused(window, cx) {
+            self.focus(window, cx);
         }
         cx.notify();
     }
@@ -756,7 +770,9 @@ impl FileTab {
         let Some(code) = self.code() else {
             return;
         };
-        let unsaved = code.converted || code.writing || *code.editor.read(cx).text() != code.saved;
+        let unsaved = code.converted
+            || code.writing
+            || code.tidied.is_none() && *code.editor.read(cx).text() != code.saved;
         if unsaved != self.unsaved {
             self.unsaved = unsaved;
             cx.emit(FileEvent::Changed);
@@ -765,6 +781,9 @@ impl FileTab {
     }
 
     fn edited(&mut self, cx: &mut Context<Self>) {
+        if let Some(code) = self.code_mut() {
+            code.tidied = None;
+        }
         self.settle(cx);
         self.find_again(cx);
         self.mark_changes(cx);
@@ -775,10 +794,16 @@ impl FileTab {
         let Some(code) = self.code_mut() else {
             return;
         };
-        code.tidied = None;
-        if std::mem::take(&mut code.cannot_save) {
+        if code.cannot_save.take().is_some() {
             cx.notify();
         }
+        self.wait_for_pause(cx);
+    }
+
+    fn wait_for_pause(&mut self, cx: &mut Context<Self>) {
+        let Some(code) = self.code_mut() else {
+            return;
+        };
         code.drafting = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(400))
@@ -866,6 +891,11 @@ impl FileTab {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self._formatting.take().is_some()
+            && let Some(help) = self.help()
+        {
+            help.update(cx, |help, _| help.stop_formatting());
+        }
         let autosaved = self.unsaved && !self.loses_text(cx);
         let Some(code) = self.code_mut() else {
             return true;
@@ -924,10 +954,15 @@ impl FileTab {
             code.tidied = Some(outgoing.tidied);
         }
         self.gone = false;
+        self.saves += 1;
         cx.emit(FileEvent::Changed);
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
+        self.format_and_write(By::Hand, cx);
+    }
+
+    fn format_and_write(&mut self, by: By, cx: &mut Context<Self>) {
         match self
             .code()
             .filter(|_| self.unsaved && self.conflict.is_none())
@@ -935,11 +970,14 @@ impl FileTab {
             .and_then(|(help, indent)| help.update(cx, |help, cx| help.before_save(indent, cx)))
         {
             Some(formatting) => {
-                self._formatting = Some(after(formatting, cx, |this, (), cx| {
-                    this.write(By::Hand, cx);
+                self._formatting = Some(after(formatting, cx, move |this, (), cx| {
+                    this._formatting = None;
+                    this.write(by, cx);
+                    cx.notify();
                 }));
+                cx.notify();
             }
-            None => self.write(By::Hand, cx),
+            None => self.write(by, cx),
         }
     }
 
@@ -947,7 +985,7 @@ impl FileTab {
         let code = self
             .code()
             .filter(|_| self.unsaved && !self.gone && self.conflict.is_none());
-        code.is_some_and(|code| code.tidied.is_none() && !code.cannot_save)
+        code.is_some_and(|code| code.tidied.is_none() && code.cannot_save.is_none())
     }
 
     fn save_before(&mut self, until: &Until, cx: &mut Context<Self>) {
@@ -979,13 +1017,14 @@ impl FileTab {
         let mut outgoing = match code.outgoing(by, cx) {
             Ok(outgoing) => outgoing,
             Err(problem) => {
-                code.cannot_save = true;
+                code.cannot_save = Some(problem.clone().into());
                 code.holds.clear();
                 cx.notify();
                 return self.fail(format!("Not saved: {problem}"), cx);
             }
         };
         code.writing = true;
+        cx.notify();
         let is_over = code.holds.first().map(|until| until.is_over.clone());
         let (known, disk, path) = (code.stamp, code.disk.clone(), self.path.clone());
         let data = self.hub.read(cx).paths.data.clone();
@@ -1006,7 +1045,7 @@ impl FileTab {
                 return;
             };
             code.writing = false;
-            code.cannot_save = written.is_err();
+            code.cannot_save = written.as_ref().err().map(|error| error.to_string().into());
             let holds = std::mem::take(&mut code.holds);
             let again = code.save_again.take();
             let latest = *locked(&code.disk);
@@ -1090,10 +1129,23 @@ impl FileTab {
         if let Some(editor) = self.editor() {
             text::apply(&editor, &settings, window, cx);
         }
+        if settings.autosave != self.autosave {
+            self.autosave = settings.autosave;
+            self.follow_autosave(window, cx);
+        }
         self.mark_changes(cx);
         cx.notify();
         self.colour_brackets(cx);
         self.draw_minimap(cx);
+    }
+
+    fn follow_autosave(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let is_here = window.is_window_active() && self.focus.contains_focused(window, cx);
+        match self.autosave {
+            Autosave::AfterPause if self.unsaved => self.wait_for_pause(cx),
+            Autosave::OnLeave if !is_here => self.leave(cx),
+            _ => {}
+        }
     }
 
     fn update_preview(&mut self, cx: &mut Context<Self>) {
@@ -1133,7 +1185,7 @@ impl FileTab {
         let ink = ink(cx);
         let (reveal, usual) = (self.path.clone(), self.path.clone());
         let rich = Rich::of(&self.path).filter(|_| self.code().is_some());
-        h_flex()
+        follow_width(h_flex(), WORDS_FIT, &self.is_wide, cx)
             .h(px(38.))
             .flex_shrink_0()
             .px_3()
@@ -1142,20 +1194,8 @@ impl FileTab {
             .border_color(ink.outline)
             .text_size(px(12.))
             .child(self.crumbs(cx))
-            .when(self.unsaved || self.gone, |this| {
-                let state = if self.gone {
-                    "Deleted on disk"
-                } else {
-                    "Not saved"
-                };
-                this.child(div().text_color(ink.warning).child(state))
-                    .child(
-                        Button::new("save-file")
-                            .xsmall()
-                            .primary()
-                            .label("Save")
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    )
+            .when(self.code().is_some() || self.gone, |this| {
+                this.child(self.saving_view(cx))
             })
             .child(
                 tool("ask", IconName::BotMessageSquare, "Ask an agent")
@@ -1254,13 +1294,6 @@ fn options_menu(
             this.change_editor(move |settings| *flag(settings) = !on, cx);
         }));
     }
-    menu = menu.separator();
-    for (label, autosave) in Autosave::CHOICES {
-        let chosen = settings.autosave == autosave;
-        menu = menu.item(item(this, label, chosen, move |this, _, cx| {
-            this.change_editor(move |settings| settings.autosave = autosave, cx);
-        }));
-    }
     menu = menu
         .separator()
         .item(item(this, "File history", false, |this, _, cx| {
@@ -1324,6 +1357,7 @@ impl Render for FileTab {
                 _ => {}
             }
         }
+        let header = self.header(cx);
         if let Some(tidied) = self.code_mut().and_then(|code| code.tidied.take()) {
             cx.defer_in(window, move |this, window, cx| {
                 if let Some(editor) = this.editor() {
@@ -1332,7 +1366,6 @@ impl Render for FileTab {
                 }
             });
         }
-        let header = self.header(cx);
         let body = match &self.body {
             Body::Waiting => div().flex_1(),
             Body::Picture(picture) => div().flex_1().min_h_0().child(picture.clone()),

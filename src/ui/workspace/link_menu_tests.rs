@@ -2,6 +2,7 @@ use super::beside::tests::{enter, screens};
 use super::linking::{Destination, Linking};
 use super::spaces::tests::{Rig, files, pane, shut};
 use super::*;
+use crate::browsers::LinksIn;
 use crate::menus::Listed;
 use crate::settings::State;
 use crate::system::REVEAL;
@@ -356,5 +357,42 @@ fn a_right_click_on_a_link_asks_and_a_left_click_follows_it(cx: &mut TestAppCont
             this.menu = None;
         });
     }
+    done(rig, workspace, window);
+}
+
+#[gpui_kit::test]
+fn selected_text_in_a_file_opens_in_the_browser(cx: &mut TestAppContext) {
+    let rig = Rig::new("opens-selected", cx);
+    std::fs::write(rig.at("one/gate.txt"), "github.com/oak\nhinge").unwrap();
+    let state = State {
+        panes: pane(vec![rig.file("one/gate.txt")], 1),
+        ..State::default()
+    };
+    let (workspace, mut window) = rig.open(state, cx);
+    let hub = workspace.read_with(&window, |this, _| this.hub.clone());
+    hub.update(&mut window, |hub, _| {
+        hub.settings.links_in = LinksIn::Windows
+    });
+    for (keys, wanted) in [
+        ("ctrl-home", None),
+        ("shift-end", Some("https://github.com/oak")),
+        (
+            "ctrl-a",
+            Some("https://www.google.com/search?q=github.com%2Foak+hinge"),
+        ),
+    ] {
+        workspace.update_in(&mut window, |this, window, cx| {
+            let file = this.tabs[0].id;
+            this.activate(Some(file), window, cx);
+        });
+        window.run_until_parked();
+        window.simulate_keystrokes(keys);
+        window.simulate_keystrokes("ctrl-alt-g");
+        window.run_until_parked();
+        assert_eq!(window.opened_url().as_deref(), wanted);
+    }
+    drop(hub);
+    window.executor().advance_clock(Duration::from_secs(60));
+    window.run_until_parked();
     done(rig, workspace, window);
 }

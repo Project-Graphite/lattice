@@ -108,6 +108,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         &["alt-k"],
     ),
     shortcut(
+        "lattice::OpenSelected",
+        "Open the selected text in the browser",
+        &["ctrl-alt-g"],
+    ),
+    shortcut(
         "lattice::TurnSession",
         "Switch between the conversation and its terminal",
         &["ctrl-shift-i"],
@@ -173,6 +178,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut("lattice::ShowGit", "Show Git", &["ctrl-shift-g"]),
     shortcut("lattice::ShowScripts", "Show scripts", &["ctrl-shift-r"]),
     shortcut("lattice::Save", "Save the open file", &["ctrl-s"]),
+    shortcut("lattice::SaveAll", "Save all files", &["ctrl-alt-s"]),
     shortcut(
         "lattice::SplitRight",
         "Split right, or down in a tall window",
