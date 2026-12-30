@@ -125,7 +125,7 @@ impl Home {
         });
     }
 
-    fn open(&self, id: &str, start: Option<Start>) -> Seen {
+    pub fn open(&self, id: &str, start: Option<Start>) -> Seen {
         let seen = Arc::new(Mutex::new(Shown::new()));
         let told = seen.clone();
         let line = self.keeper.open(id.to_owned(), start, move |news| {
@@ -203,7 +203,7 @@ impl Home {
     }
 }
 
-struct Shown {
+pub struct Shown {
     term: Term<VoidListener>,
     parser: Processor,
     screen: Option<Screen>,
@@ -255,7 +255,7 @@ impl Shown {
         self.term.bounds_to_string(first, last)
     }
 
-    fn has_prompt(&self) -> bool {
+    pub fn has_prompt(&self) -> bool {
         self.text().trim_end().ends_with('>')
     }
 
@@ -264,13 +264,13 @@ impl Shown {
     }
 }
 
-struct Seen {
-    line: Line,
+pub struct Seen {
+    pub line: Line,
     seen: Arc<Mutex<Shown>>,
 }
 
 impl Seen {
-    fn until(&self, what: &str, ready: impl Fn(&Shown) -> bool) {
+    pub fn until(&self, what: &str, ready: impl Fn(&Shown) -> bool) {
         let started = Instant::now();
         while !ready(&locked(&self.seen)) {
             assert!(

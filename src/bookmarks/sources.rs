@@ -222,12 +222,20 @@ fn read_once(folder: &Path, scratch: &Path) -> Result<Reading, String> {
 }
 
 pub fn read(folder: &Path, scratch: &Path) -> Result<Reading, String> {
+    read_between(folder, scratch, || thread::sleep(BETWEEN_TRIES))
+}
+
+pub(super) fn read_between(
+    folder: &Path,
+    scratch: &Path,
+    mut waits: impl FnMut(),
+) -> Result<Reading, String> {
     let mut reading = read_once(folder, scratch);
     for _ in 1..TRIES {
         if reading.is_ok() {
             break;
         }
-        thread::sleep(BETWEEN_TRIES);
+        waits();
         reading = read_once(folder, scratch);
     }
     reading

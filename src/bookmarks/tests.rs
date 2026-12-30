@@ -1,4 +1,4 @@
-use super::sources::{Reading, firefox_profiles, icons, read};
+use super::sources::{Reading, firefox_profiles, icons, read, read_between};
 use super::*;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -543,12 +543,15 @@ fn a_file_its_browser_is_writing_is_read_a_moment_later() {
         json!({"roots": {"bookmark_bar": folder("bar", &[page("Docs", "https://a.test/")])}});
     let whole = whole.to_string();
     fs::write(&file, &whole[..whole.len() / 2]).unwrap();
-    let writing = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        fs::write(&file, whole).unwrap();
+    let mut waited = 0;
+    let reading = read_between(&profile.folder, &profile.scratch, || {
+        waited += 1;
+        if waited == 3 {
+            fs::write(&file, &whole).unwrap();
+        }
     });
-    assert_eq!(names(&profile.read().unwrap()), [(None, "Docs")]);
-    writing.join().unwrap();
+    assert_eq!(names(&reading.unwrap()), [(None, "Docs")]);
+    assert_eq!(waited, 3);
 }
 
 #[cfg(windows)]
