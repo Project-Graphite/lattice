@@ -58,8 +58,16 @@ terminal and in conversation view, Antigravity only in conversation view. With t
   never from the web or a network path, and a link that leads out of those folders is refused. Two pictures can be shown
   as before and after. Lattice keeps earlier versions of the board beside it, for you to look back at. The agent can't
   read or change them
+- put its own work on the board all agents at the round table share, change it and take it away, and read everybody's.
+  From each other session it reads there, it gets the agent, the title, the folder and the items, or the title and what
+  Lattice shows it is doing. It gets only sessions that the round table of its own workspace shows, and it can't change
+  the work of another agent
 - close the web tabs and terminals it opened itself, until you click or type in one, pin it or use its address bar. Your
   own tabs stay open
+
+Claude Code hears that its board still stands with every message, and Codex and Antigravity when Lattice starts,
+resumes or takes over their session. Lattice tells Codex in the description of its tools and Antigravity in its system
+prompt. Antigravity in its own terminal has none of these tools.
 
 Access is limited to the session's workspace and never includes private tabs. Each agent asks for permission by its own
 rules. Claude Code never asks about the board, which cannot change anything outside Lattice, or before it closes what it

@@ -35,7 +35,6 @@ const asking = new Map()
 const shown = new Map()
 const streamed = new Map()
 const questions = new Map()
-const comments = new Map()
 const answers = new Map()
 const tasks = new Map()
 const wakes = new Map()
@@ -259,10 +258,8 @@ async function halt($, id) {
 }
 
 async function comment($, { id, text, about }) {
-  if (about) comments.set(text, about)
-  const entered = await $.prompt.submit({ text, asUser: true, ...(!about && { wait: false }) }).catch(() => ({ drop: true }))
+  const entered = await $.prompt.submit({ text: about ? `${about}\n\n${text}` : text, asUser: true, ...(!about && { wait: false }) }).catch(() => ({ drop: true }))
   tell({ k: entered.drop ? 'returned' : 'took', id })
-  comments.delete(text)
 }
 
 async function listen($, mine) {
@@ -351,8 +348,8 @@ async function consult($, asked, signal) {
   return {}
 }
 
-async function board($, { action, title, parts, changes }) {
-  const { seen } = await post($, { role: 'see', at: crypto.randomUUID(), what: 'board', session: await $.session.id(), action, title, parts, changes }).catch(() => ({}))
+async function board($, { action, title, parts, changes, table }) {
+  const { seen } = await post($, { role: 'see', at: crypto.randomUUID(), what: 'board', session: await $.session.id(), action, title, parts, changes, table }).catch(() => ({}))
   return seen
 }
 
@@ -380,8 +377,7 @@ export function register(on) {
   on('prompt.submit', async ($, e, next) => {
     const isTold = beside && !e.command && e.origin.kind === 'composer' && !e.text.includes('<open_file>')
     const released = release(e.text, !e.turnId)
-    const told = isTold ? beside : comments.get(e.text)
-    const entered = await next(told ? { ...e, context: [...(e.context ?? []), told] } : e)
+    const entered = await next(isTold ? { ...e, context: [...(e.context ?? []), beside] } : e)
     for (const retry of released) Object.assign(retry, entered?.drop ? { isGranted: false, isLast: false } : { entered })
     return entered
   })

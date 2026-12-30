@@ -1,4 +1,5 @@
 use super::TOOLS;
+use crate::board;
 use crate::direct::bridge::Caller;
 use serde_json::{Map, Value, json};
 use std::io::{self, Write};
@@ -13,7 +14,6 @@ const SPOKEN: &str = "2025-06-18";
 const RECALLS_WITHIN: Duration = Duration::from_secs(2);
 const SHORTEST_PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(4);
-const ABOUT: &str = "Lattice is the program the person works in. These tools reach what is open beside this conversation there: its web pages, terminals, files and a board you draw for them. Use the board on your own when work has several parts to follow.";
 
 fn message(what: &str, input: Value) -> Value {
     static ASKED: AtomicU64 = AtomicU64::new(0);
@@ -50,10 +50,12 @@ fn result(answer: io::Result<Value>) -> Value {
     json!({"content": content, "isError": false})
 }
 
-fn recalled(caller: &Arc<Caller>) -> Option<String> {
+fn introduced(caller: &Arc<Caller>) -> Option<String> {
     let (tells, told) = channel();
     let caller = caller.clone();
-    thread::spawn(move || tells.send(caller.say(&message("board", json!({"action": "recall"})))));
+    thread::spawn(move || {
+        tells.send(caller.say(&message("board", json!({"action": "introduce"}))))
+    });
     let told = told.recv_timeout(RECALLS_WITHIN).ok()?.ok()?;
     let told = told["seen"].as_str().filter(|told| !told.is_empty())?;
     Some(told.to_owned())
@@ -62,12 +64,12 @@ fn recalled(caller: &Arc<Caller>) -> Option<String> {
 fn answer(caller: &Arc<Caller>, method: &str, params: &Value) -> Result<Value, (i64, String)> {
     match method {
         "initialize" => {
-            let about = [ABOUT.to_owned()].into_iter().chain(recalled(caller));
+            let about = introduced(caller).unwrap_or_else(board::about);
             Ok(json!({
                 "protocolVersion": params["protocolVersion"].as_str().unwrap_or(SPOKEN),
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": super::SERVER, "version": env!("CARGO_PKG_VERSION")},
-                "instructions": about.collect::<Vec<_>>().join("\n\n"),
+                "instructions": about,
             }))
         }
         "ping" => Ok(json!({})),

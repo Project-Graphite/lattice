@@ -2,7 +2,7 @@ use super::composer::quoted;
 use super::parts::{quiet, small_button};
 use super::saying::Piece;
 use super::{icon, tool};
-use crate::board::OnBoard;
+use crate::board::{Comment, OnBoard, Went};
 use crate::theme::{corner, ink};
 use crate::{files, wsl};
 use gpui_kit::assets::IconName;
@@ -102,6 +102,19 @@ impl Remark {
             text: self.told(folder),
             is_own: true,
         }
+    }
+
+    pub fn comment(&self) -> Option<Comment> {
+        let At::Board(on, at_ms) = &self.at else {
+            return None;
+        };
+        Some(Comment {
+            at_ms: *at_ms,
+            on: on.clone(),
+            quote: self.quote.clone(),
+            words: self.words.clone(),
+            went: Went::Unsent,
+        })
     }
 
     pub fn drop_it(&mut self, cx: &mut Context<Self>) {

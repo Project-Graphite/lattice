@@ -25,7 +25,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+pub(in crate::ui) use commenting::Shown;
 pub(super) use comparing::{Pair, nudged};
+pub(in crate::ui) use copying::card as in_words;
+pub(in crate::ui) use placing::{glyph, label, told};
 
 mod asking;
 mod commenting;
@@ -383,7 +386,7 @@ impl BoardView {
             )
     }
 
-    fn mark(state: Standing, cx: &App) -> Icon {
+    pub(in crate::ui) fn mark(state: Standing, cx: &App) -> Icon {
         let ink = ink(cx);
         let (glyph, color) = match state {
             Standing::Done => (IconName::Check, ink.positive),
@@ -861,9 +864,28 @@ impl SessionTab {
         let data = &self.hub.read(cx).paths.data;
         let kept = self.id.as_ref().and_then(|id| Kept::of(data, id));
         self.show_board(kept, cx);
+        self.follow_on_table(cx);
+    }
+
+    fn draw_on_table(&mut self, key: String, said: &Value, cx: &mut Context<Self>) {
+        let session = said["session"].as_str().unwrap_or_default();
+        let answer = self
+            .hub
+            .update(cx, |hub, cx| hub.draw_on_table(said, session, cx));
+        if self.id.as_deref() == Some(session) {
+            self.follow_on_table(cx);
+        }
+        self.tell_agent(Command::Seen {
+            key,
+            seen: answer.unwrap_or_else(|problem| problem),
+            picture: None,
+        });
     }
 
     pub(super) fn draw_board(&mut self, key: String, said: &Value, cx: &mut Context<Self>) {
+        if said["table"] == true {
+            return self.draw_on_table(key, said, cx);
+        }
         let data = self.hub.read(cx).paths.data.clone();
         let session = said["session"].as_str().unwrap_or_default();
         let answer = board::answer(said, &data, session, now_ms());

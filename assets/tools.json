@@ -326,7 +326,7 @@
   {
     "name": "board",
     "title": "Board",
-    "why": "It draws the board beside this conversation",
+    "why": "It draws the board beside this conversation or at the round table",
     "reads": true,
     "asks": false,
     "always": true,
@@ -342,6 +342,10 @@
             "remove"
           ],
           "description": "show puts this board in place of the last one, which the person can still look back at, change alters only what is in changes, read returns what stands on it, with answers and the questions still waiting, remove takes it away"
+        },
+        "table": {
+          "type": "boolean",
+          "description": "Acts on the board that all agents at the round table share. Put work there that the others should know about, not every small step. change adds, alters or removes your own items only, read shows everybody's, remove takes yours away"
         },
         "title": {
           "type": "string",

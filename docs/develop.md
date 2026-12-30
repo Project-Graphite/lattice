@@ -28,7 +28,7 @@ On Windows, `lattice.exe --keepers` returns the number of sessions that are stil
 | `src/direct/`, `src/socket.rs`, `assets/claude/` | Live conversation connections: Claude Code's plugin and socket, Codex and Antigravity protocols, session copying and side questions |
 | `assets/tools.json`, `src/tools.rs`, `src/tools/`, `src/ui/session/desk.rs` | The tools every agent gets, described once: Claude Code's plugin and the MCP server for Codex and Antigravity both read them |
 | `src/ui/web/agent.rs`, `src/ui/web/input.rs`, `src/engine/watch.rs` | How an agent reads and uses a web tab: page text, mouse and keyboard input, and the page's log |
-| `src/board.rs`, `src/board/`, `src/ui/session/board.rs`, `src/ui/session/board/`, `src/ui/session/following.rs`, `src/ui/session/figures.rs` | Visual board beside a conversation: data model, storage, folding, comments, answers, pictures, two pictures compared, earlier versions, keyboard, cards that open a file or follow a terminal, pull request, helper or background command, and rendering |
+| `src/board.rs`, `src/board/`, `src/ui/session/board.rs`, `src/ui/session/board/`, `src/ui/session/following.rs`, `src/ui/session/figures.rs` | Visual board beside a conversation: data model, storage, folding, comments, answers, pictures, two pictures compared, earlier versions, the shared board of the round table, keyboard, cards that open a file or follow a terminal, pull request, helper or background command, and rendering |
 | `src/setup/` | Reads and updates each agent's configuration through the agent's CLI |
 | `src/terminal/` | Terminal emulation: ConPTY, screen buffer, input, links, command markers, prompt selection and question detection |
 | `src/keeper/`, `src/terminal/kept.rs`, `src/ui/session/kept.rs`, `src/ui/workspace/returning.rs` | The process that keeps terminals running while Lattice restarts, its messages, and how sessions return to their tabs (Windows) |
@@ -44,7 +44,7 @@ On Windows, `lattice.exe --keepers` returns the number of sessions that are stil
 | `src/panes.rs`, `src/groups.rs` | Split pane layout, tab drop targets and session groups |
 | `src/councils.rs`, `src/councils/` | Detects child agents started by another session from running processes |
 | `src/seats.rs` | Round table seating and per-session helpers |
-| `src/ui/table.rs`, `src/ui/table/` | Round table page: tables, places, and the work that crosses a table |
+| `src/ui/table.rs`, `src/ui/table/` | Round table page: tables, places, the work that crosses a table, and the board agents share |
 | `src/ui/play.rs`, `src/ui/toss.rs` | Round table physics: throwing, shaking and stacking characters, toys, knocks and character reactions |
 | `src/ui/companions.rs`, `src/ui/companions/` | Companions along the bottom of the window and how the pets are drawn |
 | `src/installing.rs` | Official install commands, sign-in flows and sign-in status for each agent |

@@ -66,9 +66,9 @@ impl SessionTab {
             }
             Event::Sees { key, surrounding } => self.tell_surrounding(key, surrounding, cx),
             Event::Draws { key, mut said } => {
-                let is_recalled = said["action"] == "recall";
+                let is_told = said["action"] == "introduce";
                 let Some(id) = &self.id else {
-                    let seen = match is_recalled {
+                    let seen = match is_told {
                         true => "",
                         false => "This conversation has just begun. Draw the board in a moment",
                     };

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 const HELPER_QUIET: Duration = Duration::from_secs(600);
 const TAIL: u64 = 65_536;
-const BAR_MS: u64 = 86_400_000;
+pub const BAR_MS: u64 = 86_400_000;
 const BAR_KEPT: usize = 6;
 const AWAKE_MS: u64 = 3 * 3_600_000;
 
@@ -96,6 +96,15 @@ pub struct Scene {
     pub over: Vec<Party>,
     pub lounge: Vec<Seat>,
     pub bar: Vec<Seat>,
+}
+
+impl Scene {
+    pub fn awake(&self) -> impl Iterator<Item = &Seat> {
+        self.parties
+            .iter()
+            .flat_map(|party| party.head.iter().chain(&party.guests))
+            .chain(&self.lounge)
+    }
 }
 
 pub fn helpers(leads: &[(String, PathBuf)]) -> Vec<Helper> {

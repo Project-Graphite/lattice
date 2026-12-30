@@ -47,6 +47,7 @@ pub struct Antigravity {
     id: String,
     folder: String,
     servers: Vec<Value>,
+    about: String,
     known: Status,
     status: Status,
     offers: Offers,
@@ -265,8 +266,8 @@ impl Antigravity {
         }
     }
 
-    pub fn with(mut self, servers: Vec<Value>) -> Self {
-        self.servers = servers;
+    pub fn with(mut self, servers: Vec<Value>, about: String) -> Self {
+        (self.servers, self.about) = (servers, about);
         self
     }
 
@@ -291,10 +292,12 @@ impl Antigravity {
     }
 
     fn resume(&mut self, out: &mut Out) {
-        let call = out.ask(
-            "session/resume",
-            json!({"sessionId": self.id, "cwd": self.folder, "mcpServers": self.servers}),
-        );
+        let mut asked =
+            json!({"sessionId": self.id, "cwd": self.folder, "mcpServers": self.servers});
+        if !self.about.is_empty() {
+            asked["_meta"] = json!({"antigravity": {"systemPrompt": {"append": self.about}}});
+        }
+        let call = out.ask("session/resume", asked);
         self.waits = Some((call, Waits::Resume));
     }
 
@@ -934,8 +937,12 @@ impl Protocol for Antigravity {
 
     fn obey(&mut self, command: Command, out: &mut Out) {
         match command {
-            Command::Join { servers, known } => {
-                (self.servers, self.known) = (servers, known);
+            Command::Join {
+                servers,
+                about,
+                known,
+            } => {
+                (self.servers, self.about, self.known) = (servers, about, known);
                 self.is_ahead = false;
                 if self.waits.is_none() {
                     self.resume(out);
@@ -1254,6 +1261,7 @@ mod tests {
         };
         let join = || Command::Join {
             servers: vec![json!({"name": "lattice"})],
+            about: String::new(),
             known: mode("plan"),
         };
         let resumes = |id: u64| {
@@ -1289,6 +1297,21 @@ mod tests {
         talk.lines();
         talk.hear(hello);
         assert_eq!(talk.lines(), [resumes(2)]);
+    }
+
+    #[test]
+    fn what_stands_on_the_board_is_said_where_the_person_does_not_see_it() {
+        let known = Status::default();
+        let agent = Antigravity::new("s1".to_owned(), "work".to_owned(), known);
+        let mut talk = Talk {
+            agent: agent.with(Vec::new(), "Your board stands".to_owned()),
+            out: Out::default(),
+        };
+        talk.agent.begin(&mut talk.out);
+        talk.lines();
+        talk.hear(json!({"id": 1, "result": {"agentInfo": {"version": "1.6.4"}}}));
+        let append = json!({"antigravity": {"systemPrompt": {"append": "Your board stands"}}});
+        assert_eq!(talk.lines()[0]["params"]["_meta"], append);
     }
 
     #[test]

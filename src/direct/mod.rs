@@ -321,6 +321,7 @@ pub struct Offer {
 pub enum Command {
     Join {
         servers: Vec<Value>,
+        about: String,
         known: Status,
     },
     Send {

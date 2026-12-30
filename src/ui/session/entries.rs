@@ -116,7 +116,8 @@ impl SessionTab {
         let board = self.board.as_ref().map(|board| board.read(cx));
         let marks = cards.iter().enumerate().map(|(nth, card)| {
             let (tab, shown) = (cx.weak_entity(), card.clone());
-            let place = board.and_then(|board| board.place_of(card));
+            let place = self.place_on_table(card, cx);
+            let place = place.or_else(|| board?.place_of(card));
             let mark = h_flex()
                 .id(("on-card", index * 100 + nth))
                 .min_w_0()

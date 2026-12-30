@@ -9,6 +9,7 @@ use std::{fs, io};
 mod earlier;
 pub mod pictures;
 mod spots;
+pub mod table;
 
 pub use earlier::Earlier;
 pub use spots::{Comment, Fold, Holds, Kind, Moves, OnBoard, Section, Spot, Went, mark};
@@ -19,6 +20,9 @@ const CHOICES: RangeInclusive<usize> = 2..=4;
 const LINE: usize = 200;
 const PICTURES: usize = 6;
 const PATH: usize = 1024;
+const TITLE: usize = 40;
+const ABOUT: &str = "Lattice is the program the person works in. These tools reach its web pages, terminals, files and your board beside this conversation. That board stays after a summary or a restart: if you drew one, read it first.";
+const HABIT: &str = "Use the board on your own when work has several parts to follow.";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -278,17 +282,7 @@ impl Board {
     }
 
     fn altered(mut self, said: &Value) -> Result<Self, String> {
-        let changes = match &said["changes"] {
-            Value::String(changes) => serde_json::from_str(changes),
-            changes => serde_json::from_value::<Vec<Alteration>>(changes.clone()),
-        };
-        let changes = changes.map_err(|problem| {
-            format!("Say in changes what to alter, as a list: {problem}. Nothing was changed")
-        })?;
-        if changes.is_empty() {
-            return Err("Say in changes what to alter. Nothing was changed".to_owned());
-        }
-        for change in changes {
+        for change in Alteration::all_in(said)? {
             self.alter(change)
                 .map_err(|problem| format!("{problem}. Nothing was changed"))?;
         }
@@ -526,6 +520,20 @@ impl Card {
 }
 
 impl Alteration {
+    fn all_in(said: &Value) -> Result<Vec<Self>, String> {
+        let changes = match &said["changes"] {
+            Value::String(changes) => serde_json::from_str(changes),
+            changes => serde_json::from_value::<Vec<Self>>(changes.clone()),
+        };
+        let changes = changes.map_err(|problem| {
+            format!("Say in changes what to alter, as a list: {problem}. Nothing was changed")
+        })?;
+        if changes.is_empty() {
+            return Err("Say in changes what to alter. Nothing was changed".to_owned());
+        }
+        Ok(changes)
+    }
+
     fn write(self, card: &mut Card) {
         let kept = |new: Option<String>, old: &mut Option<String>| {
             if let Some(new) = new {
@@ -620,6 +628,23 @@ impl Kept {
         asked.any(|section| self.answer_to(&section.spot).is_none())
     }
 
+    fn next(old: Option<Self>, board: Board, now: u64) -> Self {
+        let is_closed = old.as_ref().is_some_and(|old| old.is_closed);
+        let carried = old.as_ref().map(|old| old.carried(&board));
+        let (folds, opened, comments) = carried.unwrap_or_default();
+        let same = old.filter(|old| old.board == board);
+        same.unwrap_or(Self {
+            board,
+            changed_ms: now,
+            is_closed,
+            has_news: is_closed,
+            folds,
+            opened,
+            comments,
+            drawn_again: BTreeSet::new(),
+        })
+    }
+
     fn read(&self) -> String {
         let mut told = json!(self.board);
         let mut waiting = Vec::new();
@@ -654,6 +679,57 @@ impl Kept {
     }
 }
 
+fn recalled(kept: Option<&Kept>, work: Option<&Kept>) -> String {
+    let work = work.map(table::recalled);
+    let told = kept.map(Kept::recalled).into_iter().chain(work);
+    told.collect::<Vec<_>>().join("\n\n")
+}
+
+pub fn about() -> String {
+    [ABOUT, HABIT].join("\n\n")
+}
+
+pub fn introduced(data: &Path, session: &str) -> String {
+    let kept = Kept::of(data, session);
+    let work = table::of(data, session);
+    let first = match (&kept, &work) {
+        (None, None) => return about(),
+        (None, Some(_)) => "Your work still stands on the round table's board in Lattice, the program the person works in. Read it with board and table before you change it. These tools also reach its web pages, terminals and files.".to_owned(),
+        (Some(kept), _) => format!(
+            "Your board \"{}\" still stands beside this conversation in Lattice, the program the person works in. Read it with board before you change it. These tools also reach its web pages, terminals and files.",
+            spots::short(&kept.board.title, TITLE)
+        ),
+    };
+    [
+        first,
+        HABIT.to_owned(),
+        recalled(kept.as_ref(), work.as_ref()),
+    ]
+    .join("\n\n")
+}
+
+pub fn copy(data: &Path, from: &str, to: &str, until_ms: u64) -> io::Result<()> {
+    let Some(mut kept) = Kept::of(data, from) else {
+        return Ok(());
+    };
+    for card in kept.board.cards_mut() {
+        let pull = card.follows.take().and_then(|follows| follows.pull);
+        card.follows = pull.map(|pull| Follows {
+            pull: Some(pull),
+            ..Follows::default()
+        });
+    }
+    kept.comments.retain(|comment| {
+        comment.on.answer.is_some()
+            && !comment.on.is_gone
+            && comment.went == Went::Answered
+            && comment.at_ms < until_ms
+    });
+    kept.has_news = false;
+    kept.drawn_again.clear();
+    kept.keep(data, to)
+}
+
 fn delete(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(problem) if problem.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -663,6 +739,7 @@ fn delete(path: &Path) -> io::Result<()> {
 
 pub fn forget(data: &Path, session: &str) -> io::Result<()> {
     delete(&place(data, session))?;
+    delete(&place(data, &table::key(session)))?;
     delete(&earlier::place(data, session))
 }
 
@@ -690,22 +767,9 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
                 Earlier::note(data, session, kept, Some(&board)).map_err(unkept)?;
             }
             let is_closed = kept.as_ref().is_some_and(|kept| kept.is_closed);
-            let carried = kept.as_ref().map(|kept| kept.carried(&board));
-            let (folds, opened, comments) = carried.unwrap_or_default();
-            let same = kept.filter(|kept| kept.board == board);
-            let next = same.unwrap_or(Kept {
-                board,
-                changed_ms: now,
-                is_closed,
-                has_news: is_closed,
-                folds,
-                opened,
-                comments,
-                drawn_again: BTreeSet::new(),
-            });
             Kept {
                 drawn_again,
-                ..next
+                ..Kept::next(kept, board, now)
             }
             .keep(data, session)
             .map_err(unkept)?;
@@ -729,7 +793,8 @@ pub fn answer(said: &Value, data: &Path, session: &str, now: u64) -> Result<Stri
                 .map_err(|problem| format!("Lattice could not remove the board: {problem}"))?;
             "The board is gone".to_owned()
         }
-        Some("recall") => kept.as_ref().map(Kept::recalled).unwrap_or_default(),
+        Some("recall") => recalled(kept.as_ref(), table::of(data, session).as_ref()),
+        Some("introduce") => introduced(data, session),
         _ => return Err("The action is show, change, read or remove".to_owned()),
     })
 }
@@ -895,6 +960,7 @@ mod tests {
             spot: asked.unwrap().spot.clone(),
             is_gone: false,
             answer: Some(choice.to_owned()),
+            is_at_table: false,
         };
         kept.comments = vec![Comment {
             at_ms: 7,
@@ -950,6 +1016,95 @@ mod tests {
         let gone = json!([{"card": "Which fruit first?", "remove": true}]);
         says(json!({"action": "change", "changes": gone}));
         assert!(!says(json!({"action": "read"})).contains("Which fruit first?"));
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn the_first_line_an_agent_is_told_fits_what_codex_shows_of_it() {
+        let data = folder("board-introduced");
+        let first = |session: &str| {
+            let told = introduced(&data, session);
+            let line = told.lines().next().unwrap().to_owned();
+            assert!(line.chars().count() <= 250, "{line}");
+            line
+        };
+        assert_eq!(first("gate"), ABOUT);
+        assert!(introduced(&data, "gate").ends_with(HABIT));
+        let work = json!({"action": "change", "changes": [{"text": "Mow"}]});
+        let (work, _) = table::change(&work, None, 7).unwrap();
+        table::keep(&data, "gate", work.as_ref()).unwrap();
+        assert!(first("gate").starts_with("Your work still stands on the round table"));
+        for title in ["Harvest", &"A very long title ".repeat(9), &"🍐".repeat(99)] {
+            answer(&shown(title), &data, "gate", 7).unwrap();
+            assert!(first("gate").starts_with("Your board \""));
+        }
+        let told = introduced(&data, "gate");
+        assert!(told.contains("remove it when it no longer helps") && told.contains("\"Mow\""));
+        let recalled = answer(&json!({"action": "recall"}), &data, "gate", 7).unwrap();
+        assert!(told.ends_with(&recalled));
+        forget(&data, "gate").unwrap();
+        assert_eq!(first("gate"), ABOUT);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_copy_gets_the_board_without_what_is_still_on_its_way() {
+        let data = folder("board-copied");
+        copy(&data, "gate", "copy", 50).unwrap();
+        assert!(Kept::of(&data, "copy").is_none());
+        let parts = json!([
+            {"question": asked(&["Plums", "Figs"])},
+            {"timeline": [
+                {"text": "Test", "state": "doing", "follows": {"terminal": 3}},
+                {"text": "Land", "state": "waiting", "follows": {"pull": 4}},
+            ]},
+        ]);
+        let board = json!({"action": "show", "title": "Harvest", "parts": parts});
+        answer(&board, &data, "gate", 7).unwrap();
+        let mut stood = Kept::of(&data, "gate").unwrap();
+        stood.turn(&stood.board.sections()[1].spot.clone());
+        (stood.has_news, stood.is_closed) = (true, true);
+        stood.drawn_again.insert("b7".to_owned());
+        let mut keeps = |went: Went, at_ms: u64, answer: Option<&str>| {
+            stood.comments = vec![Comment {
+                at_ms,
+                on: OnBoard {
+                    title: "Harvest".to_owned(),
+                    spot: stood.board.sections()[0].spot.clone(),
+                    is_gone: false,
+                    answer: answer.map(str::to_owned),
+                    is_at_table: false,
+                },
+                quote: String::new(),
+                words: "Figs".to_owned(),
+                went,
+            }];
+            stood.keep(&data, "gate").unwrap();
+            copy(&data, "gate", "copy", 50).unwrap();
+            assert_eq!(Kept::of(&data, "gate").unwrap(), stood);
+            Kept::of(&data, "copy").unwrap().comments.len()
+        };
+        assert_eq!(keeps(Went::Answered, 40, Some("Figs")), 1);
+        assert_eq!(keeps(Went::Answered, 60, Some("Figs")), 0);
+        assert_eq!(keeps(Went::Sent, 40, Some("Figs")), 0);
+        assert_eq!(keeps(Went::Unsent, 40, Some("Figs")), 0);
+        assert_eq!(keeps(Went::Answered, 40, None), 0);
+        let copied = Kept::of(&data, "copy").unwrap();
+        assert_eq!((copied.has_news, copied.is_closed), (false, true));
+        assert!(copied.drawn_again.is_empty() && copied.awaits());
+        assert_eq!(copied.folds, stood.folds);
+        let states = |kept: &Kept| {
+            kept.board
+                .cards()
+                .map(|card| card.state)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(states(&copied), states(&stood));
+        let pull = Follows {
+            pull: Some(4),
+            ..Follows::default()
+        };
+        assert_eq!(copied.board.followed(), HashSet::from([pull]));
         fs::remove_dir_all(data).unwrap();
     }
 
