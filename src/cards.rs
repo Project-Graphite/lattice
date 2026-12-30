@@ -91,6 +91,33 @@ pub fn start(cx: &mut App) {
     let heard = Mailbox::new();
     listen(heard.clone(), cx);
     cx.set_global(Cards(heard));
+    #[cfg(windows)]
+    {
+        use crate::theme::ink;
+
+        colours(ink(cx)).wear();
+        cx.observe_global::<gpui_kit::component::Theme>(|cx| colours(ink(cx)).wear())
+            .detach();
+    }
+}
+
+#[cfg(windows)]
+fn colours(ink: &crate::theme::Ink) -> graphite_notifications::Colours {
+    use crate::shades::{mix, number_of};
+
+    let surface = number_of(ink.overlay);
+    let on_card = |colour: gpui_kit::Hsla| mix(surface, number_of(colour), colour.a);
+    graphite_notifications::Colours {
+        surface,
+        ink: on_card(ink.text),
+        muted: on_card(ink.muted),
+        outline: on_card(ink.outline_strong),
+        raised: on_card(ink.raised),
+        pointed: mix(on_card(ink.raised), on_card(ink.text), 0.1),
+        field: on_card(ink.background),
+        done: on_card(ink.positive),
+        warning: on_card(ink.warning),
+    }
 }
 
 #[cfg(windows)]
@@ -215,6 +242,47 @@ pub fn dismiss(tag: &str, cx: &App) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(windows)]
+    #[gpui_kit::test]
+    fn notifications_wear_every_theme_and_stay_readable(cx: &mut gpui_kit::TestAppContext) {
+        use crate::settings::{Appearance, ThemeName};
+        use crate::shades::contrast;
+        use crate::theme;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::init(Default::default(), cx);
+            let mut worn = Vec::new();
+            for name in ThemeName::ALL
+                .into_iter()
+                .filter(|name| *name != ThemeName::Own)
+            {
+                for appearance in [Appearance::Dark, Appearance::Light] {
+                    theme::set((name, appearance), cx);
+                    let card = colours(theme::ink(cx));
+                    for (words, behind, least) in [
+                        (card.ink, card.surface, 4.5),
+                        (card.muted, card.surface, 4.5),
+                        (card.ink, card.raised, 4.5),
+                        (card.ink, card.pointed, 4.5),
+                        (card.ink, card.field, 4.5),
+                        (card.muted, card.pointed, 3.),
+                        (card.done, card.surface, 3.),
+                        (card.warning, card.surface, 3.),
+                    ] {
+                        let between = contrast(words, behind);
+                        assert!(
+                            between >= least,
+                            "{name:?}: #{words:06X} on #{behind:06X} is {between:.2}"
+                        );
+                    }
+                    assert!(!worn.contains(&card), "{name:?} looks like another theme");
+                    worn.push(card);
+                }
+            }
+        });
+    }
 
     #[test]
     fn a_button_answers_the_request_it_was_shown_for() {
