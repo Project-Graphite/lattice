@@ -156,6 +156,7 @@ pub enum Surrounding {
     Problems(Option<String>),
     Page(PageAsk),
     Terminal(TerminalAsk),
+    Start(StartAsk),
     Show {
         file: String,
         line: Option<u32>,
@@ -170,6 +171,13 @@ pub enum Look {
     Page,
     Thing,
     Phone,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StartAsk {
+    pub prompt: String,
+    pub agent: Option<String>,
+    pub folder: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

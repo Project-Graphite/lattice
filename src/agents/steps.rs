@@ -1,9 +1,10 @@
 use super::edits::{self, Did, Kind, Line, Part};
-use super::text;
 use super::work::{self, Background, Progress, Settled, Todo};
+use super::{Agent, text};
 use crate::base64;
 use crate::direct::claude::REFUSED;
 use crate::log_text::plain;
+use crate::tools::{STARTS_ONE, started_in};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -247,8 +248,15 @@ impl Step {
         self.outcome = Some(outcome);
     }
 
+    pub fn started(&self) -> Option<(Agent, u64)> {
+        let outcome = self.outcome.as_ref()?;
+        let is_it = self.name.ends_with(STARTS_ONE) && outcome.ending == Ending::Done;
+        is_it.then(|| started_in(&outcome.output)).flatten()
+    }
+
     pub fn stands_alone(&self) -> bool {
         self.findings.is_some()
+            || self.started().is_some()
             || self.name == MAKES_A_PICTURE
                 && matches!(&self.outcome, Some(outcome) if !outcome.pictures.is_empty())
     }

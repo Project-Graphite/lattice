@@ -1,8 +1,11 @@
-use super::{Agent, launch, limits, text};
+use super::{Agent, accounts, launch, limits, text};
+use crate::git;
 use crate::settings::Settings;
+use crate::wsl;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::fs;
 use std::path::Path;
 
 const ENTRY_INDENT: usize = 6;
@@ -17,6 +20,15 @@ const UNCHECKED: [&str; 4] = [
     "--dangerously-bypass-approvals-and-sandbox",
     "bypassPermissions",
     "danger-full-access",
+];
+
+const SETS_MORE: [&str; 6] = [
+    "-c",
+    "--config",
+    "-p",
+    "--profile",
+    "--settings",
+    "--full-auto",
 ];
 
 pub struct Mode {
@@ -153,6 +165,94 @@ pub fn mode_of(agent: Agent, args: &[String]) -> Option<String> {
     let mut modes = modes(agent).iter().rev();
     let mode = modes.find(|mode| mode.flags.iter().all(is_given))?;
     Some(mode.key.to_owned())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    Plans,
+    Asks,
+    Edits,
+    Decides,
+    Everything,
+}
+
+fn reach(mode: &str) -> Option<Reach> {
+    Some(match mode {
+        "plan" => Reach::Plans,
+        "manual" | "default" | "dontAsk" | "read-only" => Reach::Asks,
+        "acceptEdits" | "accept-edits" | "workspace-write" => Reach::Edits,
+        "auto" | "approve-for-me" => Reach::Decides,
+        "skip" => Reach::Everything,
+        _ => return None,
+    })
+}
+
+fn own_reach(agent: Agent, folder: &Path, home: &Path) -> Option<Reach> {
+    let read = |file: &Path| fs::read_to_string(file).ok();
+    let root = git::place(folder).unwrap_or_else(|| folder.to_owned());
+    let near = folder.ancestors().take_while(|at| at.starts_with(&root));
+    match agent {
+        Agent::Claude => near
+            .flat_map(|at| {
+                let at = at.join(".claude");
+                [at.join("settings.json"), at.join("settings.local.json")]
+            })
+            .chain([accounts::claude_home(home).join("settings.json")])
+            .filter_map(|file| serde_json::from_str::<Value>(&read(&file)?).ok())
+            .filter_map(|said| Some(reach(said["permissions"]["defaultMode"].as_str()?)))
+            .try_fold(Reach::Asks, |most, own| Some(most.max(own?))),
+        Agent::Codex => {
+            let near = near.map(|at| at.join(".codex"));
+            let said = near.chain([accounts::codex_home(home)]);
+            let said = said.filter_map(|at| read(&at.join("config.toml")));
+            let said = said.collect::<String>();
+            let says = |word: &str| said.contains(word);
+            if ["danger", "profile", "permissions"].into_iter().any(says) {
+                None
+            } else if says("approval") {
+                Some(Reach::Decides)
+            } else {
+                Some(Reach::Edits)
+            }
+        }
+        Agent::Antigravity => None,
+    }
+}
+
+fn usual_reach(agent: Agent, args: &[String], folder: &Path, home: &Path) -> Reach {
+    let sets_it = |arg: &String| {
+        let name = long(arg.split('=').next().unwrap_or(arg));
+        SETS_MORE.contains(&name)
+            || modes(agent)
+                .iter()
+                .flat_map(|mode| mode.flags)
+                .any(|(flag, _)| *flag == name)
+    };
+    let usual = match mode_of(agent, args) {
+        Some(mode) => reach(&mode),
+        None if args.iter().any(sets_it) || wsl::split(folder).is_some() => None,
+        None => own_reach(agent, folder, home),
+    };
+    usual.unwrap_or(Reach::Everything)
+}
+
+pub fn held_to(
+    caller: Option<&str>,
+    agent: Agent,
+    args: &[String],
+    folder: &Path,
+    home: &Path,
+) -> Option<&'static str> {
+    let caller = caller.and_then(reach).unwrap_or(Reach::Asks);
+    if usual_reach(agent, args, folder, home) <= caller {
+        return None;
+    }
+    Some(match agent {
+        Agent::Codex => "read-only",
+        _ if caller == Reach::Plans => "plan",
+        Agent::Claude => "manual",
+        Agent::Antigravity => "default",
+    })
 }
 
 fn mode(agent: Agent, key: &str) -> Option<&'static Mode> {
@@ -584,5 +684,92 @@ mod tests {
             assert!(none.shown(agent, &args(&[own])).1, "{own}");
             assert!(!plan.shown(Agent::Claude, &args(&[own])).1);
         }
+    }
+
+    #[test]
+    fn nobody_starts_a_session_that_may_do_more_than_they_may() {
+        let home = std::env::temp_dir().join(format!("lattice-held-{}", std::process::id()));
+        let folder = home.join("gate");
+        for at in [
+            home.join(".claude"),
+            home.join(".codex"),
+            folder.join(".claude"),
+        ] {
+            fs::create_dir_all(at).unwrap();
+        }
+        let own = [
+            (".claude/settings.json", ""),
+            (
+                ".claude/settings.json",
+                r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+            ),
+            (
+                ".claude/settings.json",
+                r#"{"permissions":{"defaultMode":"plan"}}"#,
+            ),
+            (
+                "gate/.claude/settings.json",
+                r#"{"permissions":{"defaultMode":"acceptEdits"}}"#,
+            ),
+            (".codex/config.toml", "sandbox_mode = 'danger-full-access'"),
+            (".codex/config.toml", "approval_policy = \"never\""),
+        ];
+        let most = |agent, file: &str, said: &str| match (agent, file, said) {
+            (Agent::Claude, ".claude/settings.json", said) if said.contains("bypass") => {
+                Reach::Everything
+            }
+            (Agent::Claude, "gate/.claude/settings.json", _) => Reach::Edits,
+            (Agent::Codex, ".codex/config.toml", said) if said.contains("danger") => {
+                Reach::Everything
+            }
+            (Agent::Codex, ".codex/config.toml", _) => Reach::Decides,
+            (Agent::Codex, ..) => Reach::Edits,
+            _ => Reach::Asks,
+        };
+        let callers = Agent::ALL
+            .into_iter()
+            .flat_map(modes)
+            .map(|mode| Some(mode.key));
+        let callers = callers.chain([None, Some("custom")]).collect::<Vec<_>>();
+        for (file, said) in own {
+            fs::write(home.join(file), said).unwrap();
+            for agent in Agent::ALL {
+                let given = modes(agent).iter().map(|mode| {
+                    let flags = mode.flags.iter().flat_map(|(flag, value)| [*flag, *value]);
+                    let flags = flags.filter(|arg| !arg.is_empty()).map(str::to_owned);
+                    (flags.collect::<Vec<_>>(), reach(mode.key).unwrap())
+                });
+                let odd = match agent {
+                    Agent::Claude => ["--permission-mode=bypassPermissions", "--settings=gate"],
+                    Agent::Codex => ["--sandbox=danger-full-access", "--config=gate"],
+                    Agent::Antigravity => ["--mode=gate", "--mode"],
+                };
+                let odd = odd.map(|arg| (vec![arg.to_owned()], Reach::Everything));
+                let given = given
+                    .chain(odd)
+                    .chain([(Vec::new(), most(agent, file, said))]);
+                for (args, usual) in given {
+                    for caller in &callers {
+                        let may = caller.and_then(reach).unwrap_or(Reach::Asks);
+                        let least = if agent == Agent::Codex {
+                            Reach::Asks
+                        } else {
+                            Reach::Plans
+                        };
+                        let held = held_to(*caller, agent, &args, &folder, &home);
+                        let gets = held.map_or(usual, |mode| reach(mode).unwrap());
+                        let about = format!("{caller:?} {agent:?} {args:?} {file} {said}");
+                        assert!(gets <= may.max(least), "{about}");
+                        assert!(
+                            held.is_none() || usual > may || agent == Agent::Antigravity,
+                            "{about}"
+                        );
+                        assert!(may < Reach::Everything || held.is_none(), "{about}");
+                    }
+                }
+            }
+            fs::remove_file(home.join(file)).unwrap();
+        }
+        fs::remove_dir_all(&home).unwrap();
     }
 }

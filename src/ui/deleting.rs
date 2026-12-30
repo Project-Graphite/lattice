@@ -98,6 +98,7 @@ impl Hub {
         self.state.names.remove(id);
         self.state.unread.remove(id);
         self.state.copies.remove(id);
+        self.state.begun.remove(id);
         for order in [&mut self.state.pinned_order, &mut self.state.session_order] {
             order.retain(|known| known != id);
         }

@@ -156,6 +156,36 @@
     "searchHint": "read web page browser tab screenshot Lattice"
   },
   {
+    "name": "start_conversation",
+    "why": "It starts a new conversation with an agent in a tab of its own",
+    "reads": false,
+    "asks": true,
+    "runs": true,
+    "description": "Starts a new conversation with an agent in Lattice, the program the person works in, as if they had pressed plus and sent the first message themselves. It opens in a tab behind the others and belongs to the person: its answers never come back to you, so tell them it is there and do not wait for it. The agent there knows nothing of this conversation. It starts with the person's own settings, and may do no more than you may.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "maxLength": 8000,
+          "description": "The first message, with everything the agent needs to know. It cannot begin with /, ! or @."
+        },
+        "agent": {
+          "type": "string",
+          "enum": ["claude", "codex", "antigravity"],
+          "description": "The same agent as you when left out."
+        },
+        "folder": {
+          "type": "string",
+          "description": "Where it works. The folder of this conversation when left out."
+        }
+      },
+      "required": ["prompt"]
+    },
+    "whenToUse": "Only when the person asks for a new conversation, session or tab with an agent. Not for work you should do yourself or hand to a helper.",
+    "searchHint": "start new conversation session chat tab agent Claude Codex Antigravity Lattice"
+  },
+  {
     "name": "use_page",
     "why": "It acts in a web page in Lattice, signed in where you are",
     "reads": false,

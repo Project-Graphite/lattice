@@ -147,6 +147,7 @@ pub enum TerminalEvent {
     Bell,
     Exited,
     Held,
+    Written,
     OpenUrl(String),
     OpenFile(PathBuf, Option<(u32, u32)>),
     Offered(Point<Pixels>, Box<TerminalEvent>),
@@ -896,7 +897,10 @@ impl Terminal {
                     self.note_command();
                 }
                 if *bytes == *b"\r" {
-                    self.sent |= std::mem::take(&mut self.drafted) || self.unsent().is_some();
+                    if std::mem::take(&mut self.drafted) || self.unsent().is_some() {
+                        self.sent = true;
+                        cx.emit(TerminalEvent::Written);
+                    }
                 } else if self.has_prompt() {
                     self.drafted = false;
                 }

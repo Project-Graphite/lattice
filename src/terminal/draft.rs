@@ -525,4 +525,38 @@ mod tests {
         let question = shown("  Allow this?\n\n❯ 1. Yes\n  2. No", (2, 3), cx);
         assert!(question.read_with(cx, |question, _| !question.has_prompt()));
     }
+
+    #[gpui_kit::test]
+    fn only_enter_after_words_counts_as_written_by_hand(cx: &mut TestAppContext) {
+        for (words, times) in [("", 0), ("men", 1)] {
+            let terminal = shown(
+                &format!("{RULE}\n❯ {words}\n{RULE}"),
+                (1, 2 + words.len()),
+                cx,
+            );
+            let heard = std::rc::Rc::new(std::cell::Cell::new(0));
+            let window = cx.add_empty_window();
+            window.update(|window, cx| {
+                let count = heard.clone();
+                cx.subscribe(&terminal, move |_, event, _| {
+                    if matches!(event, crate::terminal::TerminalEvent::Written) {
+                        count.set(count.get() + 1);
+                    }
+                })
+                .detach();
+                terminal.update(cx, |terminal, cx| {
+                    terminal.exit_code = None;
+                    let event = KeyDownEvent {
+                        keystroke: Keystroke::parse("enter").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    };
+                    terminal.key_down(&event, window, cx);
+                    terminal.send();
+                });
+            });
+            window.run_until_parked();
+            assert_eq!(heard.get(), times, "{words}");
+        }
+    }
 }

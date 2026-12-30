@@ -1089,6 +1089,7 @@ impl SessionTab {
                 hub.terminals.remove(old);
                 hub.tabs.remove(old);
                 hub.hand_on(old, &id);
+                hub.carry_begun(old, &id, cx);
             }
             hub.claimed.insert(id.clone());
             hub.indexer.refresh();
@@ -1106,6 +1107,7 @@ impl SessionTab {
                 }
             });
         }
+        self.keep_begun(cx);
         self.direct.told = None;
         if old.is_some() {
             self.direct.over = None;
@@ -1964,7 +1966,7 @@ impl SessionTab {
         }
     }
 
-    pub(super) fn mode(&self, cx: &App) -> Option<String> {
+    pub(in crate::ui) fn mode(&self, cx: &App) -> Option<String> {
         let known = self.direct.now().mode;
         known
             .or_else(|| self.usual_mode(cx))

@@ -408,6 +408,7 @@ impl Hub {
         text: String,
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
+        self.person_wrote(id, cx);
         self.send_to(id, Message::new(text, Vec::new()), cx)
     }
 
@@ -779,6 +780,7 @@ impl Hub {
             return Err(problem.to_owned());
         }
         self.can_be_told(session.agent, session.cwd.as_deref())?;
+        self.person_wrote(id, cx);
         self.first_words.insert(id.to_owned(), as_a_prompt(text));
         Ok(false)
     }

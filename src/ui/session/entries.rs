@@ -840,7 +840,10 @@ impl SessionTab {
                     let card = self.findings(&self.key(index), at, findings, cx);
                     wide.py_2().child(card)
                 }
-                None => self.step_row(wide, index, at, step, window, cx),
+                None => match step.started() {
+                    Some(started) => self.started_row(wide, index, started, self.detail(step), cx),
+                    None => self.step_row(wide, index, at, step, window, cx),
+                },
             },
             None => div(),
         }

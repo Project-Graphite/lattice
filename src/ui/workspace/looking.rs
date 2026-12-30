@@ -198,7 +198,10 @@ impl Workspace {
                     "Nothing else is open in this workspace",
                 )
             }
-            Surrounding::Page(_) | Surrounding::Terminal(_) | Surrounding::Show { .. } => {
+            Surrounding::Page(_)
+            | Surrounding::Terminal(_)
+            | Surrounding::Start(_)
+            | Surrounding::Show { .. } => {
                 return None;
             }
             Surrounding::Problems(file) => {

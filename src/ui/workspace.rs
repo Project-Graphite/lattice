@@ -31,6 +31,7 @@ mod serving;
 #[cfg(test)]
 mod session_tests;
 mod spaces;
+mod starting;
 mod switcher;
 #[cfg(test)]
 mod tab_group_tests;

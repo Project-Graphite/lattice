@@ -86,6 +86,9 @@ impl Terminal {
             self.paste_text(line, cx);
         }
         let is_sent = line.len() < text.len();
+        if is_sent {
+            cx.emit(TerminalEvent::Written);
+        }
         self.held = Some(Held {
             agent,
             text: rest.to_owned(),

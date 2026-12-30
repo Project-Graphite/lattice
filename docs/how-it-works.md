@@ -43,6 +43,8 @@ terminal and in conversation view, Antigravity only in conversation view. With t
 
 - read recent terminal commands, open tabs and listed problems
 - run a command in a terminal tab (such as a dev server) where you can watch output, type input and stop it
+- start a new conversation with Claude Code, Codex or Antigravity when you ask for one, as if you had pressed plus and sent
+  the first message
 - open a file beside the conversation at a line, or show what changed in it
 - read and interact with your open web tabs, using your existing sign-ins: find words, wait for them, click, type and
   scroll. On Windows it also drags and takes a picture of the screen, one thing, the whole page or the page at the size
@@ -63,6 +65,14 @@ Access is limited to the session's workspace and never includes private tabs. Ea
 rules. Claude Code never asks about the board, which cannot change anything outside Lattice, or before it closes what it
 opened. It always asks before it runs JavaScript in a page unless you made a rule that allows it. While an agent is using a web tab, its icon appears on
 the tab and a stop button appears in the address bar.
+
+A conversation an agent starts is yours. It opens in a tab behind the others, in the same workspace, with your account and
+settings for new sessions. It sends nothing back and goes on when the first one ends. The request shows the agent, the
+folder and the whole message. A step in the first conversation leads to the new one, and **Started by** at the top of the
+new one leads back. If your new sessions may do more than the conversation that asks, or Lattice can't tell, the new one
+asks first, and only plans if that one only plans. Codex then starts read-only. A message can't begin with `/`, `!` or
+`@`. A conversation can start three others until you write in it again, and one that an agent started can't start any
+before you have written in it. Lattice keeps count through a restart.
 
 The plugin also tells Lattice when a voice call starts, is muted or ends. Claude Code runs the call itself: it uses the
 microphone and speakers, and Lattice never handles the sound.

@@ -76,6 +76,7 @@ mod offering;
 mod place;
 mod sleep;
 mod start;
+mod started;
 mod talk;
 mod work;
 
@@ -957,6 +958,7 @@ impl SessionTab {
                 since_ms: now_ms(),
                 number: self.noted.number,
                 opener: self.noted.opener.take(),
+                begun: self.noted.begun.take(),
                 ..TabNote::default()
             };
         }
@@ -1130,6 +1132,7 @@ impl SessionTab {
                 self.problem = Some(not_started(problem));
             }
             TerminalEvent::Held => self.wake(cx),
+            TerminalEvent::Written => self.person_wrote(cx),
             TerminalEvent::OpenUrl(url) => self.follow_link(url, cx),
             TerminalEvent::Offered(at, named) => {
                 let folder = self.cwd.as_deref();
@@ -1456,6 +1459,7 @@ impl SessionTab {
         if let Some(id) = found {
             self.hub.update(cx, |hub, _| hub.claimed.insert(id.clone()));
             self.id = Some(id);
+            self.keep_begun(cx);
             self.fetch_board(cx);
             self.offer(cx);
             cx.emit(SessionEvent::Changed);
@@ -1735,6 +1739,7 @@ impl SessionTab {
                         this.hub.open(Open::Web(url.clone()), cx);
                     }))
             }))
+            .children(self.started_by(cx))
             .children(goes_along)
             .children(fill.map(|fill| context::mark(fill, "context", cx)))
             .children(
@@ -2259,6 +2264,7 @@ impl Render for SessionTab {
 #[cfg(test)]
 pub(super) mod tests {
     use super::entries::{ARRIVING, rows, used};
+    pub use super::sleep::tests::install_in;
     use super::*;
     use crate::agents::steps::Step;
     use crate::agents::transcript::Entry;
