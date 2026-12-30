@@ -80,7 +80,7 @@ impl Workspace {
             }
             Surrounding::Start(asked) => {
                 let started = self.start_conversation(session, &asked, window, cx);
-                Task::ready(started.unwrap_or_else(|problem| problem).into())
+                cx.background_spawn(async move { started.await.into() })
             }
             asked => {
                 let seen = self.seen_from(session, &asked, cx);

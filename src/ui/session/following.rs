@@ -141,11 +141,6 @@ impl SessionTab {
         let Some(id) = link.strip_prefix("tab:").and_then(|id| id.parse().ok()) else {
             return false;
         };
-        self.show_tab(id, cx);
-        true
-    }
-
-    pub(super) fn show_tab(&self, id: u64, cx: &mut Context<Self>) {
         let own = cx.entity();
         if let Some(screen) = self.hub.read(cx).screen_of(&own, cx).cloned() {
             cx.defer(move |cx| {
@@ -154,6 +149,7 @@ impl SessionTab {
                 });
             });
         }
+        true
     }
 }
 

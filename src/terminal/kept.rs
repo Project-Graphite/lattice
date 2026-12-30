@@ -44,6 +44,7 @@ struct Note {
     by_hand: bool,
     sent: bool,
     drafted: bool,
+    wrote: bool,
     commands: VecDeque<String>,
     folder: Option<PathBuf>,
     tab: TabNote,
@@ -490,6 +491,7 @@ impl Terminal {
         self.by_hand |= note.by_hand;
         self.sent |= note.sent;
         self.drafted |= note.drafted;
+        self.wrote |= note.wrote;
         self.commands.clone_from(&note.commands);
         self.folder.clone_from(&note.folder);
         if let Some(kept) = &mut self.kept {
@@ -515,8 +517,9 @@ impl Terminal {
         };
         let folder = self.tags.folder().or(self.folder.as_ref());
         let noted = &mut kept.noted;
-        let is_same = (noted.typed, noted.by_hand, noted.sent, noted.drafted)
-            == (self.typed, self.by_hand, self.sent, self.drafted)
+        let is_same = (noted.typed, noted.by_hand, noted.sent)
+            == (self.typed, self.by_hand, self.sent)
+            && (noted.drafted, noted.wrote) == (self.drafted, self.wrote)
             && noted.commands == self.commands
             && noted.folder.as_ref() == folder;
         if is_same {
@@ -527,6 +530,7 @@ impl Terminal {
             by_hand: self.by_hand,
             sent: self.sent,
             drafted: self.drafted,
+            wrote: self.wrote,
             commands: self.commands.clone(),
             folder: folder.cloned(),
             ..std::mem::take(noted)

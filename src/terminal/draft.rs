@@ -341,7 +341,7 @@ impl Terminal {
 mod tests {
     use super::*;
     use crate::settings::Settings;
-    use gpui_kit::{Entity, KeyDownEvent, TestAppContext};
+    use gpui_kit::{Entity, EntityInputHandler, KeyDownEvent, TestAppContext, Window};
 
     const RULE: &str = "────────────────────────────────────────────────────────────";
 
@@ -527,13 +527,32 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn only_enter_after_words_counts_as_written_by_hand(cx: &mut TestAppContext) {
-        for (words, times) in [("", 0), ("men", 1)] {
-            let terminal = shown(
-                &format!("{RULE}\n❯ {words}\n{RULE}"),
-                (1, 2 + words.len()),
-                cx,
-            );
+    fn only_what_the_person_typed_or_pasted_counts_as_written(cx: &mut TestAppContext) {
+        type Does = fn(&mut Terminal, &mut Window, &mut Context<Terminal>);
+        let types: Does = |terminal, window, cx| {
+            terminal.replace_text_in_range(None, "men", window, cx);
+        };
+        let pastes: Does = |terminal, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("men".to_owned()));
+            terminal.paste(cx);
+        };
+        let is_filled: Does = |terminal, _, cx| terminal.paste_text("men", cx);
+        let is_sent: Does = |terminal, _, _| terminal.send();
+        let filled = format!("{RULE}\n❯ men\n{RULE}");
+        let empty = format!("{RULE}\n❯ \n{RULE}");
+        let asks = "  Allow this?\n\n❯ 1. Yes\n  2. No";
+        for (screen, cursor, does, times) in [
+            (filled.as_str(), (1, 5), &[types][..], 1),
+            (&filled, (1, 5), &[pastes], 1),
+            (&filled, (1, 5), &[], 0),
+            (&filled, (1, 5), &[is_filled], 0),
+            (&filled, (1, 5), &[types, is_sent], 0),
+            (&empty, (1, 2), &[], 0),
+            (&empty, (1, 2), &[types], 0),
+            (&empty, (1, 2), &[is_filled, is_sent], 0),
+            (asks, (2, 3), &[types], 0),
+        ] {
+            let terminal = shown(screen, cursor, cx);
             let heard = std::rc::Rc::new(std::cell::Cell::new(0));
             let window = cx.add_empty_window();
             window.update(|window, cx| {
@@ -546,17 +565,21 @@ mod tests {
                 .detach();
                 terminal.update(cx, |terminal, cx| {
                     terminal.exit_code = None;
-                    let event = KeyDownEvent {
-                        keystroke: Keystroke::parse("enter").unwrap(),
-                        is_held: false,
-                        prefer_character_input: false,
-                    };
-                    terminal.key_down(&event, window, cx);
-                    terminal.send();
+                    for step in does {
+                        step(terminal, window, cx);
+                    }
+                    for _ in 0..2 {
+                        let event = KeyDownEvent {
+                            keystroke: Keystroke::parse("enter").unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        };
+                        terminal.key_down(&event, window, cx);
+                    }
                 });
             });
             window.run_until_parked();
-            assert_eq!(heard.get(), times, "{words}");
+            assert_eq!(heard.get(), times, "{screen} {}", does.len());
         }
     }
 }

@@ -15,8 +15,21 @@ impl Hub {
         }
     }
 
-    pub(super) fn count_begun(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn count_begun(&mut self, id: &str, cx: &mut Context<Self>) -> u64 {
         self.state.begun.entry(id.to_owned()).or_default().others += 1;
+        self.state.last_begun += 1;
+        self.save_state(cx);
+        self.state.last_begun
+    }
+
+    pub(super) fn give_back_begun(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(begun) = self.state.begun.get_mut(id) else {
+            return;
+        };
+        begun.others = begun.others.saturating_sub(1);
+        if *begun == Begun::default() {
+            self.state.begun.remove(id);
+        }
         self.save_state(cx);
     }
 
@@ -25,9 +38,13 @@ impl Hub {
         self.save_state(cx);
     }
 
-    pub(super) fn carry_begun(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+    pub(super) fn carry_begun(&mut self, old: &str, new: &str) {
         if let Some(begun) = self.state.begun.get(old).cloned() {
-            self.keep_begun(new, begun, cx);
+            let begun = Begun {
+                number: None,
+                ..begun
+            };
+            self.state.begun.entry(new.to_owned()).or_insert(begun);
         }
     }
 
@@ -44,9 +61,9 @@ impl Hub {
         self.save_state(cx);
     }
 
-    pub(super) fn begun_in(&self, by: &str, tab: u64) -> Option<&String> {
+    pub(super) fn begun_as(&self, number: u64) -> Option<&String> {
         let mut known = self.state.begun.iter();
-        let is_it = |begun: &Begun| begun.by.as_deref() == Some(by) && begun.tab == Some(tab);
-        known.find(|(_, begun)| is_it(begun)).map(|(id, _)| id)
+        let found = known.find(|(_, begun)| begun.number == Some(number));
+        found.map(|(id, _)| id)
     }
 }

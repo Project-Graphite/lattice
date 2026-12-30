@@ -150,6 +150,7 @@ impl Hub {
     pub(super) fn know_copy(&mut self, id: String, copied: Copied) {
         let kept = self.state.kept.get(&copied.from).cloned();
         self.state.kept.extend(kept.map(|kept| (id.clone(), kept)));
+        self.carry_begun(&copied.from, &id);
         self.state.copies.insert(id, copied);
     }
 

@@ -1037,7 +1037,7 @@ pub struct Named {
 #[serde(default)]
 pub struct Begun {
     pub by: Option<String>,
-    pub tab: Option<u64>,
+    pub number: Option<u64>,
     pub is_unwritten: bool,
     pub others: u8,
 }
@@ -1099,6 +1099,7 @@ pub struct State {
     pub unread: BTreeSet<String>,
     pub copies: BTreeMap<String, Copied>,
     pub begun: BTreeMap<String, Begun>,
+    pub last_begun: u64,
     pub at_work: BTreeSet<String>,
     pub interrupted: BTreeMap<String, Interrupted>,
     pub running: BTreeMap<String, Program>,

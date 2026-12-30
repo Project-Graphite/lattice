@@ -1089,7 +1089,8 @@ impl SessionTab {
                 hub.terminals.remove(old);
                 hub.tabs.remove(old);
                 hub.hand_on(old, &id);
-                hub.carry_begun(old, &id, cx);
+                hub.carry_begun(old, &id);
+                hub.save_state(cx);
             }
             hub.claimed.insert(id.clone());
             hub.indexer.refresh();

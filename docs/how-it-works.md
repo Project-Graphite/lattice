@@ -67,12 +67,27 @@ opened. It always asks before it runs JavaScript in a page unless you made a rul
 the tab and a stop button appears in the address bar.
 
 A conversation an agent starts is yours. It opens in a tab behind the others, in the same workspace, with your account and
-settings for new sessions. It sends nothing back and goes on when the first one ends. The request shows the agent, the
-folder and the whole message. A step in the first conversation leads to the new one, and **Started by** at the top of the
-new one leads back. If your new sessions may do more than the conversation that asks, or Lattice can't tell, the new one
-asks first, and only plans if that one only plans. Codex then starts read-only. A message can't begin with `/`, `!` or
-`@`. A conversation can start three others until you write in it again, and one that an agent started can't start any
-before you have written in it. Lattice keeps count through a restart.
+settings for new sessions. It sends nothing back and goes on when the first one ends. A step in the first conversation
+leads to the new one, and **Started by** at the top of the new one leads back.
+
+Lattice's request shows the agent, the folder and the whole message. You are not asked when the first conversation skips all
+checks, when you allowed the tool before, or when an automatic mode decides for you, the same as for a command in a
+terminal tab.
+
+The new conversation asks first, or is read-only in Codex, when:
+
+- your new sessions may do more than the conversation that asks, or Lattice can't tell
+- its folder is not inside the folder of the conversation that asks. In WSL only the same folder counts as inside
+- it is another agent, and your arguments for it in Lattice set more than its permissions, model and effort
+
+It only plans if the first one only plans. If the first one skips all checks, the new one starts as your own would. Lattice
+refuses to start another agent with an argument that asking first doesn't hold back, such as `--allowedTools` in Claude
+Code or `--search` in Codex, and names it. Rules you saved in the agent's own settings apply as in any session.
+
+The message can't begin with `/` or `!`, or have an `@` in front of a name, because Claude Code loads a file named that way
+by itself. Email addresses are fine. A conversation can start three others until you write in it again, and one that an
+agent started can't start any before you have written in it. A copy of a conversation keeps its count, a start that fails
+doesn't use one up, and Lattice keeps count through a restart.
 
 The plugin also tells Lattice when a voice call starts, is muted or ends. Claude Code runs the call itself: it uses the
 microphone and speakers, and Lattice never handles the sound.

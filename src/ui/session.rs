@@ -140,6 +140,7 @@ pub struct SessionTab {
     returns: Option<terminal::Back>,
     has_number: bool,
     noted: TabNote,
+    counted_by: Option<String>,
     is_proven: bool,
     is_proving: bool,
     _proving: Option<Task<()>>,
@@ -284,6 +285,7 @@ impl SessionTab {
             returns: None,
             has_number: false,
             noted: TabNote::default(),
+            counted_by: None,
             is_proven: false,
             is_proving: false,
             _proving: None,
@@ -1095,6 +1097,9 @@ impl SessionTab {
                 }
             }
             TerminalEvent::Exited => {
+                if self.id.is_none() {
+                    self.give_back_begun(cx);
+                }
                 self.reported = if self.program.is_some() {
                     terminal.read(cx).problem_count(None)
                 } else {
@@ -1130,6 +1135,7 @@ impl SessionTab {
             TerminalEvent::Failed(problem) => {
                 self.terminal = None;
                 self.problem = Some(not_started(problem));
+                self.give_back_begun(cx);
             }
             TerminalEvent::Held => self.wake(cx),
             TerminalEvent::Written => self.person_wrote(cx),

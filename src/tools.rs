@@ -13,7 +13,8 @@ pub const LIST: &str = include_str!("../assets/tools.json");
 pub const SERVER: &str = "lattice";
 pub const STARTS_ONE: &str = "start_conversation";
 const CALLS_WITHIN: u32 = 600;
-const STARTED: &str = " has started in tab ";
+const STARTED: &str = " is starting in tab ";
+const AS: &str = ", behind the others, as conversation ";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,9 +65,9 @@ pub fn filled(tool: &str, mut input: Value, agent: Agent, folder: Option<&Path>)
     input
 }
 
-pub fn started(agent: Agent, tab: u64, folder: &str) -> String {
+pub fn started(agent: Agent, tab: u64, number: u64, folder: &str) -> String {
     format!(
-        "{}{STARTED}{tab}, behind the others, in {folder}. It is the person's conversation now, and its answers do not come back to you",
+        "{}{STARTED}{tab}{AS}{number}, in {folder}. It is the person's conversation now, and its answers do not come back to you",
         agent.name()
     )
 }
@@ -75,8 +76,10 @@ pub fn started_in(answer: &str) -> Option<(Agent, u64)> {
     let (before, after) = answer.split_once(STARTED)?;
     let mut agents = Agent::ALL.into_iter();
     let agent = agents.find(|agent| before.ends_with(agent.name()))?;
-    let end = after.find(|letter: char| !letter.is_ascii_digit());
-    Some((agent, after[..end?].parse().ok()?))
+    let (tab, after) = after.split_once(AS)?;
+    let end = after.find(|letter: char| !letter.is_ascii_digit())?;
+    tab.parse::<u64>().ok()?;
+    Some((agent, after[..end].parse().ok()?))
 }
 
 pub fn why(tool: &str) -> Option<&'static str> {
@@ -347,16 +350,21 @@ mod tests {
     #[test]
     fn the_answer_leads_to_the_conversation_it_is_about() {
         for agent in Agent::ALL {
-            for tab in [1, 12, 40_071] {
-                let answer = started(agent, tab, "C:/gate has started in tab 3,");
-                assert_eq!(started_in(&answer), Some((agent, tab)));
+            for number in [1, 12, 40_071] {
+                let answer = started(agent, 3, number, &started(agent, 4, 5, "C:/gate"));
+                assert_eq!(started_in(&answer), Some((agent, number)));
                 assert_eq!(
                     started_in(&format!("Output:\n{answer}")),
-                    Some((agent, tab))
+                    Some((agent, number))
                 );
             }
         }
-        for refused in ["", "Codex is not signed in", "Gate has started in tab 3,"] {
+        for refused in [
+            "",
+            "Codex is not signed in",
+            "Gate is starting in tab 3, behind the others, as conversation 4,",
+            "Codex is starting in tab 3,",
+        ] {
             assert_eq!(started_in(refused), None);
         }
     }

@@ -31,6 +31,20 @@ const SETS_MORE: [&str; 6] = [
     "--full-auto",
 ];
 
+const CODEX_KEYS: [&str; 5] = [
+    "model",
+    "model_reasoning_effort",
+    "model_reasoning_summary",
+    "model_verbosity",
+    "service_tier",
+];
+const NARROWED_KEYS: [&str; 4] = [
+    "approval_policy",
+    "default_permissions",
+    "sandbox_mode",
+    "sandbox_workspace_write",
+];
+
 pub struct Mode {
     pub key: &'static str,
     pub name: &'static str,
@@ -219,14 +233,68 @@ fn own_reach(agent: Agent, folder: &Path, home: &Path) -> Option<Reach> {
     }
 }
 
+fn narrowed(agent: Agent) -> &'static [&'static str] {
+    match agent {
+        Agent::Claude => &[
+            "--add-dir",
+            "--agent",
+            "--agents",
+            "--allow-dangerously-skip-permissions",
+            "--disallowed-tools",
+            "--disallowedTools",
+            "--ide",
+            "--verbose",
+        ],
+        Agent::Codex => &[
+            "--add-dir",
+            "--no-alt-screen",
+            "--no-daemon",
+            "--strict-config",
+        ],
+        Agent::Antigravity => &["--sandbox"],
+    }
+}
+
+fn gives_more(agent: Agent, args: &[String]) -> Result<bool, String> {
+    let mut gives_more = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let (name, joined) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(name, value)| (name, Some(value)));
+        let name = long(name);
+        if agent == Agent::Codex && matches!(name, "-c" | "--config") {
+            let set = joined.or_else(|| args.next().map(String::as_str));
+            let key = set.unwrap_or_default().split('=').next();
+            let key = key.unwrap_or_default().trim();
+            if CODEX_KEYS.contains(&key) {
+                continue;
+            }
+            if !NARROWED_KEYS.contains(&key.split('.').next().unwrap_or(key)) {
+                return Err(format!("{name} {key}"));
+            }
+        } else if !name.starts_with('-')
+            || ["--model", "--effort"].contains(&name)
+            || sets_mode(agent, name)
+        {
+            continue;
+        } else if !narrowed(agent).contains(&name) {
+            return Err(name.to_owned());
+        }
+        gives_more = true;
+    }
+    Ok(gives_more)
+}
+
+fn sets_mode(agent: Agent, name: &str) -> bool {
+    let mut flags = modes(agent).iter().flat_map(|mode| mode.flags);
+    flags.any(|(flag, _)| *flag == name)
+}
+
 fn usual_reach(agent: Agent, args: &[String], folder: &Path, home: &Path) -> Reach {
     let sets_it = |arg: &String| {
         let name = long(arg.split('=').next().unwrap_or(arg));
-        SETS_MORE.contains(&name)
-            || modes(agent)
-                .iter()
-                .flat_map(|mode| mode.flags)
-                .any(|(flag, _)| *flag == name)
+        SETS_MORE.contains(&name) || sets_mode(agent, name)
     };
     let usual = match mode_of(agent, args) {
         Some(mode) => reach(&mode),
@@ -236,23 +304,42 @@ fn usual_reach(agent: Agent, args: &[String], folder: &Path, home: &Path) -> Rea
     usual.unwrap_or(Reach::Everything)
 }
 
-pub fn held_to(
-    caller: Option<&str>,
-    agent: Agent,
-    args: &[String],
-    folder: &Path,
-    home: &Path,
-) -> Option<&'static str> {
-    let caller = caller.and_then(reach).unwrap_or(Reach::Asks);
-    if usual_reach(agent, args, folder, home) <= caller {
-        return None;
+pub struct Caller<'a> {
+    pub agent: Option<Agent>,
+    pub mode: Option<&'a str>,
+    pub is_inside: bool,
+}
+
+impl Caller<'_> {
+    pub fn holds(
+        &self,
+        agent: Agent,
+        args: &[String],
+        folder: &Path,
+        home: &Path,
+    ) -> Result<Option<&'static str>, String> {
+        let may = self.mode.and_then(reach).unwrap_or(Reach::Asks);
+        if may == Reach::Everything {
+            return Ok(None);
+        }
+        let lowest = match agent {
+            Agent::Codex => "read-only",
+            _ if may == Reach::Plans => "plan",
+            Agent::Claude => "manual",
+            Agent::Antigravity => "default",
+        };
+        let gives_more = self.agent != Some(agent)
+            && gives_more(agent, args).map_err(|arg| {
+                format!(
+                    "{} cannot be started from here. Lattice's settings start it with {arg}, which may let it do more than you, and {} does not take that away",
+                    agent.name(),
+                    mode_name(agent, lowest).unwrap_or(lowest)
+                )
+            })?;
+        let is_free =
+            self.is_inside && !gives_more && usual_reach(agent, args, folder, home) <= may;
+        Ok((!is_free).then_some(lowest))
     }
-    Some(match agent {
-        Agent::Codex => "read-only",
-        _ if caller == Reach::Plans => "plan",
-        Agent::Claude => "manual",
-        Agent::Antigravity => "default",
-    })
 }
 
 fn mode(agent: Agent, key: &str) -> Option<&'static Mode> {
@@ -726,11 +813,13 @@ mod tests {
             (Agent::Codex, ..) => Reach::Edits,
             _ => Reach::Asks,
         };
-        let callers = Agent::ALL
-            .into_iter()
-            .flat_map(modes)
-            .map(|mode| Some(mode.key));
-        let callers = callers.chain([None, Some("custom")]).collect::<Vec<_>>();
+        let callers = Agent::ALL.into_iter().flat_map(|agent| {
+            let known = modes(agent).iter().map(|mode| Some(mode.key));
+            known
+                .chain([None, Some("custom")])
+                .flat_map(move |mode| [true, false].map(|is_inside| (mode, agent, is_inside)))
+        });
+        let callers = callers.collect::<Vec<_>>();
         for (file, said) in own {
             fs::write(home.join(file), said).unwrap();
             for agent in Agent::ALL {
@@ -749,19 +838,31 @@ mod tests {
                     .chain(odd)
                     .chain([(Vec::new(), most(agent, file, said))]);
                 for (args, usual) in given {
-                    for caller in &callers {
-                        let may = caller.and_then(reach).unwrap_or(Reach::Asks);
+                    for &(mode, own, is_inside) in &callers {
+                        let may = mode.and_then(reach).unwrap_or(Reach::Asks);
                         let least = if agent == Agent::Codex {
                             Reach::Asks
                         } else {
                             Reach::Plans
                         };
-                        let held = held_to(*caller, agent, &args, &folder, &home);
+                        let caller = Caller {
+                            agent: Some(own),
+                            mode,
+                            is_inside,
+                        };
+                        let about = format!(
+                            "{own:?} {mode:?} {is_inside} {agent:?} {args:?} {file} {said}"
+                        );
+                        let Ok(held) = caller.holds(agent, &args, &folder, &home) else {
+                            assert!(own != agent && may < Reach::Everything, "{about}");
+                            continue;
+                        };
                         let gets = held.map_or(usual, |mode| reach(mode).unwrap());
-                        let about = format!("{caller:?} {agent:?} {args:?} {file} {said}");
                         assert!(gets <= may.max(least), "{about}");
+                        let is_needed = !is_inside || usual > may || agent == Agent::Antigravity;
+                        assert!(held.is_none() || is_needed, "{about}");
                         assert!(
-                            held.is_none() || usual > may || agent == Agent::Antigravity,
+                            is_inside || held.is_some() || may == Reach::Everything,
                             "{about}"
                         );
                         assert!(may < Reach::Everything || held.is_none(), "{about}");
@@ -771,5 +872,94 @@ mod tests {
             fs::remove_file(home.join(file)).unwrap();
         }
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn what_another_agent_is_given_never_goes_past_the_one_that_asks() {
+        let folder = std::env::temp_dir();
+        let home = folder.join("lattice-no-home");
+        let held = |own: Agent, agent: Agent, mode: &str, given: &[&str]| {
+            let caller = Caller {
+                agent: Some(own),
+                mode: Some(mode),
+                is_inside: true,
+            };
+            caller.holds(agent, &args(given), &folder, &home)
+        };
+        for (agent, usual, more) in [
+            (
+                Agent::Claude,
+                &["--permission-mode", "acceptEdits"][..],
+                &[
+                    (&["--model", "plum", "--effort=high"][..], Some(false)),
+                    (&["--add-dir", "../shed", "../barn"], Some(true)),
+                    (&["--add-dir=../shed"], Some(true)),
+                    (&["--verbose"], Some(true)),
+                    (&["--allowedTools", "Bash"], None),
+                    (&["--allowed-tools=Bash"], None),
+                    (&["--settings", "{}"], None),
+                    (&["--mcp-config", "gate.json"], None),
+                    (&["--plum"], None),
+                ][..],
+            ),
+            (
+                Agent::Codex,
+                &["-s", "workspace-write", "-a", "on-request"],
+                &[
+                    (
+                        &["-m", "plum", "-c", "model_reasoning_effort=high"],
+                        Some(false),
+                    ),
+                    (&["--add-dir", "../shed"], Some(true)),
+                    (&["-c", "sandbox_mode=danger-full-access"], Some(true)),
+                    (
+                        &["--config=sandbox_workspace_write.writable_roots=['/']"],
+                        Some(true),
+                    ),
+                    (&["-c", "approvals_reviewer=auto_review"], None),
+                    (&["-c", "mcp_servers.gate.command=plum"], None),
+                    (&["-csandbox_mode=danger-full-access"], None),
+                    (&["-c"], None),
+                    (&["-p", "gate"], None),
+                    (&["--cd", "../shed"], None),
+                    (&["--search"], None),
+                ],
+            ),
+            (
+                Agent::Antigravity,
+                &["--mode", "accept-edits"],
+                &[
+                    (&["--model=plum"], Some(false)),
+                    (&["--sandbox"], Some(true)),
+                    (&["--add-dir", "../shed"], None),
+                    (&["-c"], None),
+                ],
+            ),
+        ] {
+            for (given, expected) in more {
+                let all = [usual, given].concat();
+                for own in Agent::ALL {
+                    let about = format!("{own:?} {agent:?} {given:?}");
+                    let is_held = held(own, agent, "acceptEdits", &all).map(|held| held.is_some());
+                    if own == agent {
+                        assert_eq!(is_held, Ok(false), "{about}");
+                    } else {
+                        assert_eq!(is_held.ok(), *expected, "{about}");
+                    }
+                    assert_eq!(held(own, agent, "skip", &all), Ok(None), "{about}");
+                }
+            }
+        }
+        let refused = held(
+            Agent::Codex,
+            Agent::Claude,
+            "read-only",
+            &["--allowedTools=Bash(oil)"],
+        );
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.contains("--allowedTools,") && refused.contains("Ask first"),
+            "{refused}"
+        );
     }
 }

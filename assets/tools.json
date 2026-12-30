@@ -168,7 +168,7 @@
         "prompt": {
           "type": "string",
           "maxLength": 8000,
-          "description": "The first message, with everything the agent needs to know. It cannot begin with /, ! or @."
+          "description": "The first message, with everything the agent needs to know. It cannot begin with / or !, or have an @ in front of a name."
         },
         "agent": {
           "type": "string",

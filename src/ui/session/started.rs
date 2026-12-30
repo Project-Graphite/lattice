@@ -11,20 +11,43 @@ use gpui_kit::*;
 const STARTER: Pixels = px(220.);
 
 impl SessionTab {
-    pub fn begin_for(&mut self, by: &str, tab: u64) {
+    pub fn begin_for(&mut self, by: &str, number: u64) {
+        self.counted_by = Some(by.to_owned());
         self.noted.begun = Some(Begun {
             by: Some(by.to_owned()),
-            tab: Some(tab),
+            number: Some(number),
             is_unwritten: true,
             others: 0,
         });
     }
 
-    pub fn why_not_started(&self) -> Option<&String> {
-        self.problem.as_ref()
+    pub fn is_begun_as(&self, number: u64) -> bool {
+        let begun = self.noted.begun.as_ref();
+        begun.is_some_and(|begun| begun.number == Some(number))
+    }
+
+    pub fn has_come_up(&self, cx: &App) -> Result<bool, String> {
+        if let Some(problem) = &self.problem {
+            return Err(problem.clone());
+        }
+        let Some(terminal) = &self.terminal else {
+            return Ok(false);
+        };
+        let terminal = terminal.read(cx);
+        if terminal.exit_code().is_some() {
+            return Err("The agent ended as soon as it started".to_owned());
+        }
+        Ok(terminal.pid().is_some())
+    }
+
+    pub fn give_back_begun(&mut self, cx: &mut Context<Self>) {
+        if let Some(by) = self.counted_by.take() {
+            self.hub.update(cx, |hub, cx| hub.give_back_begun(&by, cx));
+        }
     }
 
     pub(super) fn keep_begun(&mut self, cx: &mut Context<Self>) {
+        self.counted_by = None;
         if let Some((id, begun)) = self.id.as_ref().zip(self.noted.begun.take()) {
             self.hub.update(cx, |hub, cx| hub.keep_begun(id, begun, cx));
         }
@@ -75,7 +98,7 @@ impl SessionTab {
         &self,
         wide: Div,
         index: usize,
-        (agent, tab): (Agent, u64),
+        (agent, number): (Agent, u64),
         about: String,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -99,16 +122,21 @@ impl SessionTab {
                 .child(div().flex_shrink_0().text_color(ink.text).child(words))
                 .child(div().flex_1().min_w_0().truncate().child(about))
                 .child(icon(IconName::ChevronRight, 13.))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_started(tab, cx))),
+                .on_click(cx.listener(move |this, _, _, cx| this.open_started(number, cx))),
         )
     }
 
-    pub(super) fn open_started(&self, tab: u64, cx: &mut Context<Self>) {
-        let own = self.id.as_ref();
-        let known = own.and_then(|own| self.hub.read(cx).begun_in(own, tab).cloned());
-        match known {
-            Some(id) => self.hub.open(Open::Session(id), cx),
-            None => self.show_tab(tab, cx),
+    fn open_started(&self, number: u64, cx: &mut Context<Self>) {
+        let hub = self.hub.read(cx);
+        if let Some(id) = hub.begun_as(number).cloned() {
+            return self.hub.open(Open::Session(id), cx);
+        }
+        if let Some(screen) = hub.screen_of(&cx.entity(), cx).cloned() {
+            cx.defer(move |cx| {
+                screen.update(cx, move |workspace, window, cx| {
+                    workspace.show_begun(number, window, cx);
+                });
+            });
         }
     }
 }
@@ -128,7 +156,7 @@ mod tests {
         let wire = Wire::new(&mut told, None);
         let started = || Begun {
             by: Some("gate".to_owned()),
-            tab: Some(9),
+            number: Some(9),
             is_unwritten: true,
             others: 0,
         };

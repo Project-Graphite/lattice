@@ -229,6 +229,7 @@ pub struct Terminal {
     pub by_hand: bool,
     pub sent: bool,
     drafted: bool,
+    wrote: bool,
     held: Option<held::Held>,
     finder: Option<find::Finder>,
     commands: VecDeque<String>,
@@ -540,6 +541,7 @@ impl Terminal {
             by_hand: false,
             sent: false,
             drafted: false,
+            wrote: false,
             held: None,
             finder: None,
             commands: VecDeque::new(),
@@ -716,6 +718,7 @@ impl Terminal {
 
     pub fn send_with(&mut self, keys: impl Into<Cow<'static, [u8]>>) {
         self.sent = true;
+        (self.drafted, self.wrote) = (false, false);
         self.write(keys);
     }
 
@@ -756,6 +759,7 @@ impl Terminal {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
+        self.wrote = true;
         let erased = self.erase_chosen();
         if !erased.is_empty() {
             self.type_text(erased.into_bytes(), cx);
@@ -897,8 +901,12 @@ impl Terminal {
                     self.note_command();
                 }
                 if *bytes == *b"\r" {
-                    if std::mem::take(&mut self.drafted) || self.unsent().is_some() {
-                        self.sent = true;
+                    let is_filled = self.unsent().is_some();
+                    let drafted = std::mem::take(&mut self.drafted);
+                    self.sent |= drafted || is_filled;
+                    if std::mem::take(&mut self.wrote)
+                        && (is_filled || drafted && !self.has_prompt())
+                    {
                         cx.emit(TerminalEvent::Written);
                     }
                 } else if self.has_prompt() {
@@ -1310,6 +1318,7 @@ impl EntityInputHandler for Terminal {
         self.marked = None;
         if !text.is_empty() && !self.keep(text, cx) {
             self.drafted = true;
+            self.wrote |= self.has_prompt();
             let typed = self.erase_chosen() + text;
             self.type_text(typed.into_bytes(), cx);
         }
