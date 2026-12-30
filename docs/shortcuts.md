@@ -35,7 +35,7 @@ Where two shortcuts are listed, use the second one in a terminal, because plain 
 | `Ctrl+Alt+M` | Move the workspace to its own window |
 | `Ctrl+Alt+Shift+M` | Move the tab to its own window |
 | `Ctrl+Shift+U` | Groups |
-| `Ctrl+F` | Find text in a terminal, conversation or web page |
+| `Ctrl+F` | Find text in a terminal, conversation or web page. The wrench beside the arrows searches tool calls too |
 | `F5`, `Ctrl+R` | In a web tab, reload the page |
 | `Ctrl+Up`, `Ctrl+Down` | Jump to the previous or next command in a terminal, or your previous or next message in a conversation |
 | `Up`, `Down`, `PageUp`, `PageDown`, `Home`, `End` | Scroll the part you are in or clicked last, when it has no use of its own for the key. While you type in a field, only `PageUp` and `PageDown` do |

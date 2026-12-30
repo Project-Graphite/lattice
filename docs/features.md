@@ -42,6 +42,7 @@ Sessions open in the terminal by default. Under **Settings > Agents**, set **New
 
 - **Easy to read.** Your messages stand out, the agent's steps fold into one line that says what it is doing, and the answer stays in full. Text appears as it is written.
 - **Open any step** to see the diff in colour, the command output, or the image the agent viewed.
+- **Find what was said.** `Ctrl+F` searches your messages and the agent's answers. Click the wrench beside the arrows to search its tool calls, thoughts and notes along the way too. Lattice remembers the choice.
 - **Pictures.** Click one to enlarge or save it. The pictures you sent and the ones the agent viewed are browsed separately.
 - **Diagrams and files.** Mermaid flowcharts and sequence diagrams are drawn in your theme's colours. File names open the file, folder names open in the **Files** panel, and review findings open at their line.
 - **Right-click a message** to copy it, save an answer as Markdown, go back to it or copy the session up to it. With text selected, the menu copies the selection, adds it to your message, or opens it in the browser.

@@ -1,4 +1,4 @@
-use super::transcript;
+use super::transcript::{self, Entry};
 use super::{Agent, SessionRecord, read_only};
 use crate::wsl;
 use regex::Regex;
@@ -362,6 +362,21 @@ pub fn places(database: &Path, query: &str, path: &Path) -> rusqlite::Result<Vec
         .collect()
 }
 
+pub fn outside_steps(agent: Agent, path: &Path, places: &[u64]) -> io::Result<Vec<u64>> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let (mut outside, mut line) = (Vec::new(), Vec::new());
+    for &place in places {
+        line.clear();
+        reader.seek(SeekFrom::Start(place))?;
+        reader.read_until(b'\n', &mut line)?;
+        let entries = serde_json::from_slice(&line).map(|line| transcript::entries(agent, &line));
+        if entries.is_ok_and(|entries| entries.iter().any(Entry::is_said)) {
+            outside.push(place);
+        }
+    }
+    Ok(outside)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,6 +400,37 @@ mod tests {
             transcript: transcript.to_owned(),
             tally: Tally::default(),
         }
+    }
+
+    #[test]
+    fn what_an_agent_says_between_its_steps_is_told_apart_from_its_answer() {
+        let path = std::env::temp_dir().join(format!("lattice-outside-{}", std::process::id()));
+        let claude = |stopped: &str| json!({"type":"assistant","message":{"stop_reason":stopped,"content":[{"type":"text","text":"The gate"}]}});
+        let codex = |phase: &str| json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":phase,"content":[{"text":"The gate"}]}});
+        let asked = json!({"type":"user","message":{"content":"Where is the gate?"}});
+        for (agent, lines, said) in [
+            (
+                Agent::Claude,
+                vec![asked, claude("tool_use"), claude("end_turn")],
+                vec![0, 2],
+            ),
+            (
+                Agent::Codex,
+                vec![codex("commentary"), codex("final_answer")],
+                vec![1],
+            ),
+        ] {
+            let (mut written, mut places) = (String::new(), Vec::new());
+            for line in &lines {
+                places.push(written.len() as u64);
+                written += &format!("{line}\n");
+            }
+            fs::write(&path, written).unwrap();
+            let said = said.into_iter().map(|at: usize| places[at]);
+            let outside = outside_steps(agent, &path, &places).unwrap();
+            assert_eq!(outside, said.collect::<Vec<_>>());
+        }
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

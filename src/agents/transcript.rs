@@ -47,6 +47,13 @@ impl Entry {
         matches!(self, Self::Thought(_) | Self::Step(_))
     }
 
+    pub fn is_said(&self) -> bool {
+        matches!(
+            self,
+            Self::User(_) | Self::Reply(_) | Self::Heard { .. } | Self::Spoken { .. }
+        )
+    }
+
     pub fn begins_an_answer(&self) -> bool {
         matches!(
             self,
@@ -176,16 +183,7 @@ fn part(
                     line.insert("isSidechain".to_owned(), false.into());
                 }
                 read_line(agent, &line, &mut read);
-                let is_said = read.entries[places.len()..].iter().any(|entry| {
-                    matches!(
-                        entry,
-                        Entry::User(_)
-                            | Entry::Reply(_)
-                            | Entry::Heard { .. }
-                            | Entry::Spoken { .. }
-                    )
-                });
-                if is_said {
+                if read.entries[places.len()..].iter().any(Entry::is_said) {
                     times.extend(text::at_ms(&line).map(|at_ms| (read_to, at_ms)));
                 }
                 let mut new = read.entries[places.len()..].iter();

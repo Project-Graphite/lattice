@@ -5,6 +5,7 @@ use crate::agents::{said, saved};
 use crate::terminal::Find;
 use crate::ui::find_box::{CLEAR, FindBox, Placed, does, tally};
 use crate::ui::parts::after;
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::input::{IndentInline, InputEvent, InputState, SelectAll};
 use gpui_kit::*;
@@ -16,6 +17,8 @@ pub type Spot = (u64, Option<usize>);
 pub struct Search {
     query: Entity<InputState>,
     wanted: Option<Regex>,
+    in_steps: bool,
+    near: Option<Spot>,
     pub places: Vec<Spot>,
     at: usize,
     is_landed: bool,
@@ -31,6 +34,11 @@ pub struct Search {
 impl Search {
     pub fn spot(&self) -> Option<Spot> {
         self.places.get(self.at).copied()
+    }
+
+    fn finds(&self, entry: &Entry) -> bool {
+        let wanted = self.wanted.as_ref();
+        (self.in_steps || entry.is_said()) && wanted.is_some_and(|wanted| holds(entry, wanted))
     }
 }
 
@@ -73,6 +81,8 @@ impl SessionTab {
         self.search = Some(Search {
             query,
             wanted: None,
+            in_steps: self.hub.read(cx).state.finds_in_steps,
+            near: None,
             places: Vec::new(),
             at: 0,
             is_landed: false,
@@ -221,13 +231,10 @@ impl SessionTab {
         let there =
             (first..said.entries.len()).take_while(|&at| said.place(at) == said.place(index));
         let mut shown = there.filter(|&at| !said.entries[at].is_hidden());
-        let wanted = self
-            .search
-            .as_ref()
-            .and_then(|search| search.wanted.as_ref());
+        let search = self.search.as_ref();
         shown
             .clone()
-            .find(|&at| wanted.is_some_and(|wanted| holds(&said.entries[at], wanted)))
+            .find(|&at| search.is_some_and(|search| search.finds(&said.entries[at])))
             .or_else(|| shown.next())
     }
 
@@ -238,10 +245,10 @@ impl SessionTab {
         Some(text[..found.start()].matches('\n').count())
     }
 
-    fn holding(&self, wanted: &Regex) -> Vec<Spot> {
+    fn holding(&self, search: &Search) -> Vec<Spot> {
         let entries = self.said().entries.iter().enumerate();
         entries
-            .filter(|(_, entry)| holds(entry, wanted))
+            .filter(|(_, entry)| search.finds(entry))
             .filter_map(|(at, _)| Some((self.said().place(at)?, Some(self.nth_there(at)))))
             .collect()
     }
@@ -259,11 +266,13 @@ impl SessionTab {
                     .build()
                     .ok()
             });
-        let known = search.wanted.clone();
-        let known = known.map_or_else(Vec::new, |words| self.holding(&words));
+        let in_steps = search.in_steps;
+        let search = self.search.as_ref();
+        let known = search.map_or_else(Vec::new, |search| self.holding(search));
         let saved = self.transcript(cx).filter(|_| self.helper_said().is_none());
         let database = self.hub.read(cx).paths.index();
         let finding = cx.background_spawn(async move {
+            let agent = saved.as_ref().map(|(agent, ..)| *agent);
             let parts = saved.and_then(|(agent, path, _)| saved::parts(agent, &path).ok());
             let parts = parts.unwrap_or_default();
             let own = parts.last().map_or(0, |part| part.from);
@@ -271,7 +280,10 @@ impl SessionTab {
             let held = held.collect::<HashSet<_>>();
             let mut places = known;
             for part in parts {
-                let found = said::places(&database, &query, &part.path).unwrap_or_default();
+                let mut found = said::places(&database, &query, &part.path).unwrap_or_default();
+                if let Some(agent) = agent.filter(|_| !in_steps) {
+                    found = said::outside_steps(agent, &part.path, &found).unwrap_or_default();
+                }
                 let within = found.into_iter().map(|place| part.from + place);
                 let within = within.filter(|place| *place < part.until && !held.contains(place));
                 places.extend(within.map(|place| (place, None)));
@@ -287,7 +299,7 @@ impl SessionTab {
         }
     }
 
-    fn found(&mut self, places: Vec<Spot>, wanted: Option<u64>, cx: &mut Context<Self>) {
+    fn found(&mut self, mut places: Vec<Spot>, wanted: Option<u64>, cx: &mut Context<Self>) {
         let wanted = wanted.map(|place| {
             let shown = (0..self.said().entries.len()).find(|&at| self.is_at(at, (place, None)));
             let spot = (place, shown.map(|at| self.nth_there(at)));
@@ -300,12 +312,19 @@ impl SessionTab {
         let Some(search) = &mut self.search else {
             return;
         };
-        let last = places.len().saturating_sub(1);
-        (search.places, search.at) = match wanted.map(|place| places.binary_search(&place)) {
-            Some(Ok(at)) => (places, at),
-            Some(Err(_)) => (wanted.into_iter().collect(), 0),
-            None => (places, last),
+        let near = search.near.take();
+        search.at = match wanted {
+            Some(spot) => places.binary_search(&spot).unwrap_or_else(|at| {
+                places.insert(at, spot);
+                at
+            }),
+            None => {
+                let next = near.map(|near| places.partition_point(|spot| *spot < near));
+                let last = places.len().saturating_sub(1);
+                next.map_or(last, |next| next.min(last))
+            }
         };
+        search.places = places;
         (search.finding, search.is_landed) = (None, false);
         self.land(cx);
         cx.notify();
@@ -413,6 +432,21 @@ impl SessionTab {
         cx.notify();
     }
 
+    fn include_steps(&mut self, cx: &mut Context<Self>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        search.in_steps = !search.in_steps;
+        search.near = search.spot();
+        let in_steps = search.in_steps;
+        self.hub.update(cx, |hub, cx| {
+            hub.state.finds_in_steps = in_steps;
+            hub.save_state(cx);
+        });
+        self.find_again(None, cx);
+        cx.notify();
+    }
+
     pub(super) fn search_bar(&self, cx: &mut Context<Self>) -> Option<FindBox> {
         let search = self.search.as_ref()?;
         let count = search.places.len();
@@ -432,6 +466,15 @@ impl SessionTab {
                     count > 1,
                     does(cx, |this, _, cx| this.step(-1, cx)),
                     does(cx, |this, _, cx| this.step(1, cx)),
+                )
+                .within(
+                    IconName::Wrench,
+                    match search.in_steps {
+                        true => "Leave out tool calls",
+                        false => "Search tool calls too",
+                    },
+                    search.in_steps,
+                    does(cx, |this, _, cx| this.include_steps(cx)),
                 )
                 .placed(move |bounds, cx| {
                     let has_moved = placed.replace(bounds) != bounds;
@@ -476,6 +519,7 @@ mod tests {
     fn a_word_that_only_a_step_printed_is_found_and_unfolded(cx: &mut TestAppContext) {
         let mut told = Told::new("found-step", cx);
         let hub = told.hub.clone();
+        hub.update(told.cx, |hub, _| hub.state.finds_in_steps = true);
         let path = hub.read_with(told.cx, |hub, _| hub.paths.home.clone());
         let path = path.join(".claude/projects/orchard/gate.jsonl");
         let spoken = |stopped: &str, content: serde_json::Value| json!({ "type": "assistant", "message": { "stop_reason": stopped, "content": content } });
@@ -510,6 +554,79 @@ mod tests {
             assert_eq!(tab.search.as_ref().unwrap().places.len(), 1);
             assert_eq!(tab.line_found(121, "The hinge\nThe latch"), Some(1));
         });
+        drop((tab, hub));
+        told.end();
+    }
+
+    #[gpui_kit::test]
+    fn tool_calls_are_searched_only_when_the_person_wants_it(cx: &mut TestAppContext) {
+        let mut told = Told::new("found-without-steps", cx);
+        let hub = told.hub.clone();
+        let state = hub.read_with(told.cx, |hub, _| hub.paths.state.clone());
+        let path = hub.read_with(told.cx, |hub, _| hub.paths.home.clone());
+        let path = path.join(".claude/projects/orchard/gate.jsonl");
+        let mut file = fs::File::options().append(true).open(path).unwrap();
+        let ran =
+            json!({ "type": "tool_use", "id": "1", "name": "Bash", "input": { "command": "oil" } });
+        let text = |text: &str| json!({ "type": "text", "text": text });
+        for (stopped, content) in [
+            ("tool_use", json!([text("I look at the latch"), ran])),
+            ("end_turn", json!([text("The latch is oiled")])),
+        ] {
+            let message = json!({ "stop_reason": stopped, "content": content });
+            writeln!(
+                file,
+                "{}",
+                json!({ "type": "assistant", "message": message })
+            )
+            .unwrap();
+            let printed = json!([{ "type": "tool_result", "tool_use_id": "1", "content": "The latch creaks" }]);
+            let printed = json!({ "type": "user", "message": { "content": printed } });
+            if stopped == "tool_use" {
+                writeln!(file, "{printed}").unwrap();
+            }
+        }
+        drop(file);
+        let tab = told.cx.update(|window, cx| {
+            cx.new(|cx| SessionTab::past(hub.clone(), "gate".to_owned(), window, cx))
+        });
+        told.show(&tab);
+        told.cx
+            .update(|window, cx| tab.update(cx, |tab, cx| tab.show(true, window, cx)));
+        told.until(|cx| tab.read_with(cx, |tab, _| tab.said().entries.len() == 124));
+        let rows = tab.read_with(told.cx, |tab, _| tab.rows.clone());
+        let finds = |told: &mut Told, count: usize| {
+            told.until(|cx| {
+                tab.read_with(cx, |tab, _| {
+                    let search = tab.search.as_ref().unwrap();
+                    search.finding.is_none() && search.places.len() == count
+                })
+            });
+            tab.read_with(told.cx, |tab, _| {
+                let search = tab.search.as_ref().unwrap();
+                assert_eq!(search.found, Some(Row::Entry(123)));
+            });
+        };
+        told.cx.update(|window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.search("latch".to_owned(), window, cx);
+                tab.find_again(None, cx);
+            });
+        });
+        finds(&mut told, 1);
+        tab.read_with(told.cx, |tab, _| assert!(tab.rows == rows));
+        for (count, in_steps) in [(3, true), (1, false), (3, true)] {
+            tab.update(told.cx, |tab, cx| tab.include_steps(cx));
+            finds(&mut told, count);
+            let kept = crate::settings::load::<crate::settings::State>(&state).unwrap();
+            assert_eq!(kept.finds_in_steps, in_steps);
+        }
+        tab.update(told.cx, |tab, cx| {
+            tab.step(-1, cx);
+            assert!(tab.search.as_ref().unwrap().found != Some(Row::Entry(123)));
+            tab.include_steps(cx);
+        });
+        finds(&mut told, 1);
         drop((tab, hub));
         told.end();
     }
